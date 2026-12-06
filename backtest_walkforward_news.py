@@ -22,6 +22,13 @@ feed's absence (the gate vetoes everything before ~May 2026), and the
 meaningful head-to-head is the coverage-window comparison (both variants
 restarted Jun 1, 2026 from $2,000 flat, no positions). Both are reported.
 
+SUPPLEMENTARY SOURCE (issue #9, `--supp-edgar`): SEC EDGAR 8-K filings
+via edgar_filings.py — keyless, official, deep history — pass the gate
+as a second source alongside news. With it, the full-window gated run
+stops being a measurement of the feed's absence: 8-Ks exist for
+2024-2025. Off by default; the no-flag run is byte-identical to before
+except the gate-log CSV gains two extra EDGAR columns (0 / blank).
+
 Pure simulation: places NO orders, calls no order endpoints. Keys come
 from ~/TOOLS.md via trade.py; nothing secret is printed.
 """
@@ -39,6 +46,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
+import edgar_filings
 from analyze import score_bars
 from cache_freshness import verify_or_exit
 
@@ -205,11 +213,26 @@ def fetch_news_day(symbols, decision_date, cache):
     return articles
 
 
-def gate_check(symbols, decision_date, cache):
+def _edgar_symbol_count(edgar_cache):
+    """Symbols in the EDGAR cache. The cache also carries the _tickers
+    lookup and its timestamp, which are bookkeeping, not fetches."""
+    return sum(1 for k in edgar_cache if not k.startswith('_'))
+
+
+def gate_check(symbols, decision_date, cache, edgar_cache=None):
     """Per-symbol gate outcome for the top-5 candidates on one decision
-    day. Returns {sym: {'pass': bool, 'n': int, 'freshest_age_h': float
-    or None}} plus the number of fresh articles found. Decision close is
-    21:00 UTC on the decision date."""
+    day. Returns {sym: {'pass': bool, 'news_pass': bool, 'n': int,
+    'freshest_age_h': float or None, 'edgar_pass': bool, 'n_edgar': int,
+    'edgar_freshest_age_h': float or None}} plus the number of fresh
+    articles found. Decision close is 21:00 UTC on the decision date.
+
+    The news test is unchanged: a candidate passes on news only if >= 1
+    article for that symbol was created within the 48 hours before the
+    decision close. When `edgar_cache` is given (see --supp-edgar), a
+    candidate also passes if an 8-K was filed for it in the same window
+    (date granularity — filings carry no time). `pass` is news OR
+    EDGAR; the two sources are reported separately so the supplementary
+    source's contribution stays measurable."""
     close = datetime.datetime.fromisoformat(
         decision_date + 'T21:00:00+00:00')
     window_start = close - datetime.timedelta(hours=48)
@@ -228,8 +251,24 @@ def gate_check(symbols, decision_date, cache):
             t = datetime.datetime.fromisoformat(ts.replace('Z', '+00:00'))
             if window_start <= t <= close:
                 fresh.append((close - t).total_seconds() / 3600.0)
-        out[sym] = {'pass': bool(fresh), 'n': total,
-                    'freshest_age_h': min(fresh) if fresh else None}
+        news_pass = bool(fresh)
+        if edgar_cache is not None:
+            filings = edgar_filings.fresh_filings(
+                sym, window_start, close, edgar_cache)
+            edgar_ages = [
+                (close - datetime.datetime.fromisoformat(
+                    f['date'] + 'T21:00:00+00:00')).total_seconds() / 3600.0
+                for f in filings]
+        else:
+            filings, edgar_ages = [], []
+        out[sym] = {'pass': news_pass or bool(filings),
+                    'news_pass': news_pass,
+                    'n': total,
+                    'freshest_age_h': min(fresh) if fresh else None,
+                    'edgar_pass': bool(filings),
+                    'n_edgar': len(filings),
+                    'edgar_freshest_age_h':
+                        min(edgar_ages) if edgar_ages else None}
     return out
 
 
@@ -288,7 +327,7 @@ def fetch_all():
 
 
 def simulate(cache, news_gate=False, sim_start=SIM_START,
-              sim_end=SIM_END, news_cache=None):
+              sim_end=SIM_END, news_cache=None, edgar_cache=None):
     syms = cache['symbols']
     spy_bars = syms['SPY']
     # SPY trading calendar inside the simulation window.
@@ -356,8 +395,10 @@ def simulate(cache, news_gate=False, sim_start=SIM_START,
     gate_passes = 0      # candidates with >= 1 fresh article
     gate_vetoes = 0      # candidates with no fresh article
     gate_api_calls = 0   # news API calls actually made (cache misses)
+    gate_edgar_passes = 0  # candidates passing on an 8-K but not news
+    gate_edgar_calls = 0   # SEC submissions fetches (one per symbol)
     gate_log = []        # [date, sym, score, pass, n_articles,
-                         #  freshest_age_h]
+                         #  freshest_age_h, n_edgar, edgar_freshest_age_h]
     if news_gate and news_cache is None:
         news_cache = {}
     _news_cache_before = len(news_cache) if news_cache is not None else 0
@@ -436,9 +477,15 @@ def simulate(cache, news_gate=False, sim_start=SIM_START,
         if news_gate and cands and len(positions) < MAX_POS:
             top5 = [x[0] for x in cands[:5]]
             _before = len(news_cache)
-            outcomes = gate_check(top5, d, news_cache)
+            _edgar_before = (_edgar_symbol_count(edgar_cache)
+                             if edgar_cache is not None else 0)
+            outcomes = gate_check(top5, d, news_cache,
+                                  edgar_cache=edgar_cache)
             if len(news_cache) > _before:
                 gate_api_calls += 1
+            if edgar_cache is not None:
+                gate_edgar_calls += (_edgar_symbol_count(edgar_cache)
+                                     - _edgar_before)
             gate_days += 1
             for sym, sc, ret5 in cands[:5]:
                 o = outcomes[sym]
@@ -447,8 +494,11 @@ def simulate(cache, news_gate=False, sim_start=SIM_START,
                     gate_passes += 1
                 else:
                     gate_vetoes += 1
+                if o['edgar_pass'] and not o['news_pass']:
+                    gate_edgar_passes += 1
                 gate_log.append([d, sym, sc, o['pass'], o['n'],
-                                 o['freshest_age_h']])
+                                 o['freshest_age_h'], o['n_edgar'],
+                                 o['edgar_freshest_age_h']])
             cands = [x for x in cands
                      if outcomes.get(x[0], {}).get('pass')]
         buys = 0
@@ -528,6 +578,9 @@ def simulate(cache, news_gate=False, sim_start=SIM_START,
             'gate_days': gate_days, 'gate_checks': gate_checks,
             'gate_passes': gate_passes, 'gate_vetoes': gate_vetoes,
             'gate_api_calls': gate_api_calls, 'gate_log': gate_log,
+            'gate_edgar_passes': gate_edgar_passes,
+            'gate_edgar_calls': gate_edgar_calls,
+            'supp_edgar': edgar_cache is not None,
             'sim_start': sim_start, 'sim_end': sim_end}
 
 
@@ -843,10 +896,14 @@ def write_gatelog(path, gate_log):
     with open(path, 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(['date', 'symbol', 'score', 'passed', 'n_articles',
-                    'freshest_age_hours'])
+                    'freshest_age_hours', 'n_edgar_filings',
+                    'edgar_freshest_age_hours'])
         for row in gate_log:
             w.writerow([row[0], row[1], row[2], row[3], row[4],
-                        f'{row[5]:.1f}' if row[5] is not None else ''])
+                        f'{row[5]:.1f}' if row[5] is not None else '',
+                        row[6] if len(row) > 6 else 0,
+                        f'{row[7]:.1f}' if len(row) > 7
+                        and row[7] is not None else ''])
 
 
 def write_comparison(a_off, a_on, b_off, b_on, news_cache):
@@ -984,6 +1041,20 @@ def write_comparison(a_off, a_on, b_off, b_on, news_cache):
     lines.append(f'- News API calls made: {g["gate_api_calls"]} '
                  f'(the rest were served from news_cache_2024_2026.json); '
                  f'no 429s encountered')
+    if g.get('supp_edgar'):
+        lines.append(f'- Supplementary EDGAR source (--supp-edgar): '
+                     f'{g["gate_edgar_passes"]} candidates passed on a '
+                     f'fresh 8-K but not on news, out of '
+                     f'{g["gate_checks"]} checks; '
+                     f'{g["gate_edgar_calls"]} SEC submissions fetches '
+                     f'(one per symbol, cached to '
+                     f'edgar_filings_cache.json). In the pre-Apr-2026 '
+                     f'part of the window the news feed is empty, so '
+                     f'these are the passes the supplementary source '
+                     f'rescues.')
+        lines.append(f'- Coverage-window gated run with EDGAR: '
+                     f'{gb["gate_edgar_passes"]} EDGAR-only passes, '
+                     f'{gb["gate_edgar_calls"]} SEC fetches')
     lines.append(f'- Coverage-window gated run: {gb["gate_days"]} gate '
                  f'days, {gb["gate_checks"]} checks, {gb["gate_passes"]} '
                  f'passed, {gb["gate_vetoes"]} vetoed, '
@@ -1057,6 +1128,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cache', default=ADJ_CACHE,
                     help='split-adjusted bars cache (default: %(default)s)')
+    ap.add_argument('--supp-edgar', action='store_true',
+                    help='also pass the gate on a fresh 8-K filing from '
+                    'SEC EDGAR (issue #9: keyless supplementary source '
+                    'for the pre-Apr-2026 news gap; cached to '
+                    'edgar_filings_cache.json)')
     args = ap.parse_args()
     # Refuse to simulate on a stale adjusted cache (issue #5).
     verify_or_exit(args.cache)
@@ -1064,24 +1140,39 @@ def main():
         cache = json.load(f)
     news_cache = _news_cache_load()
     log(f'news cache loaded: {len(news_cache)} day-keys')
+    edgar_cache = edgar_filings.load_cache() if args.supp_edgar else None
+    if edgar_cache is not None:
+        log(f'EDGAR cache loaded: {_edgar_symbol_count(edgar_cache)} symbols')
     # Run A: full window, score-only then news-gated (same code, same data).
     log('Run A score-only ...')
     a_off = simulate(cache, news_gate=False)
     log('Run A news-gated ...')
-    a_on = simulate(cache, news_gate=True, news_cache=news_cache)
+    a_on = simulate(cache, news_gate=True, news_cache=news_cache,
+                    edgar_cache=edgar_cache)
     _news_cache_save(news_cache)
     log(f'news cache saved: {len(news_cache)} day-keys, '
         f'{a_on["gate_api_calls"]} API calls in Run A gated')
+    if edgar_cache is not None:
+        edgar_filings.save_cache(edgar_cache)
+        log(f'EDGAR cache saved: {_edgar_symbol_count(edgar_cache)} symbols, '
+            f'{a_on["gate_edgar_passes"]} EDGAR-only passes, '
+            f'{a_on["gate_edgar_calls"]} SEC fetches in Run A gated')
     # Run B: coverage window, both variants restarted flat Jun 1, 2026.
     log('Run B score-only (Jun 1 - Dec 4, 2026) ...')
     b_off = simulate(cache, news_gate=False, sim_start=COV_START,
                      sim_end=SIM_END)
     log('Run B news-gated (Jun 1 - Dec 4, 2026) ...')
     b_on = simulate(cache, news_gate=True, sim_start=COV_START,
-                    sim_end=SIM_END, news_cache=news_cache)
+                    sim_end=SIM_END, news_cache=news_cache,
+                    edgar_cache=edgar_cache)
     _news_cache_save(news_cache)
     log(f'news cache saved: {len(news_cache)} day-keys, '
         f'{b_on["gate_api_calls"]} API calls in Run B gated')
+    if edgar_cache is not None:
+        edgar_filings.save_cache(edgar_cache)
+        log(f'EDGAR cache saved: {_edgar_symbol_count(edgar_cache)} symbols, '
+            f'{b_on["gate_edgar_passes"]} EDGAR-only passes, '
+            f'{b_on["gate_edgar_calls"]} SEC fetches in Run B gated')
     write_comparison(a_off, a_on, b_off, b_on, news_cache)
     write_tradelog(NEWS_TRADELOG, a_on['events'])
     write_tradelog(NEWS_TRADELOG_COV, b_on['events'])
