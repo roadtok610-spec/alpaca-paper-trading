@@ -142,6 +142,6 @@ Re-fetches EDGAR filings once per symbol (~280 SEC calls, cached);
 re-running with the cache present makes no SEC calls. Without the flag
 the run is byte-identical to the Dec 5 baseline (verified by the
 control re-run). Tests: `python3 tests/test_edgar_filings.py`
-(15 tests, offline — SEC calls stubbed; 3 gate-wiring tests fail on
-the pre-change code with `TypeError: gate_check() got an unexpected
-keyword argument 'edgar_cache'`).
+(16 tests, offline — SEC calls stubbed; all 4 TestGateWiring tests fail on
+the pre-change code with mixed errors (2x TypeError, 1x AttributeError,
+1x KeyError)).
