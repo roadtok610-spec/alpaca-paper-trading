@@ -1,4 +1,4 @@
-"""Offline test suite for the Alpaca paper-trading bot.
+"""Offline test suite for the Alpaca paper-trading bot (issue #3).
 
 Run from the repo root with the standard library only:
 
@@ -6,6 +6,5 @@ Run from the repo root with the standard library only:
 
 No network, no orders, no live state.json — every test replaces the
 network/state seams (trade.api, trade.snapshots, trade.load_state,
-trade.save_state, analyze.shell_levels) with fakes, so the suite can run
-anywhere.
+trade.save_state, analyze.shell_levels) with the fakes in helpers.py.
 """
