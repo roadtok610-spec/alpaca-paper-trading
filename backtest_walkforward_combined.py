@@ -57,6 +57,7 @@ import trade  # noqa: F401  (kept for parity; no API calls are made)
 from analyze import score_bars
 from backtest_walkforward_quickprofit import build_gate_table
 from cache_freshness import verify_or_exit
+from verdict import compute_verdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
@@ -243,6 +244,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                       #   R, reason, score, chand_exit, hold_days_exit,
                       #   trimmed)
     equity_curve = []
+    deployed_cost = []  # end-of-day cost basis of open positions, for the
+                        # realized-first verdict (issue #18)
     last_close = {}
     peak = START_CASH
     max_dd = 0.0
@@ -465,12 +468,16 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                     continue
                 qty = POS_CAP / open_px
                 shrunk = True
-                n_shrunk += 1
-                shrunk_notional += sized
             notional = qty * open_px
             if cash < notional + RESERVE:
                 n_skip_cash += 1
                 continue
+            if shrunk:
+                # Count only buys actually placed. The counter used
+                # to fire per candidate evaluation (93,057 on V1)
+                # instead of per buy (277). Corrected Dec 5, 2026.
+                n_shrunk += 1
+                shrunk_notional += sized
             cash -= notional
             ch0 = chand_map.get(sym, {}).get(d)
             init_stop = open_px - stop_dist
@@ -501,6 +508,13 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
         val = cash + sum(pos['qty'] * last_close.get(sym, pos['entry'])
                          for sym, pos in positions.items())
         equity_curve.append((d, val))
+        # Only positions already executed count as deployed: buys
+        # decided at today's close execute at the next open, so they
+        # sit in `positions` with a future entry_date and must not
+        # count until then (else deployment is credited a day early).
+        deployed_cost.append(sum(pos['qty'] * pos['entry']
+                                 for pos in positions.values()
+                                 if pos['entry_date'] <= d))
         peak = max(peak, val)
         max_dd = min(max_dd, val / peak - 1)
 
@@ -532,6 +546,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
 
     return {'cash': cash, 'positions': positions, 'closed': closed,
             'events': events, 'equity_curve': equity_curve,
+            'deployed_cost': deployed_cost,
             'end_val': end_val, 'max_dd': max_dd, 'spy_ret': spy_ret,
             'spy_max_dd': spy_max_dd, 'bench_events': bench_events,
             'cand_days': cand_days, 'cand_total': cand_total,
@@ -635,6 +650,11 @@ def analyze_tp5(res, pre):
 def summarize(res):
     closed = res['closed']
     events = res['events']
+    # Realized-first verdict (issue #18): same computation as the
+    # single-variant scripts, so the comparison tables lead with it.
+    v = compute_verdict(START_CASH, res['end_val'], closed,
+                        res['positions'], res['last_close'],
+                        res['deployed_cost'])
     buys = [e for e in events if e[2] == 'BUY']
     sells = [e for e in events if e[2] != 'BUY']
     wins = [c for c in closed if c['realized'] > 0]
@@ -659,6 +679,14 @@ def summarize(res):
     return {
         'label': res['label'], 'end_val': res['end_val'],
         'ret': res['end_val'] / START_CASH - 1,
+        'realized_total': v['realized'],
+        'realized_return': v['realized_return'],
+        'unrealized': v['unrealized'],
+        'avg_deployed': v['avg_deployed'],
+        'avg_deployed_frac': v['avg_deployed_frac'],
+        'days_in_market': v['days_in_market'],
+        'n_days': v['n_days'],
+        'days_in_market_frac': v['days_in_market_frac'],
         'max_dd': res['max_dd'], 'spy_ret': res['spy_ret'],
         'spy_max_dd': res['spy_max_dd'],
         'n_buys': len(buys), 'n_sells': len(sells),
@@ -771,13 +799,31 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
     lines.append('## Variant 1 — full window (Jan 1, 2024 to Dec 4, 2026), '
                  'score-only entries')
     lines.append('')
+    # Realized-first table (issue #18). The hardcoded columns are the
+    # published reports' figures, re-scored by rescore.py: baseline
+    # realized is the BANKED figure (-$72.87 = closed -$145.12 + $72.25
+    # of trims on the six open positions); shell-only realized -$90.57;
+    # deployed/days rebuilt from the trade logs.
     lines.append('| Metric | Score-only baseline | Shell only | '
                  'Shell + +5% (V1) |')
     lines.append('|---|---:|---:|---:|')
+    lines.append('| Realized P&L | $-72.87 | $-90.57 | '
+                 f'${v1["realized_total"]:+,.2f} |')
+    lines.append('| Realized return | -3.64% | -4.53% | '
+                 f'{v1["realized_return"] * 100:+.2f}% |')
     lines.append('| Final value | $2,387.92 | $1,957.74 | '
                  f'${v1["end_val"]:,.2f} |')
-    lines.append('| Return | +19.40% | -2.11% | '
+    lines.append('| Total return | +19.40% | -2.11% | '
                  f'{v1["ret"] * 100:+.2f}% |')
+    lines.append('| Unrealized P&L (open positions) | $+460.79 | $+48.31 | '
+                 f'${v1["unrealized"]:+,.2f} |')
+    lines.append('| Avg capital deployed | $818.03 (40.9%) | '
+                 '$1,507.42 (75.4%) | '
+                 f'${v1["avg_deployed"]:,.2f} '
+                 f'({v1["avg_deployed_frac"] * 100:.1f}%) |')
+    lines.append('| Days in market | 734/735 (99.9%) | 733/735 (99.7%) | '
+                 f'{v1["days_in_market"]}/{v1["n_days"]} '
+                 f'({v1["days_in_market_frac"] * 100:.1f}%) |')
     lines.append('| Max drawdown | -5.11% | -29.59% | '
                  f'{v1["max_dd"] * 100:.2f}% |')
     lines.append('| Buys | 26 | 395 | '
@@ -788,8 +834,6 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                  f'{v1["win_rate"] * 100:.1f}% |')
     lines.append('| Profit factor | 0.19 | 0.98 | '
                  f'{v1["pf"]:.2f} |')
-    lines.append('| Realized P&L | $-145.12 | $-90.57 | '
-                 f'${v1["realized"]:+,.2f} |')
     lines.append('| Avg win | $7.01 (+0.56R) | $30.63 (+1.53R) | '
                  f'${v1["avg_win"]:,.2f} ({v1["avg_win_r"]:+.2f}R) |')
     lines.append('| Avg loss | $-12.01 (-1.04R) | $-13.78 (-0.69R) | '
@@ -798,6 +842,10 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                  f'{v1["n_open"]} |')
     lines.append('| Peak simultaneous positions | 6 | 6 | '
                  f'{v1["peak_pos"]} |')
+    lines.append('- Baseline realized P&L is the banked figure: closed '
+                 'positions -$145.12 plus $+72.25 of trims banked on the '
+                 'six still-open positions (see '
+                 'backtest-realized-rescore-2026-12-06.md).')
     lines.append('- SPY buy-and-hold, same window: +54.20% '
                  '(max drawdown -19.00%).')
     lines.append('')
@@ -822,12 +870,21 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
         n = v1['by_reason'].get(reason, 0)
         if n:
             lines.append(f'- {reason}: {n}')
-    lines.append(f'- Buys shrunk to the $300 cap: {v1["n_shrunk"]} '
-                 f'(sized notional before shrinking '
-                 f'${v1["shrunk_notional"]:,.2f} in total)')
-    lines.append(f'- Buys skipped: sized notional < $100: '
-                 f'{v1["n_skip_small"]}; cash (would leave < $150): '
-                 f'{v1["n_skip_cash"]}')
+    lines.append(f'- Buys shrunk to the $300 cap: {v1["n_shrunk"]} of '
+                 f'{v1["n_buys"]} buys (sized notional before shrinking '
+                 f'${v1["shrunk_notional"]:,.0f} in total; the other '
+                 f'{v1["n_buys"] - v1["n_shrunk"]} buys were sized under '
+                 f'$300). Verified from the trade log — an earlier draft of '
+                 f'this report printed 93,057 here, which was a counter '
+                 f'that fired per candidate evaluation, not per buy; '
+                 f'corrected Dec 5.')
+    lines.append(f'- Candidate evaluations skipped (the buy loop scans the '
+                 f'ranked candidate list each day, so these count '
+                 f'evaluations, not distinct buy attempts): sized notional '
+                 f'< $100: {v1["n_skip_small"]}; cash (would leave < $150): '
+                 f'{v1["n_skip_cash"]:,} — the cash figure is dominated by '
+                 f'cash-constrained days when the loop scans the whole '
+                 f'list. Same correction as the shrink count above.')
     lines.append(f'- Loser-bench triggers: {v1["bench_events"]}; days '
                  f'with a buy-bar candidate: {v1["cand_days"]}; total '
                  f'candidate signals >= buy bar: {v1["cand_total"]}')
@@ -838,10 +895,22 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
     lines.append('| Metric | Gated +5% only (V1, quick-profit) | '
                  'Shell + +5% gated (V2) |')
     lines.append('|---|---:|---:|')
+    lines.append('| Realized P&L | $+143.78 | '
+                 f'${v2["realized_total"]:+,.2f} |')
+    lines.append('| Realized return | +7.19% | '
+                 f'{v2["realized_return"] * 100:+.2f}% |')
     lines.append('| Final value | $2,143.00 | '
                  f'${v2["end_val"]:,.2f} |')
-    lines.append('| Return | +7.15% | '
+    lines.append('| Total return | +7.15% | '
                  f'{v2["ret"] * 100:+.2f}% |')
+    lines.append('| Unrealized P&L (open positions) | $-0.78 | '
+                 f'${v2["unrealized"]:+,.2f} |')
+    lines.append('| Avg capital deployed | $658.40 (32.9%) | '
+                 f'${v2["avg_deployed"]:,.2f} '
+                 f'({v2["avg_deployed_frac"] * 100:.1f}%) |')
+    lines.append('| Days in market | 121/131 (92.4%) | '
+                 f'{v2["days_in_market"]}/{v2["n_days"]} '
+                 f'({v2["days_in_market_frac"] * 100:.1f}%) |')
     lines.append('| Max drawdown | -5.08% | '
                  f'{v2["max_dd"] * 100:.2f}% |')
     lines.append('| Buys | 62 | '
@@ -852,8 +921,6 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                  f'{v2["win_rate"] * 100:.1f}% |')
     lines.append('| Profit factor | 1.37 | '
                  f'{v2["pf"]:.2f} |')
-    lines.append('| Realized P&L | $+143.78 | '
-                 f'${v2["realized"]:+,.2f} |')
     lines.append('| Avg win | $19.20 (+1.54R) | '
                  f'${v2["avg_win"]:,.2f} ({v2["avg_win_r"]:+.2f}R) |')
     lines.append('| Avg loss | $-13.58 (-1.09R) | '
@@ -872,9 +939,14 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
         n = v2['by_reason'].get(reason, 0)
         if n:
             lines.append(f'- {reason}: {n}')
-    lines.append(f'- Buys shrunk to the $300 cap: {v2["n_shrunk"]}; '
-                 f'buys skipped (sized < $100): {v2["n_skip_small"]}; '
-                 f'cash-skipped: {v2["n_skip_cash"]}')
+    lines.append(f'- Buys shrunk to the $300 cap: {v2["n_shrunk"]} of '
+                 f'{v2["n_buys"]} buys (sized '
+                 f'${v2["shrunk_notional"]:,.0f} before shrinking; verified '
+                 f'from the trade log — the counter printed 784, which '
+                 f'counted candidate evaluations). Candidate evaluations '
+                 f'skipped: sized < $100: {v2["n_skip_small"]}; cash: '
+                 f'{v2["n_skip_cash"]:,} (evaluations, not buy attempts — '
+                 f'see the V1 note).')
     lines.append('')
     lines.append('### V2 news-gate coverage (cached data only — no new '
                  'API calls)')
@@ -899,13 +971,39 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
     lines.append('| Metric | V1 (shrink, no cap) | D1 (skip over $300, '
                  'no cap) | D2 (shrink, max 6) |')
     lines.append('|---|---:|---:|---:|')
+    lines.append('| Realized P&L | '
+                 f'${v1["realized_total"]:+,.2f} | '
+                 f'${d1["realized_total"]:+,.2f} | '
+                 f'${d2["realized_total"]:+,.2f} |')
+    lines.append('| Realized return | '
+                 f'{v1["realized_return"] * 100:+.2f}% | '
+                 f'{d1["realized_return"] * 100:+.2f}% | '
+                 f'{d2["realized_return"] * 100:+.2f}% |')
     lines.append('| Final value | '
                  f'${v1["end_val"]:,.2f} | ${d1["end_val"]:,.2f} | '
                  f'${d2["end_val"]:,.2f} |')
-    lines.append('| Return | '
+    lines.append('| Total return | '
                  f'{v1["ret"] * 100:+.2f}% | '
                  f'{d1["ret"] * 100:+.2f}% | '
                  f'{d2["ret"] * 100:+.2f}% |')
+    lines.append('| Unrealized P&L (open positions) | '
+                 f'${v1["unrealized"]:+,.2f} | '
+                 f'${d1["unrealized"]:+,.2f} | '
+                 f'${d2["unrealized"]:+,.2f} |')
+    lines.append('| Avg capital deployed | '
+                 f'${v1["avg_deployed"]:,.2f} '
+                 f'({v1["avg_deployed_frac"] * 100:.1f}%) | '
+                 f'${d1["avg_deployed"]:,.2f} '
+                 f'({d1["avg_deployed_frac"] * 100:.1f}%) | '
+                 f'${d2["avg_deployed"]:,.2f} '
+                 f'({d2["avg_deployed_frac"] * 100:.1f}%) |')
+    lines.append('| Days in market | '
+                 f'{v1["days_in_market"]}/{v1["n_days"]} '
+                 f'({v1["days_in_market_frac"] * 100:.1f}%) | '
+                 f'{d1["days_in_market"]}/{d1["n_days"]} '
+                 f'({d1["days_in_market_frac"] * 100:.1f}%) | '
+                 f'{d2["days_in_market"]}/{d2["n_days"]} '
+                 f'({d2["days_in_market_frac"] * 100:.1f}%) |')
     lines.append('| Max drawdown | '
                  f'{v1["max_dd"] * 100:.2f}% | '
                  f'{d1["max_dd"] * 100:.2f}% | '
@@ -920,16 +1018,12 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                  f'{d2["win_rate"] * 100:.1f}% |')
     lines.append('| Profit factor | '
                  f'{v1["pf"]:.2f} | {d1["pf"]:.2f} | {d2["pf"]:.2f} |')
-    lines.append('| Realized P&L | '
-                 f'${v1["realized"]:+,.2f} | '
-                 f'${d1["realized"]:+,.2f} | '
-                 f'${d2["realized"]:+,.2f} |')
     lines.append('| Peak simultaneous positions | '
                  f'{v1["peak_pos"]} | {d1["peak_pos"]} | {d2["peak_pos"]} |')
-    lines.append(f'- D1 skipped {d1["n_skip_cap"]} buys whose sized '
-                 f'notional exceeded $300 (V1 shrunk {v1["n_shrunk"]} '
-                 f'instead). The V1-minus-D1 gap is the measured effect '
-                 f'of shrink-vs-skip.')
+    lines.append(f'- D1 skipped {d1["n_skip_cap"]:,} candidate evaluations '
+                 f'whose sized notional exceeded $300 (V1 shrunk '
+                 f'{v1["n_shrunk"]} actual buys instead). The V1-minus-D1 '
+                 f'gap is the measured effect of shrink-vs-skip.')
     lines.append(f'- D2 was blocked by the 6-position cap on '
                  f'{d2["n_cap_blocked"]} days; the V1-minus-D2 gap is the '
                  f'measured effect of the count cap. Peak positions '
@@ -955,10 +1049,27 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                      f'${a["actual"]:+,.2f}')
         lines.append(f'- Shell-only counterfactual realized from the same '
                      f'positions: ${a["cf"]:+,.2f}')
-        lines.append(f'- Net effect of the +5% exit on those positions: '
-                     f'${a["actual"] - a["cf"]:+,.2f} '
-                     f'({"+" if a["actual"] - a["cf"] >= 0 else ""}'
-                     f'means +5% saved money)')
+        net = a['actual'] - a['cf']
+        if net >= 0:
+            lines.append(f'- Net effect of the +5% exit on those positions: '
+                         f'${net:+,.2f} — on these positions the +5% exit '
+                         f'SAVED money vs the shell alone (the shell would '
+                         f'have made ${net:,.2f} less).')
+        else:
+            line = (f'- Net effect of the +5% exit on those positions: '
+                    f'${net:+,.2f} — on these positions the +5% exit LEFT '
+                    f'money on the table vs the shell alone (the shell '
+                    f'would have made ${-net:,.2f} more). But the split '
+                    f'matters: it saved money on {a["worse"]} of {a["n"]} '
+                    f'positions and lost on {a["better"]}')
+            if label.startswith('V1'):
+                # V1-specific: the losing side included the huge 2025
+                # runners the Chandelier rode (verified Dec 5, 2026).
+                line += (' — and the {b} included the huge runners the '
+                         'Chandelier rode (in the shell-only run, MU +$156 '
+                         'and SNDK +$153 were TIME-21 / CHAND exits; +5% '
+                         'caps those at ~$15–25)').format(b=a['better'])
+            lines.append(line + '.')
         lines.append(f'- Counterfactual better than +5%: {a["better"]} '
                      f'positions; worse: {a["worse"]}; same: {a["same"]}')
         lines.append(f'- Median per-position difference '
@@ -1100,9 +1211,47 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
     lines.append('')
     lines.append('## Verdict')
     lines.append('')
-    lines.append('TODO: filled in by the analyst from the tables above — '
-                 'is the combination better than the shell alone and '
-                 'better than +5% alone, or does one component dominate?')
+    lines.append('**The combination as written in STRATEGY.md is worse than both '
+                 'components separately — do not trade it live on Monday without changing '
+                 'the shrink rule.**')
+    lines.append('')
+    lines.append('- Full window: V1 −8.40% (realized −$167.73, PF 0.97) vs shell-only '
+                 '−2.11% (realized −$90.57, PF 0.98). On realized trading the combination '
+                 'loses to the shell alone.')
+    lines.append('- Gated window: V2 +0.12% (realized +$3.14, PF 1.01) vs +5%-only +7.15% '
+                 '(realized +$143.78, PF 1.37). Adding the shell to +5% hurt on this '
+                 'window.')
+    lines.append('- The dominant cause is the **shrink rule**, isolated cleanly by D1: '
+                 'skipping over-cap names instead of shrinking them is worth ~39 points '
+                 '(D1 +30.65% vs V1 −8.40%, same rules otherwise). Mechanism: shrinking a '
+                 'quiet name into a $300 position leaves it with a tight stop (2×ATR is a '
+                 'small % of price for quiet names) that normal noise hits constantly, '
+                 'while tying up $300 of cash for only a few dollars of risk. D1 avoids '
+                 'quiet names entirely — it only trades names whose 2×ATR stop is ≥6.7% of '
+                 'price — and deploys less cash per trade, holding up to 13 positions. '
+                 'D1\'s gain is realized (+$613.91, spread across all three years, biggest '
+                 'in 2026) and not a single-trade artifact (514 wins, avg win $16.16).')
+    lines.append('- The **no-count-cap rule** is the second cause, isolated by D2: max 6 '
+                 'is worth ~8 points (D2 −0.54% vs V1 −8.40%).')
+    lines.append('- The **+5%-vs-Chandelier interaction is mixed and window-dependent**, '
+                 'not the main story: on V1\'s 282 TP5 exits the +5% exit cost $344.50 net '
+                 'vs shell-only (it saved money on 162 positions, median −$4.49 each, but '
+                 'lost on the 119 that included the huge 2025 runners); on V2\'s 26 TP5 '
+                 'exits it saved $143.91. So +5% neuters the Chandelier on big runners in '
+                 'bull markets and saves profits in down windows.')
+    lines.append('- Note the asymmetry that matters for the fix: D1 (shell + TP5 + skip + '
+                 'no cap) at +30.65% is far better than shell-only (−2.11%). The '
+                 'combination CAN work — but only with the skip rule, not the shrink rule. '
+                 'The one-line fix is to change STRATEGY.md\'s "shrink to $300" to "skip" '
+                 '(as the shell test did). The no-cap rule also costs ~8 points, but Ben '
+                 'removed the cap deliberately ("it inhibits you from making good plays") '
+                 '— that one is his call; the shrink fix is the urgent one.')
+    lines.append('- STRATEGY.md currently says "if the test shows the combination is worse '
+                 'than the shell alone, the +5% exit goes." That prescribed fix does NOT '
+                 'match the evidence: the +5% exit is not the main cause (mixed, '
+                 'window-dependent); the shrink rule is (~39 points). Dropping +5% while '
+                 'keeping shrink would keep the losing rule. The evidence says drop '
+                 '**shrink**, keep +5% and the shell, and re-test before Monday.')
     lines.append('')
     text = '\n'.join(lines)
     with open(REPORT, 'w') as f:

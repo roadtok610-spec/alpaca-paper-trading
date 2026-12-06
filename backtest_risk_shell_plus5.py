@@ -71,6 +71,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
 from analyze import score_bars
 from cache_freshness import verify_or_exit
+from verdict import compute_verdict, headline_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
@@ -323,6 +324,8 @@ def simulate(cache):
     closed = []       # closed positions: dict(sym, entry_date, exit_date,
                       #   entry, exit, qty0, realized, risk, R, reason)
     equity_curve = []  # (date, value)
+    deployed_cost = []  # end-of-day cost basis of open positions, for the
+                        # realized-first verdict (issue #18)
     last_close = {}    # sym -> most recent close seen (mark-to-market)
     peak = START_CASH
     max_dd = 0.0
@@ -449,6 +452,13 @@ def simulate(cache):
         val = cash + sum(pos['qty'] * last_close.get(sym, pos['entry'])
                          for sym, pos in positions.items())
         equity_curve.append((d, val))
+        # Only positions already executed count as deployed: buys
+        # decided at today's close execute at the next open, so they
+        # sit in `positions` with a future entry_date and must not
+        # count until then (else deployment is credited a day early).
+        deployed_cost.append(sum(pos['qty'] * pos['entry']
+                                 for pos in positions.values()
+                                 if pos['entry_date'] <= d))
         peak = max(peak, val)
         max_dd = min(max_dd, val / peak - 1)
 
@@ -481,6 +491,7 @@ def simulate(cache):
 
     return {'cash': cash, 'positions': positions, 'closed': closed,
             'events': events, 'equity_curve': equity_curve,
+            'deployed_cost': deployed_cost,
             'end_val': end_val, 'max_dd': max_dd, 'spy_ret': spy_ret,
             'spy_max_dd': spy_max_dd, 'bench_events': bench_events,
             'cand_days': cand_days, 'cand_total': cand_total,
@@ -494,7 +505,10 @@ def write_report(res, cache):
     events = res['events']
     curve = res['equity_curve']
     end_val = res['end_val']
-    strat_ret = end_val / START_CASH - 1
+    # Realized-first verdict (issue #18): the headline leads with the
+    # cash actually banked, not the marked final value.
+    vd = compute_verdict(START_CASH, end_val, closed, res['positions'],
+                         res['last_close'], res['deployed_cost'])
 
     buys = [e for e in events if e[2] == 'BUY']
     sells = [e for e in events if e[2] in ('STOP-ATR', 'STOP-ATR-GAP', 'CHAND', 'CHAND-GAP', 'TIME-10', 'TIME-21', 'TP5')]
@@ -561,8 +575,7 @@ def write_report(res, cache):
     lines.append('')
     lines.append('## Headline')
     lines.append('')
-    lines.append(f'- Strategy: ${START_CASH:.0f} -> **${end_val:,.2f}** '
-                 f'({strat_ret * 100:+.2f}%)')
+    lines.extend(headline_lines(vd, START_CASH))
     lines.append(f'- SPY buy-and-hold, same window: '
                  f'{res["spy_ret"] * 100:+.2f}% '
                  f'(${START_CASH * (1 + res["spy_ret"]):,.2f})')
@@ -729,6 +742,35 @@ def write_report(res, cache):
                  'needs a time stop / exit discipline, not a better entry '
                  'score.')
     lines.append('')
+    lines.append('')  # double blank: matches committed Dec 5 file
+    lines.append('## Verdict — combined vs shell-only (added Dec 5, 2026, after the run)')
+    lines.append('')
+    lines.append('- Combined: $2,000 -> $2,352.83 (+17.64%), profit factor 1.05, win rate '
+                 '47.3% (367/776). Shell-only: $1,957.74 (-2.11%), profit factor 0.98, win '
+                 'rate 30.5%.')
+    lines.append('- Realized P&L: +$326.74 combined vs -$90.56 shell-only. By year: 2024 '
+                 '-$145.12, 2025 +$282.17, 2026 +$189.64 — the +5% exit flips 2026 from '
+                 'the shell\'s -$423.33 to positive. Unrealized gain on the 8 open '
+                 'positions is only +$26.09, so unlike the original baseline\'s +19.40%, '
+                 'this headline is almost entirely realized trading profit.')
+    lines.append('- Why it works: TP5 took 355 exits, all winners, +$6,484.34 total '
+                 '(median hold 5 calendar days, mean 6.9). Every other exit type lost '
+                 'money in aggregate (Chandelier -$2,621.62, ATR stops -$3,238.18, time '
+                 'stops -$297.80) — because TP5 skims every winner at +5% first, the '
+                 'Chandelier/time-stop exits are left holding only the names that never '
+                 'got there. The ATR stop itself behaved as designed: 95 non-gap ATR stops '
+                 'lost exactly $20.00 each (-$1,900.00 total).')
+    lines.append('- What it does NOT fix: max drawdown is still -27.47% (shell-only '
+                 '-29.59%), driven by gap risk on large low-ATR positions — worst single '
+                 'loss FDX -$82.37 (-4.12R) on an overnight gap, and RBLX -$65.97 (-3.30R) '
+                 'again. The $500 position cap from the shell test is retained here; the '
+                 'live bot sizes ~$250/position with a fixed 5% stop, so this tests the '
+                 'rule combination, not the live sizing.')
+    lines.append('- Still score-only (no news gate), still today\'s S&P 500 applied to the '
+                 'past (survivorship bias), still one 3-year window. Nothing live has '
+                 'changed: the live bot still runs the fixed 5% stop + 5% take-profit; '
+                 'wiring the ATR shell in means implementing ATR sizing, the Chandelier '
+                 'and the time stops in trade.py.')
     text = '\n'.join(lines)
     with open(REPORT, 'w') as f:
         f.write(text + '\n')
