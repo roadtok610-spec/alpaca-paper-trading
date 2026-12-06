@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Screen the whole trading universe (universe.txt, 500+ names) in batches.
+
+Fetches 25 daily bars per symbol via Alpaca's multi-symbol bars endpoint,
+scores each with analyze.score_bars (the same score as analyze.py), and
+prints a ranked table plus the top buy candidates. TSLA and NVDA are
+excluded from candidates (Ben's ban — never trade them). Crypto is scored
+separately via trade.bars (crypto endpoint).
+
+This is only the numbers pass. The hourly run must then do real research
+on the top candidates (see STRATEGY.md): what the company does, why it
+is moving, whether the catalyst is fresh — numbers alone never buy.
+
+Usage: python3 screen.py [--top N] [--min-score N]
+Keys come from ~/TOOLS.md via trade.py; nothing secret is printed.
+"""
+import argparse
+import datetime
+import os
+import sys
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trade
+from analyze import score_bars
+
+BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
+BATCH = 100
+
+
+def load_universe(path):
+    syms = []
+    for line in open(path):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        syms.append(line)
+    return syms
+
+
+def fetch_stock_bars(symbols):
+    """Multi-symbol daily bars, 25 most recent per symbol.
+
+    NOTE: the bars endpoint paginates by TOTAL bars per page — limit=30
+    returns ~30 bars across all symbols, not 30 per symbol. Use a large
+    limit and follow next_page_token until exhausted.
+    """
+    start = (datetime.datetime.now(datetime.timezone.utc)
+             - datetime.timedelta(days=40)).strftime('%Y-%m-%dT00:00:00Z')
+    out = {}
+    for i in range(0, len(symbols), BATCH):
+        chunk = symbols[i:i + BATCH]
+        token = None
+        while True:
+            path = ('/v2/stocks/bars?symbols='
+                    + urllib.parse.quote(','.join(chunk))
+                    + '&timeframe=1Day&limit=10000&start=' + start
+                    + '&adjustment=split')  # split-adjusted (Dec 4, 2026 —
+                    # raw bars make a stock split look like a -90% gap)
+            if token:
+                path += '&page_token=' + urllib.parse.quote(token)
+            data = trade.data_api(path)
+            for sym, b in (data.get('bars', {}) or {}).items():
+                out.setdefault(sym, []).extend(b)
+            token = data.get('next_page_token')
+            if not token:
+                break
+    return out
+
+
+def fmt(sym, s):
+    flags = f"  [{' '.join(s['flags'])}]" if s['flags'] else ''
+    return (f'{sym:9} ${s["last"]:>10.2f}  5d {s["ret5"]:+6.1f}%  '
+            f'RSI {s["rsi"]:4.1f}  vol {s["vol"]:4.1f}x  '
+            f'range {s["range"]:4.0f}%  score {s["score"]}/5 {s["read"]}{flags}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--top', type=int, default=25)
+    ap.add_argument('--min-score', type=int, default=4)
+    args = ap.parse_args()
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    syms = load_universe(os.path.join(here, 'universe.txt'))
+    stocks = [s for s in syms if '/' not in s and s not in BANNED]
+    cryptos = [s for s in syms if '/' in s]
+    bars = fetch_stock_bars(stocks)
+
+    rows, missing = [], []
+    for s in stocks:
+        sc = score_bars(bars.get(s) or [])
+        if sc is None:
+            missing.append(s)
+        else:
+            rows.append((s, sc))
+    for c in cryptos:
+        sc = score_bars(trade.bars(c, 25))
+        if sc is None:
+            missing.append(c)
+        else:
+            rows.append((c, sc))
+
+    spy = score_bars(trade.bars('SPY', 25))
+    counts = {n: sum(1 for _, s in rows if s['score'] == n) for n in range(6)}
+    print(f'Universe: {len(syms)} symbols ({len(stocks)} stocks + '
+          f'{len(cryptos)} crypto); screened {len(rows)}; '
+          f'no data: {len(missing)}'
+          + (f' ({", ".join(missing[:10])}'
+             + ('...' if len(missing) > 10 else '') + ')' if missing else ''))
+    if spy:
+        print(f'SPY: ${spy["last"]:.2f}  5d {spy["ret5"]:+.1f}%  '
+              f'score {spy["score"]}/5 {spy["read"]}  '
+              f'(below MA5: buys need 4+, not 3)')
+    print('Score counts: ' + '  '.join(f'{n}: {counts[n]}' for n in range(5, -1, -1)))
+
+    rows.sort(key=lambda r: (-r[1]['score'], -r[1]['ret5']))
+    print(f'\nTop {args.top} by score:')
+    for sym, s in rows[:args.top]:
+        print(fmt(sym, s))
+
+    cands = [(s, sc) for s, sc in rows
+             if sc['score'] >= args.min_score and 'CHASING' not in sc['flags']]
+    print(f'\nBuy candidates (score >= {args.min_score}, not CHASING): '
+          f'{len(cands)}')
+    for sym, s in cands[:5]:
+        print('  RESEARCH: ' + fmt(sym, s))
+    if not cands:
+        print('  none — hold, do not force a trade.')
+
+
+if __name__ == '__main__':
+    main()

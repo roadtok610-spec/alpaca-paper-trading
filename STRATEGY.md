@@ -1,0 +1,216 @@
+# Alpaca paper trading — strategy & hourly-run playbook
+
+Ben's instruction (Dec 1, 2026): full autonomy on a mock (paper) account.
+Paper only. Never touch a live endpoint — `trade.py` refuses any endpoint
+that is not `paper-api.alpaca.markets`.
+
+## Budget — virtual $2,000
+
+The paper account actually holds $100,000. The strategy pretends it has
+$2,000, tracked in `state.json` (virtual cash + virtual positions).
+`trade.py` enforces it: any buy that would leave less than $150 virtual
+cash is refused. Never trade TSLA or NVDA (Ben: share price too high for
+this budget). No margin use beyond the paper account's own defaults; keep
+total deployed under the $2,000 virtual budget at all times.
+
+## Basket (prices = Dec 1, 2026 close, live-checked)
+
+## Universe (widened Dec 4, 2026, at Ben's direction — was 18, then 34)
+
+The hourly run screens the whole universe in `universe.txt`: the S&P 500
+(503 names, Wikipedia Dec 17, 2025) + the basket extras below it + BTC/ETH
+— 521 symbols. `screen.py` fetches 25 daily bars per symbol in batches,
+scores each with `analyze.score_bars` (one score definition), and prints
+the ranked table plus the top buy candidates. TSLA and NVDA are in the
+file but NEVER traded (Ben's ban) — screen.py excludes them. 11 names had
+no data on the first run (stale IEX feed — their last bars are months
+old); the screener reports them and skips them, which is correct — stale
+bars would corrupt the score. First full screen (Dec 4): 508/521 screened,
+149 names at score ≥4 not CHASING — the score is loose across 500 names,
+so the research step below is the real filter, not the score.
+
+## Basket (widened Dec 4, 2026, at Ben's direction — was 18 names)
+
+Volatile, liquid names; position sizes are notional ($100–$350), so
+fractional shares keep even the pricey names granular. Crypto is
+fractional, capped small, for overnight hours only. Prices = Dec 4,
+2026 close, live-checked. The Dec 2 backtest covered only the original
+18 (marked *); the wider basket has not been backtested as a set yet —
+see the Dec 4 wide backtest note in the Backtest section.
+
+| Symbol | Price Dec 4 | What it is |
+|---|---|---|
+| SOXL * | $37.89 | 3x semiconductor ETF — fastest mover |
+| TQQQ * | $49.09 | 3x Nasdaq ETF |
+| SMCI * | $24.40 | AI server hardware, very volatile |
+| MARA * | $5.07 | Bitcoin miner |
+| RIOT * | $18.63 | Bitcoin miner |
+| SNAP * | $5.38 | Social, huge daily swings |
+| NIO * | $2.40 | EV, penny-ish, very volatile |
+| DKNG * | $17.66 | Sports betting |
+| HOOD * | $69.07 | Fintech / crypto proxy |
+| SOFI * | $12.92 | Fintech |
+| INTC * | $58.23 | Chips, turnaround story |
+| RBLX * | $59.69 | Gaming platform |
+| UBER * | $64.57 | Rideshare |
+| ARKK * | $71.96 | Innovation ETF |
+| BABA * | $85.38 | China tech |
+| XLF * | $56.44 | Financials ETF, steadier ballast |
+| F | $11.96 | Autos — up 5.7% on a -20% SOXL day |
+| PLTR | $177.95 | AI software, high beta |
+| AMD | $449.48 | Chips |
+| MU | $727.43 | Memory / AI hardware |
+| IWM | $275.75 | Small-cap ETF |
+| PFE | $28.86 | Pharma, steadier |
+| NKE | $34.73 | Consumer |
+| SBUX | $109.40 | Consumer |
+| AAL | $12.24 | Airlines, volatile |
+| LYFT | $16.84 | Rideshare |
+| DELL | $354.98 | Hardware |
+| CSCO | $109.26 | Networking, steadier |
+| VZ | $48.45 | Telecom, steadier |
+| T | $22.89 | Telecom, steadier |
+| ABNB | $180.50 | Travel |
+| SPXL | $233.25 | 3x S&P 500 ETF |
+| BTC/USD * | fractional | Overnight hours only, max $200 |
+| ETH/USD * | fractional | Overnight hours only, max $200 |
+
+## Rules (ATR risk shell wired in Dec 5, 2026 — Ben's decision)
+
+Sizing and exits use the ATR risk shell (Design 1, walk-forward tested Jan 2024–Dec 2026: roughly breakeven, profit factor 0.98 vs 0.19 baseline; fixes the 2025 freeze). Use `python3 analyze.py shell SYMBOL [ENTRY]` for a symbol's ATR levels — same formulas as the test, verified against it (SNAP ATR14 $0.39, SPY $15.57 on Dec 4).
+
+- Sizing (stocks): risk $20 per trade (1% of $2,000). Stop distance = 2×ATR(14) from the last 25–30 daily bars. Shares = $20 / stop distance. If the ATR-sized notional is over $300, SKIP the trade — do NOT shrink the shares to fit. (Changed Dec 5, 2026, Ben's direction to fix what the test found: the combined walk-forward test showed shrinking quiet names to $300 loses ~39 points vs skipping them — a shrunk quiet name has a tight 2×ATR stop that normal noise hits constantly while tying up $300 for a few dollars of risk. The skip rule means the bot only trades names whose 2×ATR stop is ≥6.7% of price. Live rules now match diagnostic D1 exactly, tested at +30.65% over Jan 2024–Dec 2026.) If the ATR-sized notional is under $100, skip the trade (too small to matter). Notional cap $300 (Ben, Dec 5 — the shell test used $500; the $300 guard limits gap losses, worst tested loss was -$65.97 on a $500 RBLX position).
+- Stop-loss (stocks): fixed at entry − 2×ATR(14), recorded in state.json at entry. Sell it all if the price touches it. No arguing, no waiting for a bounce. (Replaces the old fixed -5% stop.)
+- Take-profit: if a holding is up 5% from entry, sell it all (adopted Dec 4, 2026 — walk-forward sim: full exit at +5% beat trim-half-at-+10% by ~11–15 points). Kept alongside the shell; whichever exit fires first wins. (Corrected Dec 5: the combined test showed the +5% exit is NOT the problem — the shrink rule was. An earlier note here said "if the combination is worse than the shell alone, the +5% exit goes"; that was wrong. Dropping +5% while keeping shrink would have kept the losing rule. +5% stays.)
+- Chandelier exit (stocks): each run, recompute HH(22) − 3×ATR(22) from the latest bars and ratchet the stored value up only (never down). If the price falls to the Chandelier level, sell it all. Initial Chandelier at entry = min(Chandelier level, stop).
+- Time stop (stocks): if a holding is flat or down after 10 trading days (close ≤ entry), sell it all at the close. Hard exit after 21 trading days regardless. (This is what unfreezes the portfolio — the 2025 freeze was positions that never exited.)
+- Position state: each open position in state.json records entry, entry_date, qty, stop (fixed at entry), and chand (ratcheted high, updated every run). Count hold_days in trading days from entry_date.
+- Crypto: the shell does NOT apply (bars feed stale since Nov 24; ATR cannot be computed fresh). Crypto keeps the fixed rules: size $50–$200, stop -5%, take-profit +5%.
+- No cap on the number of positions (removed Dec 4, 2026 — Ben: the cap blocked good plays). Cash is the only limit: a buy that would leave less than $150 virtual cash is refused.
+- Max 2 trades per hourly run (avoid churn; one new idea at a time).
+- Buy only after research (below). Never buy on price alone with no
+  catalyst or momentum read.
+- Stocks only while the market is open — check `trade.py clock` first
+  (`is_open`) — and only after 07:00 PT (see Open rules). Outside market
+  hours: crypto only, or hold.
+- Never short. Never buy options. Never exceed the virtual budget.
+
+## Open rules (added Dec 2, from other Muse traders' lessons)
+
+- No stock trades in the first 30 minutes after the open. The 06:30–07:00 PT
+  hourly run is research-only for stocks (crypto still tradeable). Wait for
+  the open's noise to settle; the 07:00 PT run is the first that may buy.
+- Before any buy, check SPY's direction (`analyze.py SPY`): if SPY is down
+  >1% on the day or below its MA5, new buys need a trend score of 4+ instead
+  of 3, or wait an hour.
+- Loser bench: a symbol that hits its ATR stop-loss twice in one calendar week
+  is benched until the next week — no re-buys, no matter the score. (Chandelier
+  and time-stop exits do not bench — the test benched on ATR stops only.)
+
+## Post-mortem rule (added Dec 4, 2026 — Ben's direction)
+
+After any stop-loss (ATR stop, or a Chandelier/time-stop exit closed at a loss), the next hourly run
+must write a post-mortem to that day's journal before anything else:
+what the entry thesis was, what actually happened, which rule allowed
+the failure, and one concrete pipeline change (implemented now or
+proposed with a reason). A stop is a data point, not just a loss — if
+the post-mortem finds nothing to change, say so explicitly and why.
+Backtesting is a rear-view check, not the strategy: the pipeline must
+also look forward — market regime, trend persistence, and whether the
+catalyst still has follow-through — not just trailing averages.
+
+Iteration (Ben, Dec 4, 2026): the pipeline never stands still. Every
+stop-loss gets a post-mortem (above); every week, review the journal +
+P&L and make one concrete pipeline change — a rule, a guard, a new
+signal, or a removed one — and record it in STRATEGY.md with the date
+and the evidence. No change without a reason written down; no week
+without asking whether the week's results earned one.
+
+## Backtest (run Dec 2, 2026 — honest result, not a pass)
+
+`backtest.py` simulates the daily-signal rules close-to-close, Sep 1–Dec 1,
+2026 (84 trading days, 64 testable after 20-day warm-up), $2,000 virtual.
+
+- v1 (rules as written): **-6.01%** ($2,000 → $1,879.83) vs SPY buy-and-hold
+  **-4.18%**. Max drawdown -13.45%. 88 trades, winning sells 16/46 (35%).
+- v2 (+ 5-day re-buy cool-down after a stop): **-7.31%**, drawdown -12.87%,
+  83 trades. The cool-down did NOT help, so it was not adopted.
+- Verdict: the rules underperformed SPY in this window and churned hard.
+  Two real flaws: the 5% stop does not cap losses at -5% — overnight gaps
+  blew past it (INTC -28.6% in one gap, RBLX -13.3%, SMCI -11.3%); and
+  score >= 3 is a loose buy bar (any name above its MA5 with a positive
+  5-day return nearly qualifies). The window was a down market, so this is
+  a bad-stretch result, not a full verdict.
+- Dec 4 wide-basket re-run (32 stocks, same rules, window to Dec 4,
+  `backtest-2026-12-04.md`): **-11.91%** vs SPY **-5.84%**; 85 trades,
+  winning sells 11/43 (26%), max drawdown -14.53%. Widening did NOT help
+  in this window — similar trade count, worse win rate. The bottleneck is
+  the rules in a down market (buying dips that keep falling, stops gapping
+  past -5%), not the size of the universe. Widening still gives more
+  chances to find a 4+ with a catalyst, but expect more stop-outs too.
+- What not to do: do not tune thresholds on this same window to make the
+  number look better — that is overfitting. The live paper run is now the
+  out-of-sample test. If after a few weeks the live record also trails SPY,
+  revisit the rules (first hypothesis: raise the buy bar to score >= 4).
+- Re-run the backtest when the data window grows; never trade a rule that
+  has not been backtested.
+
+## Hourly run procedure
+
+1. Read `state.json` and `trade.py positions` (paper truth) — reconcile;
+   if they disagree, trust the paper positions and fix `state.json`.
+2. Screen first — run `screen.py` (whole 521-name universe, one score
+   definition). Then RESEARCH the top candidates — this is the real
+   decision step, not the score. For each of the top 5 buy candidates
+   (score ≥4, not CHASING), do real-world research (up to 5 news searches
+   per run, one per candidate): what the company does, why it is moving,
+   whether the catalyst is fresh (same-day news or demonstrated
+   follow-through — yesterday's headline that already moved the stock is
+   stale, per the SNAP post-mortem), the analyst's actual rating (not
+   just the price-target move), and any upcoming earnings. A candidate
+   with no fresh, real catalyst is a PASS no matter its score. Buy only
+   the best-researched candidate. If none has a catalyst, hold — never
+   force a trade to "make something happen".
+   Scoring (analyze.py / screen.py, standard techniques, 25 daily bars):
+   - Trend: price vs MA5 and MA20 (above both = uptrend).
+   - Momentum: 5-day return; RSI(14) — 45–70 is healthy momentum, >75
+     overbought (don't chase), <30 oversold (dip candidate only with a
+     reason, never a falling knife).
+   - Chasing guard (Dec 4, 2026 — SNAP post-mortem): a name up >10% in
+     5 days sitting above 80% of its 5-day range is capped at score 2/5
+     in analyze.py ([CHASING] flag) — it cannot reach either buy bar.
+     Buying yesterday's vertical run at the range top is chasing, not a
+     pullback entry, no matter how good the catalyst reads.
+   - Volume confirmation: today's volume vs its 5-day average — moves on
+     >1.2x volume count more than quiet drift.
+   - Support/resistance: position inside the 5-day high-low range;
+     buying near the low of the range after a bounce beats buying at the
+     high after a vertical run.
+   - News: for any holding that moved >3% today or any name you are about
+     to buy — what is driving it? No catalyst, no buy on price alone.
+   `screen.py` prints the ranked table; use its score, don't eyeball.
+3. Decide: buy (add to a holding or new basket name), sell (some or all),
+   or hold. Write the reasoning in one or two lines per decision. Respect
+   the Open rules: no stock buys before 07:00 PT, SPY-direction check
+   before buys, loser bench.
+4. Execute via `trade.py buy|sell`. Market orders during market hours.
+   Crypto via `--notional`. Confirm the fill from the script output.
+5. Append to the day's journal `journal/YYYY-MM-DD.md`: time, research
+   notes, decisions + reasoning, orders + fills, virtual cash/positions,
+   running virtual P&L.
+6. If anything errors (API down, order rejected, state mismatch), log it
+   and hold — never force a trade to "make something happen".
+
+## End-of-day report (21:00 PT daily cron)
+
+Read the day's journal + `state.json`. Compute virtual P&L vs the $2,000
+start and vs a buy-and-hold SPY reference (note SPY's day move). Report
+to Ben in chat: what worked, what had issues (bad fills, missed stops,
+research that was wrong, API errors), current holdings, and one line on
+what the strategy will do differently tomorrow. Keep it short.
+
+## Journal
+
+`~/workspace/alpaca/journal/YYYY-MM-DD.md`. One file per day, append-only.
+Each hourly entry: time, market open/closed, research, decision, orders,
+virtual cash + positions + P&L after the run.

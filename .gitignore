@@ -1,0 +1,6 @@
+bars_cache_*.json
+news_cache_*.json
+__pycache__/
+state.json
+*.log
+.DS_Store

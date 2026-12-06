@@ -1,0 +1,1081 @@
+#!/usr/bin/env python3
+"""Walk-forward test of the EXACT live rules in STRATEGY.md as of Dec 5 2026:
+ATR risk shell (Design 1) + the +5% full exit, combined — before the live
+bot first trades under them on Mon Dec 7, 07:00 PT. This combination is
+untested; the two components were tested separately and this test says
+whether they help or fight each other.
+
+Variants (all from $2,000 flat):
+  V1: full window Jan 1 2024 -> Dec 4 2026, score-only entries.
+  V2: Jun 1 -> Dec 4 2026, news-gated entries (48h window, CACHED news
+      data only — no new API calls; unknown (date, symbol) = veto).
+Diagnostics (same code, isolate the two deviations from the shell test):
+  D1: V1 rules but SKIP buys whose ATR-sized notional exceeds $300
+      (shell-test behavior) instead of shrinking them.
+  D2: V1 rules but max 6 positions (shell-test behavior) instead of
+      no count cap.
+
+Exact rules simulated (any deviation from STRATEGY.md is flagged in the
+report):
+- Entries: live score analyze.score_bars (chasing guard), SPY-weak buy
+  bar 4 else 3, max 2 buys/day, loser bench on ATR-stop exits only
+  (two ATR stops in a calendar week -> benched until next week), no
+  TSLA/NVDA, one position per symbol, buys at next open.
+- Stocks sizing: risk $20/trade, stop distance 2xATR(14),
+  qty = $20 / stop distance. If sized notional < $100, skip. If sized
+  notional > $300, shrink qty to $300/entry (live rule; D1 skips
+  instead). Buys leaving < $150 cash refused. No count cap (D2: max 6).
+- Stocks exits, whichever fires first (checked in this order each day):
+  ATR stop at entry - 2xATR(14) fixed at entry (gap at open / touch at
+  stop); Chandelier HH(22) - 3xATR(22) ratcheted up only from the prior
+  bar's value, initial = min(chand level, stop); +5% full exit at the
+  close; time stop day 10 if close <= entry; hard exit day 21.
+- Crypto: fixed rules — $100 notional, -5% stop, +5% exit. No shell,
+  no time stops, no bench on crypto stops.
+- No look-ahead; signals from closes through the decision day only.
+- R for a position = realized P&L / actual dollars at risk (qty *
+  stop distance for stocks — under $20 for shrunk positions — $5.00
+  for crypto). The shell test used a flat $20 risk for every position
+  because it skipped over-cap names instead of shrinking them.
+
+Pure simulation: places NO orders. Bars from
+bars_cache_2024_2026_adj.json (split-adjusted). News gate from
+news_cache_2024_2026.json only (via build_gate_table from
+backtest_walkforward_quickprofit.py — same cache-only logic as the
+quick-profit runs).
+"""
+import argparse
+import bisect
+import csv
+import datetime
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trade  # noqa: F401  (kept for parity; no API calls are made)
+from analyze import score_bars
+from backtest_walkforward_quickprofit import build_gate_table
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
+NEWS_CACHE = os.path.join(HERE, 'news_cache_2024_2026.json')
+REPORT = os.path.join(HERE, 'backtest-walkforward-2026-12-05-combined.md')
+
+START_CASH = 2000.0
+POS_SIZE_CRYPTO = 100.0
+RESERVE = 150.0
+MAX_BUYS_PER_DAY = 2
+RISK_USD = 20.0       # 1% of $2,000 equity per trade
+STOP_ATR = 2.0        # stop = entry - 2 * ATR(14)
+CHAND_ATR = 3.0       # chandelier = HH(22) - 3 * ATR(22), ratchet up
+TIME_STOP = 10        # exit at close if no progress (close <= entry)
+MAX_HOLD = 21         # hard exit at close on day 21 regardless
+POS_CAP = 300.0       # live cap (Ben, Dec 5: $250-$350 range, midpoint)
+MIN_NOTIONAL = 100.0  # skip if ATR-sized notional is under this
+TP_PCT = 0.05         # +5% full exit at the close
+BANNED = {'TSLA', 'NVDA'}
+SIM_START = '2024-01-01'
+SIM_END = '2026-12-04'
+COV_START = '2026-06-01'
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def _atr_map(bars, n):
+    """date -> ATR(n) from [date, o, h, l, c, v] bars (Wilder-style SMA of TR)."""
+    trs, out = [], {}
+    for i, b in enumerate(bars):
+        if i == 0:
+            tr = b[2] - b[3]
+        else:
+            tr = max(b[2] - b[3], abs(b[2] - bars[i - 1][4]),
+                     abs(b[3] - bars[i - 1][4]))
+        trs.append(tr)
+        if i + 1 >= n:
+            out[b[0]] = sum(trs[i - n + 1:i + 1]) / n
+    return out
+
+
+def _chand_map(bars, atr22):
+    """date -> highest high(22) - 3*ATR(22)."""
+    out = {}
+    for i, b in enumerate(bars):
+        if i + 1 >= 22 and b[0] in atr22:
+            hh = max(x[2] for x in bars[i - 21:i + 1])
+            out[b[0]] = hh - 3.0 * atr22[b[0]]
+    return out
+
+
+def precompute(cache):
+    """Shared one-time work: SPY calendar/MA5, bar lookups, ATR maps,
+    and the exact live score for every symbol-day in the full window."""
+    syms = cache['symbols']
+    spy_bars = syms['SPY']
+    spy_close = {b[0]: b[4] for b in spy_bars}
+    spy_open = {b[0]: b[1] for b in spy_bars}
+    spy_ma5 = {}
+    _closes = [b[4] for b in spy_bars]
+    _dates = [b[0] for b in spy_bars]
+    for k in range(4, len(spy_bars)):
+        spy_ma5[_dates[k]] = sum(_closes[k - 4:k + 1]) / 5
+
+    bar_of, dates_of = {}, {}
+    for s, bars in syms.items():
+        dates_of[s] = [b[0] for b in bars]
+        bar_of[s] = {b[0]: (b[1], b[2], b[3], b[4]) for b in bars}
+
+    atr14_map, atr22_map, chand_map = {}, {}, {}
+    for s, bars in syms.items():
+        a14 = _atr_map(bars, 14)
+        a22 = _atr_map(bars, 22)
+        atr14_map[s] = a14
+        atr22_map[s] = a22
+        chand_map[s] = _chand_map(bars, a22)
+    log('  ATR maps built for %d symbols' % len(atr14_map))
+
+    log('scoring all symbol-days (exact analyze.score_bars) ...')
+    scores_by_date = {}
+    n_scored = 0
+    for s, bars in syms.items():
+        if s == 'SPY':
+            continue
+        for k, b in enumerate(bars):
+            d = b[0]
+            if d < SIM_START or d > SIM_END:
+                continue
+            if k + 1 < 21:
+                continue
+            window = [{'t': x[0], 'o': x[1], 'h': x[2], 'l': x[3],
+                       'c': x[4], 'v': x[5]} for x in bars[max(0, k - 24):k + 1]]
+            sc = score_bars(window)
+            if sc is None:
+                continue
+            scores_by_date.setdefault(d, []).append(
+                (s, sc['score'], sc['ret5']))
+            n_scored += 1
+    log(f'  scored {n_scored} symbol-days')
+    return {'symbols': syms, 'spy_close': spy_close, 'spy_open': spy_open,
+            'spy_ma5': spy_ma5, 'bar_of': bar_of, 'dates_of': dates_of,
+            'atr14_map': atr14_map, 'atr22_map': atr22_map,
+            'chand_map': chand_map, 'scores_by_date': scores_by_date}
+
+
+def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
+             skip_over_cap=False, max_pos=None, label=''):
+    """One walk-forward run of the combined live rules.
+
+    skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
+    notional exceeds POS_CAP (shell-test behavior) instead of shrinking.
+    max_pos=int: D2 diagnostic — cap the number of simultaneous
+    positions (shell-test behavior was 6); None = no count cap (live).
+    """
+    syms = pre['symbols']
+    spy_bars = syms['SPY']
+    spy_dates = [b[0] for b in spy_bars if sim_start <= b[0] <= sim_end]
+    spy_close, spy_open, spy_ma5 = (pre['spy_close'], pre['spy_open'],
+                                    pre['spy_ma5'])
+    bar_of, dates_of = pre['bar_of'], pre['dates_of']
+    atr14_map, chand_map = pre['atr14_map'], pre['chand_map']
+    scores_by_date = pre['scores_by_date']
+
+    cash = START_CASH
+    positions = {}   # sym -> dict(kind, qty, entry, entry_date, realized,
+                     #   risk, score, stop[, chand, hold_days, atr,
+                     #   shrunk, sized_notional])
+    bench_until = {}  # sym -> ISO date (benched until this Monday)
+    stop_counts = {}  # (sym, iso_year, iso_week) -> ATR stops this week
+    events = []       # [date, sym, action, qty, price, notional,
+                      #  realized_pnl, entry_date, entry_price, score, R,
+                      #  shrunk, sized_notional]
+    closed = []       # closed positions: dict(sym, kind, entry_date,
+                      #   exit_date, entry, exit, qty0, realized, risk,
+                      #   R, reason, score, chand_exit, hold_days_exit)
+    equity_curve = []
+    last_close = {}
+    peak = START_CASH
+    max_dd = 0.0
+    peak_pos = 0
+    bench_events = 0
+    cand_days = 0
+    cand_total = 0
+    n_shrunk = 0
+    shrunk_notional = 0.0
+    n_skip_small = 0   # buys skipped: sized notional < $100
+    n_skip_cap = 0     # D1 only: buys skipped: sized notional > $300
+    n_skip_cash = 0    # buys skipped: would leave < $150 cash
+    n_cap_blocked = 0  # D2 only: days the 6-position cap blocked a buy
+    gate_days = gate_checks = gate_passes = 0
+    gate_vetoes = gate_unknowns = 0
+    gate_log = []
+
+    for i, d in enumerate(spy_dates):
+        # 1. Manage open positions — exits, whichever fires first.
+        for sym in list(positions):
+            bar = bar_of[sym].get(d)
+            if bar is None:
+                continue
+            o, h, l, c = bar
+            last_close[sym] = c
+            pos = positions[sym]
+            if pos['entry_date'] == d:
+                continue  # entered at today's open; not managed today
+            exit_px, reason = None, None
+            if pos['kind'] == 'crypto':
+                # Fixed rules only: -5% stop, +5% exit. No shell, no
+                # time stops, no bench on crypto stops.
+                stop = pos['stop']
+                if o <= stop:
+                    exit_px, reason = o, 'STOP-GAP'
+                elif l <= stop:
+                    exit_px, reason = stop, 'STOP'
+                elif c >= pos['entry'] * (1 + TP_PCT):
+                    exit_px, reason = c, 'TP5'
+                else:
+                    continue
+            else:
+                pos['hold_days'] += 1
+                # Ratchet the Chandelier from the prior bar's value
+                # (no look-ahead) — same as the shell test.
+                dl = dates_of[sym]
+                j = bisect.bisect_left(dl, d)
+                if j > 0:
+                    prev_ch = chand_map.get(sym, {}).get(dl[j - 1])
+                    if prev_ch is not None:
+                        pos['chand'] = max(pos['chand'], prev_ch)
+                stop = pos['stop']
+                ch = pos['chand']
+                if o <= stop or o <= ch:
+                    exit_px = o
+                    reason = ('STOP-ATR-GAP' if o <= stop else 'CHAND-GAP')
+                elif l <= stop or l <= ch:
+                    exit_px = max(stop, ch)
+                    reason = 'STOP-ATR' if stop >= ch else 'CHAND'
+                elif c >= pos['entry'] * (1 + TP_PCT):
+                    exit_px, reason = c, 'TP5'
+                elif pos['hold_days'] >= MAX_HOLD:
+                    exit_px, reason = c, 'TIME-21'
+                elif pos['hold_days'] == TIME_STOP and c <= pos['entry']:
+                    exit_px, reason = c, 'TIME-10'
+                else:
+                    continue
+            # Full exit.
+            pnl = (exit_px - pos['entry']) * pos['qty']
+            cash += pos['qty'] * exit_px
+            pos['realized'] += pnl
+            r_mult = pos['realized'] / pos['risk']
+            closed.append({'sym': sym, 'kind': pos['kind'],
+                           'entry_date': pos['entry_date'],
+                           'exit_date': d, 'entry': pos['entry'],
+                           'exit': exit_px, 'qty0': pos['qty'],
+                           'realized': pos['realized'], 'risk': pos['risk'],
+                           'R': r_mult, 'reason': reason,
+                           'score': pos['score'],
+                           'chand_exit': pos.get('chand'),
+                           'hold_days_exit': pos.get('hold_days', 0),
+                           'shrunk': pos.get('shrunk', False)})
+            events.append([d, sym, reason, pos['qty'], exit_px,
+                           pos['qty'] * exit_px, pnl, pos['entry_date'],
+                           pos['entry'], pos['score'], r_mult,
+                           pos.get('shrunk', False),
+                           pos.get('sized_notional', pos['qty'] * pos['entry'])])
+            if (pos['kind'] == 'stock'
+                    and reason in ('STOP-ATR', 'STOP-ATR-GAP')):
+                y, w, _ = datetime.date.fromisoformat(d).isocalendar()
+                key = (sym, y, w)
+                stop_counts[key] = stop_counts.get(key, 0) + 1
+                if stop_counts[key] == 2:
+                    dt = datetime.date.fromisoformat(d)
+                    nxt = dt + datetime.timedelta(days=(7 - dt.weekday()))
+                    bench_until[sym] = nxt.isoformat()
+                    bench_events += 1
+            del positions[sym]
+
+        # 2. Buy decisions at today's close, executed at the next open.
+        prev = spy_dates[i - 1] if i > 0 else None
+        day_chg = (spy_close[d] / spy_close[prev] - 1) if prev else 0.0
+        weak = day_chg < -0.01 or spy_close[d] < spy_ma5.get(d, float('inf'))
+        buy_bar = 4 if weak else 3
+        cands = scores_by_date.get(d, [])
+        cand_total += len([x for x in cands if x[1] >= buy_bar])
+        if cands:
+            cand_days += 1
+        cands = [x for x in cands
+                 if x[1] >= buy_bar and x[0] not in positions
+                 and x[0] not in BANNED]
+        cands.sort(key=lambda x: (-x[1], -x[2]))
+        # 2b. News gate (variant 2 only): cache-only lookup. A (date,
+        # symbol) the cache never queried is UNKNOWN and counts as a
+        # veto, exactly as in the quick-profit runs. The gate is
+        # evaluated when a buy is actually affordable (cash beyond the
+        # $150 reserve covers at least the $100 minimum notional);
+        # with no position-count cap there is no slot test.
+        if news_gate and cands and cash - RESERVE >= MIN_NOTIONAL:
+            gate_days += 1
+            for sym, sc, ret5 in cands[:5]:
+                p, n, age, known = gate_table.get(
+                    (d, sym), (False, 0, None, False))
+                gate_checks += 1
+                if not known:
+                    gate_unknowns += 1
+                elif p:
+                    gate_passes += 1
+                else:
+                    gate_vetoes += 1
+                gate_log.append([d, sym, sc, p, n, age, known])
+            cands = [x for x in cands
+                     if gate_table.get((d, x[0]), (False, 0, None, False))[0]]
+        buys = 0
+        if max_pos is not None and cands and len(positions) >= max_pos:
+            n_cap_blocked += 1
+        for sym, sc, ret5 in cands:
+            if buys >= MAX_BUYS_PER_DAY:
+                break
+            if max_pos is not None and len(positions) >= max_pos:
+                break
+            dl = dates_of[sym]
+            j = bisect.bisect_right(dl, d)
+            if j >= len(dl):
+                continue
+            exec_date = dl[j]
+            if exec_date > sim_end:
+                continue
+            if bench_until.get(sym, '') > exec_date:
+                continue
+            open_px = bar_of[sym][exec_date][0]
+            if '/' in sym:
+                # Crypto: fixed $100 notional, -5% stop, +5% exit.
+                notional = POS_SIZE_CRYPTO
+                if cash < notional + RESERVE:
+                    n_skip_cash += 1
+                    continue
+                qty = notional / open_px
+                cash -= qty * open_px
+                positions[sym] = {'kind': 'crypto', 'qty': qty,
+                                  'entry': open_px, 'entry_date': exec_date,
+                                  'realized': 0.0, 'risk': 5.0, 'score': sc,
+                                  'stop': open_px * 0.95}
+                events.append([exec_date, sym, 'BUY', qty, open_px,
+                               notional, 0.0, exec_date, open_px, sc, 0.0,
+                               False, notional])
+                buys += 1
+                continue
+            atr14 = atr14_map.get(sym, {}).get(d)
+            if atr14 is None or atr14 <= 0:
+                continue
+            stop_dist = STOP_ATR * atr14
+            qty = RISK_USD / stop_dist
+            sized = qty * open_px
+            if sized < MIN_NOTIONAL:
+                n_skip_small += 1
+                continue
+            shrunk = False
+            if sized > POS_CAP:
+                if skip_over_cap:
+                    n_skip_cap += 1
+                    continue
+                qty = POS_CAP / open_px
+                shrunk = True
+                n_shrunk += 1
+                shrunk_notional += sized
+            notional = qty * open_px
+            if cash < notional + RESERVE:
+                n_skip_cash += 1
+                continue
+            cash -= notional
+            ch0 = chand_map.get(sym, {}).get(d)
+            init_stop = open_px - stop_dist
+            init_chand = min(ch0, init_stop) if ch0 is not None else init_stop
+            positions[sym] = {'kind': 'stock', 'qty': qty,
+                              'entry': open_px, 'entry_date': exec_date,
+                              'realized': 0.0, 'risk': qty * stop_dist,
+                              'score': sc, 'stop': init_stop,
+                              'chand': init_chand, 'hold_days': 0,
+                              'atr': atr14, 'shrunk': shrunk,
+                              'sized_notional': sized}
+            events.append([exec_date, sym, 'BUY', qty, open_px, notional,
+                           0.0, exec_date, open_px, sc, 0.0, shrunk, sized])
+            buys += 1
+        peak_pos = max(peak_pos, len(positions))
+
+        # 3. Daily mark-to-market.
+        for sym, pos in positions.items():
+            bar = bar_of[sym].get(d)
+            if bar is not None:
+                last_close[sym] = bar[3]
+        val = cash + sum(pos['qty'] * last_close.get(sym, pos['entry'])
+                         for sym, pos in positions.items())
+        equity_curve.append((d, val))
+        peak = max(peak, val)
+        max_dd = min(max_dd, val / peak - 1)
+
+    # Final mark: open positions at their last close.
+    end_val = equity_curve[-1][1] if equity_curve else START_CASH
+    spy_start_open = spy_open[spy_dates[0]]
+    spy_end_close = spy_close[spy_dates[-1]]
+    spy_ret = spy_end_close / spy_start_open - 1
+    spy_max_dd = 0.0
+    running_peak = None
+    for b in spy_bars:
+        if b[0] < sim_start or b[0] > sim_end:
+            continue
+        running_peak = b[4] if running_peak is None else max(running_peak, b[4])
+        spy_max_dd = min(spy_max_dd, b[4] / running_peak - 1)
+
+    # Coverage stats.
+    usable, stale, missing = [], [], []
+    for s in sorted(syms):
+        if s == 'SPY':
+            continue
+        bars = [b for b in syms[s] if sim_start <= b[0] <= sim_end]
+        if len(bars) >= 21 and bars and bars[-1][0] >= '2026-11-01':
+            usable.append(s)
+        elif bars:
+            stale.append((s, len(bars), bars[-1][0]))
+        else:
+            missing.append(s)
+
+    return {'cash': cash, 'positions': positions, 'closed': closed,
+            'events': events, 'equity_curve': equity_curve,
+            'end_val': end_val, 'max_dd': max_dd, 'spy_ret': spy_ret,
+            'spy_max_dd': spy_max_dd, 'bench_events': bench_events,
+            'cand_days': cand_days, 'cand_total': cand_total,
+            'usable': usable, 'stale': stale, 'missing': missing,
+            'spy_dates': spy_dates, 'feed': pre.get('feed', 'unknown'),
+            'last_close': last_close, 'peak_pos': peak_pos,
+            'n_shrunk': n_shrunk, 'shrunk_notional': shrunk_notional,
+            'n_skip_small': n_skip_small, 'n_skip_cap': n_skip_cap,
+            'n_skip_cash': n_skip_cash,
+            'gate_days': gate_days, 'gate_checks': gate_checks,
+            'gate_passes': gate_passes, 'gate_vetoes': gate_vetoes,
+            'gate_unknowns': gate_unknowns, 'gate_log': gate_log,
+            'n_cap_blocked': n_cap_blocked,
+            'sim_start': sim_start, 'sim_end': sim_end, 'label': label}
+
+
+def counterfactual_tp5(c, pre, sim_end):
+    """What would the shell ALONE have done with a position that the
+    combined rules exited at +5%? Replays the position from the TP5 exit
+    date under shell-only exits (ATR stop, Chandelier, TIME-10, TIME-21
+    — no +5% exit), starting from the exact stop / Chandelier /
+    hold_days it had at the TP5 exit. Returns (reason, exit_price,
+    exit_date, pnl) or ('OPEN', last_close, sim_end, unrealized_pnl)
+    if it never exited by the end of the window."""
+    sym = c['sym']
+    entry, stop = c['entry'], None
+    # Rebuild the stop from the entry and the ATR at entry: the closed
+    # record does not store the stop, so recover it from the position's
+    # risk and qty: risk = qty * stop_dist, stop = entry - stop_dist.
+    stop_dist = c['risk'] / c['qty0'] if c['qty0'] else 0.0
+    stop = entry - stop_dist
+    chand = c['chand_exit']
+    hold = c['hold_days_exit']
+    qty = c['qty0']
+    bar_of, dates_of = pre['bar_of'], pre['dates_of']
+    chand_map = pre['chand_map']
+    spy_dates = [d for d in pre['spy_dates_all']
+                 if c['exit_date'] < d <= sim_end]
+    last_c = None
+    for d in spy_dates:
+        bar = bar_of[sym].get(d)
+        if bar is None:
+            continue
+        o, h, l, cl = bar
+        last_c = cl
+        hold += 1
+        dl = dates_of[sym]
+        j = bisect.bisect_left(dl, d)
+        if j > 0:
+            prev_ch = chand_map.get(sym, {}).get(dl[j - 1])
+            if prev_ch is not None:
+                chand = max(chand, prev_ch)
+        if o <= stop or o <= chand:
+            px = o
+            reason = 'STOP-ATR-GAP' if o <= stop else 'CHAND-GAP'
+            return reason, px, d, (px - entry) * qty
+        if l <= stop or l <= chand:
+            px = max(stop, chand)
+            reason = 'STOP-ATR' if stop >= chand else 'CHAND'
+            return reason, px, d, (px - entry) * qty
+        if hold >= MAX_HOLD:
+            return 'TIME-21', cl, d, (cl - entry) * qty
+        if hold == TIME_STOP and cl <= entry:
+            return 'TIME-10', cl, d, (cl - entry) * qty
+    # Never exited: mark at the last close seen in-window.
+    if last_c is None:
+        last_c = c['exit']
+    return 'OPEN', last_c, sim_end, (last_c - entry) * qty
+
+
+def analyze_tp5(res, pre):
+    """Counterfactual for every +5% exit: what the shell alone would
+    have done with the same position. Returns aggregate stats."""
+    tp5 = [c for c in res['closed']
+           if c['reason'] == 'TP5' and c['kind'] == 'stock']
+    rows = []
+    for c in tp5:
+        reason, px, dt, pnl = counterfactual_tp5(c, pre, res['sim_end'])
+        rows.append({'sym': c['sym'], 'entry_date': c['entry_date'],
+                     'exit_date': c['exit_date'], 'entry': c['entry'],
+                     'tp5_exit': c['exit'], 'tp5_pnl': c['realized'],
+                     'cf_reason': reason, 'cf_exit': px, 'cf_date': dt,
+                     'cf_pnl': pnl, 'diff': pnl - c['realized'],
+                     'hold_days': c['hold_days_exit']})
+    actual = sum(r['tp5_pnl'] for r in rows)
+    cf = sum(r['cf_pnl'] for r in rows)
+    better = sum(1 for r in rows if r['diff'] > 0.01)
+    worse = sum(1 for r in rows if r['diff'] < -0.01)
+    same = len(rows) - better - worse
+    by_reason = {}
+    for r in rows:
+        by_reason[r['cf_reason']] = by_reason.get(r['cf_reason'], 0) + 1
+    diffs = sorted(r['diff'] for r in rows)
+    med = diffs[len(diffs) // 2] if diffs else 0.0
+    return {'n': len(rows), 'rows': rows, 'actual': actual, 'cf': cf,
+            'better': better, 'worse': worse, 'same': same,
+            'by_reason': by_reason, 'median_diff': med}
+
+
+def summarize(res):
+    closed = res['closed']
+    events = res['events']
+    buys = [e for e in events if e[2] == 'BUY']
+    sells = [e for e in events if e[2] != 'BUY']
+    wins = [c for c in closed if c['realized'] > 0]
+    losses = [c for c in closed if c['realized'] <= 0]
+    gross_p = sum(c['realized'] for c in wins)
+    gross_l = abs(sum(c['realized'] for c in losses))
+    by_reason = {}
+    for c in closed:
+        by_reason[c['reason']] = by_reason.get(c['reason'], 0) + 1
+    years = {}
+    for y in ('2024', '2025', '2026'):
+        years[y] = {'realized': 0.0, 'closed': 0, 'entered': 0}
+    for c in closed:
+        y = c['exit_date'][:4]
+        years.setdefault(y, {'realized': 0.0, 'closed': 0, 'entered': 0})
+        years[y]['realized'] += c['realized']
+        years[y]['closed'] += 1
+    for e in buys:
+        y = e[0][:4]
+        years.setdefault(y, {'realized': 0.0, 'closed': 0, 'entered': 0})
+        years[y]['entered'] += 1
+    return {
+        'label': res['label'], 'end_val': res['end_val'],
+        'ret': res['end_val'] / START_CASH - 1,
+        'max_dd': res['max_dd'], 'spy_ret': res['spy_ret'],
+        'spy_max_dd': res['spy_max_dd'],
+        'n_buys': len(buys), 'n_sells': len(sells),
+        'n_closed': len(closed), 'n_wins': len(wins),
+        'win_rate': len(wins) / len(closed) if closed else 0.0,
+        'avg_win': sum(c['realized'] for c in wins) / len(wins)
+        if wins else 0.0,
+        'avg_loss': sum(c['realized'] for c in losses) / len(losses)
+        if losses else 0.0,
+        'avg_win_r': sum(c['R'] for c in wins) / len(wins) if wins else 0.0,
+        'avg_loss_r': sum(c['R'] for c in losses) / len(losses)
+        if losses else 0.0,
+        'pf': gross_p / gross_l if gross_l else float('inf'),
+        'realized': sum(c['realized'] for c in closed),
+        'n_open': len(res['positions']),
+        'years': years, 'by_reason': by_reason,
+        'bench_events': res['bench_events'],
+        'cand_days': res['cand_days'], 'cand_total': res['cand_total'],
+        'peak_pos': res['peak_pos'], 'n_shrunk': res['n_shrunk'],
+        'shrunk_notional': res['shrunk_notional'],
+        'n_skip_small': res['n_skip_small'],
+        'n_skip_cap': res['n_skip_cap'], 'n_skip_cash': res['n_skip_cash'],
+        'n_cap_blocked': res['n_cap_blocked'],
+        'gate_days': res['gate_days'], 'gate_checks': res['gate_checks'],
+        'gate_passes': res['gate_passes'],
+        'gate_vetoes': res['gate_vetoes'],
+        'gate_unknowns': res['gate_unknowns'],
+    }
+
+
+def _row(label, a, b, fmt):
+    return f'| {label} | {fmt(a)} | {fmt(b)} |'
+
+
+def write_tradelog(path, events):
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['date', 'symbol', 'action', 'qty', 'price', 'notional',
+                    'realized_pnl_usd', 'entry_date', 'entry_price',
+                    'score_at_entry', 'R', 'shrunk', 'sized_notional'])
+        for e in events:
+            w.writerow([e[0], e[1], e[2], f'{e[3]:.6f}', f'{e[4]:.4f}',
+                        f'{e[5]:.2f}', f'{e[6]:.2f}', e[7], f'{e[8]:.4f}',
+                        e[9], f'{e[10]:.2f}', e[11], f'{e[12]:.2f}'])
+
+
+def write_gatelog(path, gate_log):
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['date', 'symbol', 'score', 'passed', 'n_articles',
+                    'freshest_age_hours', 'known_in_cache'])
+        for row in gate_log:
+            w.writerow([row[0], row[1], row[2], row[3], row[4],
+                        f'{row[5]:.1f}' if row[5] is not None else '',
+                        row[6]])
+
+
+def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
+    """s: dict label -> summarize(); tp5: dict label -> analyze_tp5()."""
+    v1, v2 = s['V1'], s['V2']
+    lines = []
+    lines.append('# Walk-forward simulation — ATR risk shell + +5% full exit '
+                 '(the exact live rules), Dec 5 2026')
+    lines.append('')
+    lines.append('The live bot was wired Dec 5, 2026 with the ATR risk '
+                 'shell AND the +5% full exit together. Each was tested '
+                 'separately; this combination was not. This test runs the '
+                 'exact live rules in STRATEGY.md (same formulas as the '
+                 'shell test, same 48h news gate as the gated runs) and '
+                 'asks whether the two components help or fight each '
+                 'other. Pure simulation on historical bars — no orders '
+                 'were placed.')
+    lines.append('')
+    lines.append('## Exact rules simulated')
+    lines.append('')
+    lines.append('- Entries: live score (analyze.score_bars, chasing '
+                 'guard), SPY-weak buy bar 4 else 3, max 2 buys/day, '
+                 'loser bench on ATR-stop exits only (two ATR stops in a '
+                 'calendar week -> benched until next week), no TSLA/NVDA, '
+                 'one position per symbol, buys at next open.')
+    lines.append('- Stocks sizing: risk $20/trade, stop distance '
+                 '2xATR(14), qty = $20 / stop distance. Sized notional '
+                 'under $100: skip. Sized notional over $300: SHRINK qty '
+                 'to $300/entry (live rule — a deliberate deviation from '
+                 'the shell test, which SKIPPED over-cap names; D1 below '
+                 'measures the difference). Buys leaving < $150 cash '
+                 'refused. NO cap on the number of positions (live rule — '
+                 'a second deviation from the shell test\'s max 6; D2 '
+                 'below measures the difference).')
+    lines.append('- Stocks exits, first to fire (checked in this order '
+                 'each day): ATR stop at entry - 2xATR(14) fixed at entry '
+                 '(gap fills at the open, touch fills at the stop); '
+                 'Chandelier HH(22) - 3xATR(22) ratcheted up only from '
+                 'the prior bar\'s value, initial = min(chand level, '
+                 'stop); +5% full exit at the close; time stop day 10 if '
+                 'close <= entry; hard exit day 21.')
+    lines.append('- Crypto: fixed rules — $100 notional, -5% stop, +5% '
+                 'exit. No shell, no time stops, no bench on crypto stops.')
+    lines.append('- R = realized P&L / actual dollars at risk (qty x '
+                 'stop distance for stocks — under $20 for shrunk '
+                 'positions — $5.00 for crypto). The shell test used a '
+                 'flat $20 risk for every position because it skipped '
+                 'over-cap names instead of shrinking them; R figures '
+                 'here are therefore not directly comparable on shrunk '
+                 'positions.')
+    lines.append('- No look-ahead; signals from closes through the '
+                 'decision day only; buys at next open.')
+    lines.append('')
+    lines.append('## Variant 1 — full window (Jan 1, 2024 to Dec 4, 2026), '
+                 'score-only entries')
+    lines.append('')
+    lines.append('| Metric | Score-only baseline | Shell only | '
+                 'Shell + +5% (V1) |')
+    lines.append('|---|---:|---:|---:|')
+    lines.append('| Final value | $2,387.92 | $1,957.74 | '
+                 f'${v1["end_val"]:,.2f} |')
+    lines.append('| Return | +19.40% | -2.11% | '
+                 f'{v1["ret"] * 100:+.2f}% |')
+    lines.append('| Max drawdown | -5.11% | -29.59% | '
+                 f'{v1["max_dd"] * 100:.2f}% |')
+    lines.append('| Buys | 26 | 395 | '
+                 f'{v1["n_buys"]} |')
+    lines.append('| Closed positions | 20 | 390 | '
+                 f'{v1["n_closed"]} |')
+    lines.append('| Win rate (closed) | 25.0% | 30.5% | '
+                 f'{v1["win_rate"] * 100:.1f}% |')
+    lines.append('| Profit factor | 0.19 | 0.98 | '
+                 f'{v1["pf"]:.2f} |')
+    lines.append('| Realized P&L | $-145.12 | $-90.57 | '
+                 f'${v1["realized"]:+,.2f} |')
+    lines.append('| Avg win | $7.01 (+0.56R) | $30.63 (+1.53R) | '
+                 f'${v1["avg_win"]:,.2f} ({v1["avg_win_r"]:+.2f}R) |')
+    lines.append('| Avg loss | $-12.01 (-1.04R) | $-13.78 (-0.69R) | '
+                 f'${v1["avg_loss"]:,.2f} ({v1["avg_loss_r"]:+.2f}R) |')
+    lines.append('| Open at end | 6 | 5 | '
+                 f'{v1["n_open"]} |')
+    lines.append('| Peak simultaneous positions | 6 | 6 | '
+                 f'{v1["peak_pos"]} |')
+    lines.append('- SPY buy-and-hold, same window: +54.20% '
+                 '(max drawdown -19.00%).')
+    lines.append('')
+    lines.append('### V1 by year (entered / closed / realized P&L)')
+    lines.append('')
+    lines.append('| Year | V1 | Shell only |')
+    lines.append('|-----:|---:|---:|')
+    shell_years = {'2024': (138, 132, -74.85), '2025': (124, 124, 407.62),
+                   '2026': (133, 134, -423.33)}
+    for y in ('2024', '2025', '2026'):
+        yo = v1['years'].get(y, {})
+        se, sc_, sr = shell_years[y]
+        lines.append(f'| {y} | {yo.get("entered", 0)} / '
+                     f'{yo.get("closed", 0)} / '
+                     f'${yo.get("realized", 0.0):+,.2f} | {se} / {sc_} / '
+                     f'${sr:+,.2f} |')
+    lines.append('')
+    lines.append('### V1 exits by reason')
+    lines.append('')
+    for reason in ('TP5', 'STOP-ATR', 'STOP-ATR-GAP', 'CHAND', 'CHAND-GAP',
+                   'TIME-10', 'TIME-21', 'STOP', 'STOP-GAP'):
+        n = v1['by_reason'].get(reason, 0)
+        if n:
+            lines.append(f'- {reason}: {n}')
+    lines.append(f'- Buys shrunk to the $300 cap: {v1["n_shrunk"]} '
+                 f'(sized notional before shrinking '
+                 f'${v1["shrunk_notional"]:,.2f} in total)')
+    lines.append(f'- Buys skipped: sized notional < $100: '
+                 f'{v1["n_skip_small"]}; cash (would leave < $150): '
+                 f'{v1["n_skip_cash"]}')
+    lines.append(f'- Loser-bench triggers: {v1["bench_events"]}; days '
+                 f'with a buy-bar candidate: {v1["cand_days"]}; total '
+                 f'candidate signals >= buy bar: {v1["cand_total"]}')
+    lines.append('')
+    lines.append('## Variant 2 — coverage window (Jun 1 to Dec 4, 2026), '
+                 'news-gated entries')
+    lines.append('')
+    lines.append('| Metric | Gated +5% only (V1, quick-profit) | '
+                 'Shell + +5% gated (V2) |')
+    lines.append('|---|---:|---:|')
+    lines.append('| Final value | $2,143.00 | '
+                 f'${v2["end_val"]:,.2f} |')
+    lines.append('| Return | +7.15% | '
+                 f'{v2["ret"] * 100:+.2f}% |')
+    lines.append('| Max drawdown | -5.08% | '
+                 f'{v2["max_dd"] * 100:.2f}% |')
+    lines.append('| Buys | 62 | '
+                 f'{v2["n_buys"]} |')
+    lines.append('| Closed positions | 57 | '
+                 f'{v2["n_closed"]} |')
+    lines.append('| Win rate (closed) | 49.1% | '
+                 f'{v2["win_rate"] * 100:.1f}% |')
+    lines.append('| Profit factor | 1.37 | '
+                 f'{v2["pf"]:.2f} |')
+    lines.append('| Realized P&L | $+143.78 | '
+                 f'${v2["realized"]:+,.2f} |')
+    lines.append('| Avg win | $19.20 (+1.54R) | '
+                 f'${v2["avg_win"]:,.2f} ({v2["avg_win_r"]:+.2f}R) |')
+    lines.append('| Avg loss | $-13.58 (-1.09R) | '
+                 f'${v2["avg_loss"]:,.2f} ({v2["avg_loss_r"]:+.2f}R) |')
+    lines.append('| Open at end | 5 | '
+                 f'{v2["n_open"]} |')
+    lines.append('| Peak simultaneous positions | 6 | '
+                 f'{v2["peak_pos"]} |')
+    lines.append('- SPY buy-and-hold, same window: -3.61% '
+                 '(max drawdown -11.46%).')
+    lines.append('')
+    lines.append('### V2 exits by reason')
+    lines.append('')
+    for reason in ('TP5', 'STOP-ATR', 'STOP-ATR-GAP', 'CHAND', 'CHAND-GAP',
+                   'TIME-10', 'TIME-21', 'STOP', 'STOP-GAP'):
+        n = v2['by_reason'].get(reason, 0)
+        if n:
+            lines.append(f'- {reason}: {n}')
+    lines.append(f'- Buys shrunk to the $300 cap: {v2["n_shrunk"]}; '
+                 f'buys skipped (sized < $100): {v2["n_skip_small"]}; '
+                 f'cash-skipped: {v2["n_skip_cash"]}')
+    lines.append('')
+    lines.append('### V2 news-gate coverage (cached data only — no new '
+                 'API calls)')
+    lines.append('')
+    lines.append(f'- Gate days: {v2["gate_days"]}; checks: '
+                 f'{v2["gate_checks"]} ({v2["gate_passes"]} passed, '
+                 f'{v2["gate_vetoes"]} vetoed on known data, '
+                 f'{v2["gate_unknowns"]} UNKNOWN — cache never queried '
+                 f'that (date, symbol) and counted as a veto)')
+    if v2['gate_checks']:
+        lines.append(f'- Unknown share of checks: '
+                     f'{v2["gate_unknowns"] / v2["gate_checks"] * 100:.1f}%')
+    lines.append('- As in the quick-profit runs, the gated variant is a '
+                 'lower bound on buying activity: the true gated system '
+                 'would have bought more often, because some vetoes are '
+                 'cache gaps, not missing news. The ungated V1 is the '
+                 'clean read on the combination itself.')
+    lines.append('')
+    lines.append('## Diagnostics — isolating the two deviations from the '
+                 'shell test (full window, score-only)')
+    lines.append('')
+    lines.append('| Metric | V1 (shrink, no cap) | D1 (skip over $300, '
+                 'no cap) | D2 (shrink, max 6) |')
+    lines.append('|---|---:|---:|---:|')
+    lines.append('| Final value | '
+                 f'${v1["end_val"]:,.2f} | ${d1["end_val"]:,.2f} | '
+                 f'${d2["end_val"]:,.2f} |')
+    lines.append('| Return | '
+                 f'{v1["ret"] * 100:+.2f}% | '
+                 f'{d1["ret"] * 100:+.2f}% | '
+                 f'{d2["ret"] * 100:+.2f}% |')
+    lines.append('| Max drawdown | '
+                 f'{v1["max_dd"] * 100:.2f}% | '
+                 f'{d1["max_dd"] * 100:.2f}% | '
+                 f'{d2["max_dd"] * 100:.2f}% |')
+    lines.append('| Buys | '
+                 f'{v1["n_buys"]} | {d1["n_buys"]} | {d2["n_buys"]} |')
+    lines.append('| Closed | '
+                 f'{v1["n_closed"]} | {d1["n_closed"]} | {d2["n_closed"]} |')
+    lines.append('| Win rate | '
+                 f'{v1["win_rate"] * 100:.1f}% | '
+                 f'{d1["win_rate"] * 100:.1f}% | '
+                 f'{d2["win_rate"] * 100:.1f}% |')
+    lines.append('| Profit factor | '
+                 f'{v1["pf"]:.2f} | {d1["pf"]:.2f} | {d2["pf"]:.2f} |')
+    lines.append('| Realized P&L | '
+                 f'${v1["realized"]:+,.2f} | '
+                 f'${d1["realized"]:+,.2f} | '
+                 f'${d2["realized"]:+,.2f} |')
+    lines.append('| Peak simultaneous positions | '
+                 f'{v1["peak_pos"]} | {d1["peak_pos"]} | {d2["peak_pos"]} |')
+    lines.append(f'- D1 skipped {d1["n_skip_cap"]} buys whose sized '
+                 f'notional exceeded $300 (V1 shrunk {v1["n_shrunk"]} '
+                 f'instead). The V1-minus-D1 gap is the measured effect '
+                 f'of shrink-vs-skip.')
+    lines.append(f'- D2 was blocked by the 6-position cap on '
+                 f'{d2["n_cap_blocked"]} days; the V1-minus-D2 gap is the '
+                 f'measured effect of the count cap. Peak positions '
+                 f'confirm the cap bound: D2 peak {d2["peak_pos"]} vs V1 '
+                 f'peak {v1["peak_pos"]}.)')
+    lines.append('')
+    lines.append('## Did +5% neuter the Chandelier, or save profits it '
+                 'would have given back?')
+    lines.append('')
+    lines.append('Counterfactual: every stock position the combined rules '
+                 'exited at +5% was replayed from its TP5 exit date under '
+                 'shell-only exits (ATR stop, Chandelier, TIME-10, TIME-21 '
+                 '— no +5%), starting from the exact stop / Chandelier / '
+                 'hold-days it had at the TP5 exit. This is what the '
+                 'shell alone would have done with the same position.')
+    lines.append('')
+    for label, a in (('V1 (full window)', tp5['V1']),
+                     ('V2 (Jun–Dec 2026, gated)', tp5['V2'])):
+        lines.append(f'### {label}')
+        lines.append('')
+        lines.append(f'- +5% exits (stocks): {a["n"]}')
+        lines.append(f'- Actual realized from those exits: '
+                     f'${a["actual"]:+,.2f}')
+        lines.append(f'- Shell-only counterfactual realized from the same '
+                     f'positions: ${a["cf"]:+,.2f}')
+        lines.append(f'- Net effect of the +5% exit on those positions: '
+                     f'${a["actual"] - a["cf"]:+,.2f} '
+                     f'({"+" if a["actual"] - a["cf"] >= 0 else ""}'
+                     f'means +5% saved money)')
+        lines.append(f'- Counterfactual better than +5%: {a["better"]} '
+                     f'positions; worse: {a["worse"]}; same: {a["same"]}')
+        lines.append(f'- Median per-position difference '
+                     f'(counterfactual minus actual): '
+                     f'${a["median_diff"]:+,.2f}')
+        if a['by_reason']:
+            lines.append('- What the shell alone would have done with '
+                         'them: ' + ', '.join(
+                             f'{r}: {n}' for r, n in
+                             sorted(a['by_reason'].items())))
+        lines.append('')
+    lines.append('## Top 5 best V1 closed positions (by realized P&L)')
+    lines.append('')
+    for c in sorted(res_v1['closed'], key=lambda c: -c['realized'])[:5]:
+        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
+                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
+                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
+                     f'{c["reason"]}, score {c["score"]}/5')
+    lines.append('')
+    lines.append('## Top 5 worst V1 closed positions (by realized P&L)')
+    lines.append('')
+    for c in sorted(res_v1['closed'], key=lambda c: c['realized'])[:5]:
+        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
+                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
+                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
+                     f'{c["reason"]}, score {c["score"]}/5')
+    lines.append('')
+    lines.append('## Top 5 best V2 closed positions (by realized P&L)')
+    lines.append('')
+    for c in sorted(res_v2['closed'], key=lambda c: -c['realized'])[:5]:
+        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
+                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
+                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
+                     f'{c["reason"]}, score {c["score"]}/5')
+    lines.append('')
+    lines.append('## Top 5 worst V2 closed positions (by realized P&L)')
+    lines.append('')
+    for c in sorted(res_v2['closed'], key=lambda c: c['realized'])[:5]:
+        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
+                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
+                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
+                     f'{c["reason"]}, score {c["score"]}/5')
+    lines.append('')
+    lines.append('## Ending open positions (marked at last close)')
+    lines.append('')
+    for label, res in (('V1', res_v1), ('V2', res_v2)):
+        lines.append(f'### {label}')
+        lines.append('')
+        if res['positions']:
+            for sym, pos in sorted(res['positions'].items()):
+                lc = res['last_close'].get(sym, pos['entry'])
+                lines.append(f'- {sym}: {pos["qty"]:.4f} sh @ '
+                             f'${pos["entry"]:.2f} entry, last ${lc:.2f}, '
+                             f'value ${pos["qty"] * lc:,.2f}, realized so '
+                             f'far ${pos["realized"]:+,.2f}')
+        else:
+            lines.append('- none')
+        lines.append('')
+    lines.append('## Data coverage')
+    lines.append('')
+    lines.append(f'- Universe: {len([s for s in cache["symbols"] if s != "SPY"])} '
+                 f'symbols + SPY; usable (>=21 in-window bars, last bar >= '
+                 f'Nov 1, 2026): {len(res_v1["usable"])}; stale: '
+                 f'{len(res_v1["stale"])}; no bars at all: '
+                 f'{len(res_v1["missing"])}; feed used: '
+                 f'{res_v1["feed"]}')
+    if res_v1['stale']:
+        lines.append('- Stale (last bar date shown): ' + ', '.join(
+            f'{s} ({n} bars, last {d})' for s, n, d in res_v1['stale'][:25])
+            + (' ...' if len(res_v1['stale']) > 25 else ''))
+    lines.append(f'- Trading days simulated (V1): {len(res_v1["spy_dates"])} '
+                 f'({res_v1["spy_dates"][0]} to {res_v1["spy_dates"][-1]}); '
+                 f'(V2): {len(res_v2["spy_dates"])} '
+                 f'({res_v2["spy_dates"][0]} to {res_v2["spy_dates"][-1]})')
+    lines.append('')
+    lines.append('## Model assumptions (chosen where the rules were ambiguous)')
+    lines.append('')
+    lines.append('- Decisions once per day at the close; the live bot runs '
+                 'hourly, but every signal comes from daily bars, so the '
+                 'daily step is the faithful model. Buys execute at the '
+                 'next bar\'s open (the live bot waits until 07:00 PT; '
+                 'the open is the clean approximation).')
+    lines.append('- One position per symbol at a time; the live bot can add '
+                 'to a holding, the simulation does not.')
+    lines.append('- Exit check order within a day: gap (open below stop / '
+                 'Chandelier) -> intraday touch of stop / Chandelier -> '
+                 '+5% at the close -> TIME-21 -> TIME-10. A day where the '
+                 'low touches the stop but the close is up 5% exits at the '
+                 'stop, not the profit target.')
+    lines.append('- "SPY down >1% on the day" is measured at the decision '
+                 'close (close vs prior close); "below MA5" is close vs '
+                 'the 5-day moving average of closes, both known at the '
+                 'decision close.')
+    lines.append('- Crypto (BTC/USD, ETH/USD) is scored and traded on the '
+                 'stock trading calendar at $100 notional, -5% stop, +5% '
+                 'exit, executed at the next day\'s open. Crypto stops do '
+                 'not bench (the bench counts ATR-stop exits only).')
+    lines.append('- The news gate in V2 is evaluated when a buy is '
+                 'affordable (cash beyond the $150 reserve covers at '
+                 'least the $100 minimum notional); with no position-count '
+                 'cap there is no slot test. Gate lookups are cache-only; '
+                 'unknown (date, symbol) counts as a veto.')
+    lines.append('- No commissions/fees; no slippage except the gap-aware '
+                 'stop (open below the stop fills at the open).')
+    lines.append('')
+    lines.append('## Caveats — read before trusting the number')
+    lines.append('')
+    lines.append('- **One window is one sample.** The full window is a '
+                 'single 3-year sample (strong bull market plus the '
+                 '2025-2026 drawdown); the gated window is a single '
+                 '6-month down window. A good result here does NOT prove '
+                 'the combination — it only checks it against the two '
+                 'components tested separately on the same data. Do not '
+                 'tune thresholds on this window to make the number look '
+                 'better.')
+    lines.append('- **Survivorship bias.** universe.txt is today\'s S&P '
+                 '500 (Dec 2025) applied to 2024-2026. Names that were '
+                 'delisted, acquired, or dropped from the index since 2024 '
+                 'are missing, which flatters the result.')
+    lines.append('- **Warm-up data.** Bars from Nov-Dec 2023 are used only '
+                 'to compute MA20/RSI/ATR for early Jan 2024 decisions. No '
+                 'trade is placed before Jan 2024 and no future data is '
+                 'used at any decision.')
+    lines.append('- **No look-ahead.** Every signal uses closes through '
+                 'the decision day only; execution is at the next open; '
+                 'the Chandelier ratchet uses the prior bar\'s value; the '
+                 'news gate filters articles to created_at <= decision '
+                 'close.')
+    lines.append('- **Daily-close decisions vs the hourly live bot.** The '
+                 'live bot checks positions hourly and can exit intraday '
+                 'on a stop touch; this sim checks once per day. The live '
+                 'bot also does real-world research (fresh catalyst) '
+                 'before buying; V1 buys every score-qualified name, so '
+                 'it is an upper bound on trade frequency.')
+    lines.append('- **V2 gate coverage.** The news cache holds only 40 '
+                 'query dates in Jun–Dec 2026; most gate checks in V2 are '
+                 'unknown and counted as vetoes. V2 is a lower bound on '
+                 'gated buying activity, not a clean read on the gate.')
+    lines.append('')
+    lines.append('## Verdict')
+    lines.append('')
+    lines.append('TODO: filled in by the analyst from the tables above — '
+                 'is the combination better than the shell alone and '
+                 'better than +5% alone, or does one component dominate?')
+    lines.append('')
+    text = '\n'.join(lines)
+    with open(REPORT, 'w') as f:
+        f.write(text + '\n')
+    print(text)
+    log(f'report: {REPORT}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--cache', default=CACHE)
+    args = ap.parse_args()
+    with open(args.cache) as f:
+        cache = json.load(f)
+    log('precomputing (scores + ATR maps, full window) ...')
+    pre = precompute(cache)
+    pre['feed'] = cache.get('feed', 'unknown')
+    pre['spy_dates_all'] = [b[0] for b in cache['symbols']['SPY']]
+    log('V1: full window, score-only ...')
+    v1 = simulate(pre, SIM_START, SIM_END, label='V1')
+    log('D1: full window, skip over $300 (diagnostic) ...')
+    d1 = simulate(pre, SIM_START, SIM_END, skip_over_cap=True, label='D1')
+    log('D2: full window, max 6 positions (diagnostic) ...')
+    d2 = simulate(pre, SIM_START, SIM_END, max_pos=6, label='D2')
+    log('V2: Jun-Dec 2026, news-gated (cache only) ...')
+    with open(NEWS_CACHE) as f:
+        news_cache = json.load(f)
+    log(f'news cache loaded: {len(news_cache)} day-keys (no API calls)')
+    spy_dates_v2 = [b[0] for b in cache['symbols']['SPY']
+                    if COV_START <= b[0] <= SIM_END]
+    gate_table = build_gate_table(news_cache,
+                                  list(cache['symbols'].keys()), spy_dates_v2)
+    v2 = simulate(pre, COV_START, SIM_END, news_gate=True,
+                  gate_table=gate_table, label='V2')
+    log('counterfactual: TP5 exits vs shell-only ...')
+    tp5 = {'V1': analyze_tp5(v1, pre), 'V2': analyze_tp5(v2, pre)}
+    s = {r['label']: summarize(r) for r in (v1, d1, d2, v2)}
+    write_report(s, tp5, s['D1'], s['D2'], v1, v2, cache, pre)
+    write_tradelog(os.path.join(
+        HERE, 'backtest-walkforward-2026-12-05-combined-v1-trades.csv'),
+        v1['events'])
+    write_tradelog(os.path.join(
+        HERE, 'backtest-walkforward-2026-12-05-combined-v2-trades.csv'),
+        v2['events'])
+    write_tradelog(os.path.join(
+        HERE, 'backtest-walkforward-2026-12-05-combined-d1-trades.csv'),
+        d1['events'])
+    write_tradelog(os.path.join(
+        HERE, 'backtest-walkforward-2026-12-05-combined-d2-trades.csv'),
+        d2['events'])
+    write_gatelog(os.path.join(
+        HERE, 'backtest-walkforward-2026-12-05-combined-v2-gate-log.csv'),
+        v2['gate_log'])
+    log('trade logs + gate log written')
+    for label in ('V1', 'D1', 'D2', 'V2'):
+        ss = s[label]
+        log(f'{label}: ${ss["end_val"]:,.2f} ({ss["ret"] * 100:+.2f}%), '
+            f'{ss["n_buys"]} buys, {ss["n_closed"]} closed, '
+            f'win {ss["win_rate"] * 100:.1f}%, PF {ss["pf"]:.2f}, '
+            f'realized ${ss["realized"]:+,.2f}, '
+            f'maxDD {ss["max_dd"] * 100:.2f}%')
+    log(f'TP5 counterfactual V1: {tp5["V1"]["n"]} exits, actual '
+        f'${tp5["V1"]["actual"]:+,.2f} vs shell-only '
+        f'${tp5["V1"]["cf"]:+,.2f}')
+    log(f'TP5 counterfactual V2: {tp5["V2"]["n"]} exits, actual '
+        f'${tp5["V2"]["actual"]:+,.2f} vs shell-only '
+        f'${tp5["V2"]["cf"]:+,.2f}')
+
+
+if __name__ == '__main__':
+    main()
