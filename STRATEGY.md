@@ -173,7 +173,10 @@ without asking whether the week's results earned one.
    just the price-target move), and any upcoming earnings. A candidate
    with no fresh, real catalyst is a PASS no matter its score. Buy only
    the best-researched candidate. If none has a catalyst, hold — never
-   force a trade to "make something happen".
+   force a trade to "make something happen". Live news research is the
+   operator's responsibility, not the code's — trade.py fetches no news;
+   the agent running the hourly check finds and reads it, every run,
+   before any buy.
    Scoring (analyze.py / screen.py, standard techniques, 25 daily bars):
    - Trend: price vs MA5 and MA20 (above both = uptrend).
    - Momentum: 5-day return; RSI(14) — 45–70 is healthy momentum, >75
