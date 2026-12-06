@@ -12,8 +12,8 @@ Pure simulation — no orders placed.
 - Chandelier exits: CHAND 222 exits, −$2,831.03 (avg −$12.75, avg ≈ −1.00R);
   CHAND-GAP 93 exits, −$737.78. Combined 315 exits, −$3,568.81.
 - Gap exits: STOP-ATR-GAP 45 exits, −$1,366.34 (avg −$30.36, avg −1.52R).
-  The five worst D1 positions are all STOP-ATR-GAP (RBLX −$65.97, CHTR −$57.75,
-  HPQ −$49.94, SWKS −$45.35, LYFT −$42.88).
+  The five worst D1 positions are all STOP-ATR-GAP (AXON −$66.41, RBLX −$65.97,
+  FIS −$60.86, WDC −$59.00, NOW −$53.96).
 
 ## Mechanism (read off the D1 trade log before choosing variants)
 
@@ -27,7 +27,7 @@ Pure simulation — no orders placed.
   would also have taken, and may cut off positions that would have recovered
   or hit TP5 / a time exit instead.
 - Gap losses are earnings-type overnight gaps through the fixed 2×ATR stop
-  (RBLX May 2024, SWKS Apr 2024, LYFT Feb 2025, CHTR Apr 2026, HPQ Oct 2026).
+  (RBLX May 2024, AXON Nov 2025, FIS Nov 2026, WDC Feb 2025, NOW Oct 2026).
   The fill is the open, so the loss exceeds the $20 risk by the gap beyond
   the stop (avg −1.52R). No earnings calendar exists in the repo, so a
   "skip buys into earnings" filter cannot be tested offline; the testable
@@ -111,7 +111,7 @@ does not reproduce, the variant comparison is invalid and the run stops.
 
 ### Targeted loss sources vs D1
 
-- Chandelier total (CHAND + CHAND-GAP): D1 $-3,568.77 → V-A $0.00 by construction (222 CHAND + 93 CHAND-GAP exits removed). V-A realized P&L vs D1: $+708.13.
+- Chandelier total (CHAND + CHAND-GAP): D1 $-3,568.81 → V-A $0.00 by construction (222 CHAND + 93 CHAND-GAP exits removed). V-A realized P&L vs D1: $+708.13.
 - STOP-ATR-GAP total: D1 $-1,366.34 (45 exits, avg $-30.36) → V-B $-575.94 (20 exits, avg $-28.80).
 
 ### Verdict (against the pre-registered criteria)
