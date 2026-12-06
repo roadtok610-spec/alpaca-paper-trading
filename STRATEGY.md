@@ -87,7 +87,9 @@ Sizing and exits use the ATR risk shell (Design 1, walk-forward tested Jan 2024�
 - Position state: each open position in state.json records entry, entry_date, qty, stop (fixed at entry), and chand (ratcheted high, updated every run). Count hold_days in trading days from entry_date.
 - Crypto: the shell does NOT apply (bars feed stale since Nov 24; ATR cannot be computed fresh). Crypto keeps the fixed rules: size $50–$200, stop -5%, take-profit +5%.
 - No cap on the number of positions (removed Dec 4, 2026 — Ben: the cap blocked good plays). Cash is the only limit: a buy that would leave less than $150 virtual cash is refused.
-- Max 2 trades per hourly run (avoid churn; one new idea at a time).
+- Max 2 buys per day (D1 tested max 2 buys/day — the old "per hourly run"
+  wording allowed ~16 buys/day across the runs and was never tested).
+  Enforced in code by `trade.py buy-shell` (state.json `buys_today`).
 - Buy only after research (below). Never buy on price alone with no
   catalyst or momentum read.
 - Stocks only while the market is open — check `trade.py clock` first
@@ -189,16 +191,27 @@ without asking whether the week's results earned one.
    - News: for any holding that moved >3% today or any name you are about
      to buy — what is driving it? No catalyst, no buy on price alone.
    `screen.py` prints the ranked table; use its score, don't eyeball.
-3. Decide: buy (add to a holding or new basket name), sell (some or all),
-   or hold. Write the reasoning in one or two lines per decision. Respect
-   the Open rules: no stock buys before 07:00 PT, SPY-direction check
-   before buys, loser bench.
-4. Execute via `trade.py buy|sell`. Market orders during market hours.
-   Crypto via `--notional`. Confirm the fill from the script output.
-5. Append to the day's journal `journal/YYYY-MM-DD.md`: time, research
+3. Decide: buy (a NEW position only — never add to a holding; D1 tested
+   one position per symbol and adding blends avg_cost without moving the
+   fixed stop, breaking the $20-risk math), sell (some or all), or hold.
+   Write the reasoning in one or two lines per decision. Respect the Open
+   rules: no stock buys before 07:00 PT, SPY-direction check before buys,
+   loser bench.
+4. Check exits FIRST, every run: `trade.py exits` prints HOLD/EXIT per
+   position (sim's order: gap -> touch -> TP5 -> TIME-21 -> TIME-10) and
+   updates the stored Chandelier ratchet and hold_days. With `--execute`
+   it places the exit sells. Do this before any buy decision.
+5. Execute buys via `trade.py buy-shell SYMBOL` — it enforces the shell
+   in code (SKIP over $300 / under $100, banned symbols, already-held,
+   benched, max 2 buys/day, $150 cash floor) and records entry,
+   entry_date, stop, chand and hold_days in state.json. Plain `trade.py
+   buy` does not enforce the shell — use it only for manual, non-shell
+   orders. Market orders during market hours. Crypto via `--notional`
+   ($50-$200, enforced). Confirm the fill from the script output.
+6. Append to the day's journal `journal/YYYY-MM-DD.md`: time, research
    notes, decisions + reasoning, orders + fills, virtual cash/positions,
    running virtual P&L.
-6. If anything errors (API down, order rejected, state mismatch), log it
+7. If anything errors (API down, order rejected, state mismatch), log it
    and hold — never force a trade to "make something happen".
 
 ## End-of-day report (21:00 PT daily cron)

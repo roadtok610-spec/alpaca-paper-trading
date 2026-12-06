@@ -109,35 +109,58 @@ def chandelier(bars, period=22, mult=3.0):
     return hh - mult * a
 
 
-def shell(symbol, entry=None):
+def shell_levels(symbol, entry=None):
     """ATR risk-shell levels for a symbol (Design 1, wired in Dec 5, 2026).
 
-    Prints ATR(14)/ATR(22), the 2xATR stop for `entry` (default last
-    close), the Chandelier level, and the $20-risk share count with the
-    $300 notional cap and $100 floor. Risk $20/trade = 1% of $2,000.
+    Returns a dict with atr14/atr22, stop, chandelier, init_chand, qty,
+    notional, entry, entry_date (last bar's trading day) and the 0-5
+    score (scored on the last 25 bars, same as the backtest), or None if
+    there are not enough bars or ATR(14) is 0. Risk $20/trade = 1% of
+    $2,000. The $300 cap is a SKIP, never a shrink; under $100 is a skip.
+    One computation of the shell — trade.py buy-shell uses this, so the
+    live buy and this printout can never disagree.
     """
     b = trade.bars(symbol, 30)
     if len(b) < 23:
         print(f'{symbol}: not enough bars for the shell ({len(b)})')
-        return
+        return None
     last = b[-1]['c']
     entry = entry if entry is not None else last
     a14 = atr(b, 14)
     a22 = atr(b, 22)
+    if a14 is None or a14 <= 0:
+        print(f'{symbol}: ATR(14) is {a14} — cannot size a stop')
+        return None
     ch = chandelier(b)
     stop = entry - 2.0 * a14
     init_chand = min(ch, stop)
     qty = 20.0 / (2.0 * a14)
     notional = qty * entry
-    if notional > 300:
+    sc = score_bars(b[-25:])
+    return {'symbol': symbol, 'last': last, 'entry': entry,
+            'entry_date': b[-1]['t'][:10], 'atr14': a14, 'atr22': a22,
+            'stop': stop, 'chandelier': ch, 'init_chand': init_chand,
+            'qty': qty, 'notional': notional,
+            'score': sc['score'] if sc else None}
+
+
+def shell(symbol, entry=None):
+    """Print the ATR risk-shell levels for a symbol (see shell_levels)."""
+    lv = shell_levels(symbol, entry)
+    if lv is None:
+        return
+    if lv['notional'] > 300:
         note = 'SKIP — sized above $300 cap (do not shrink)'
-    elif notional < 100:
+    elif lv['notional'] < 100:
         note = 'below $100 floor — skip'
     else:
         note = 'within $100-$300'
-    print(f'{symbol:9} last ${last:>10.2f}  ATR14 ${a14:>6.2f}  ATR22 ${a22:>6.2f}  '
-          f'stop ${stop:>7.2f}  chandelier ${ch:>7.2f} (init ${init_chand:>7.2f})  '
-          f'risk $20 -> {qty:>6.1f} sh, ${notional:>7.2f} notional ({note})')
+    print(f"{lv['symbol']:9} last ${lv['last']:>10.2f}  "
+          f"ATR14 ${lv['atr14']:>6.2f}  ATR22 ${lv['atr22']:>6.2f}  "
+          f"stop ${lv['stop']:>7.2f}  chandelier ${lv['chandelier']:>7.2f} "
+          f"(init ${lv['init_chand']:>7.2f})  "
+          f"risk $20 -> {lv['qty']:>6.1f} sh, ${lv['notional']:>7.2f} "
+          f"notional ({note})")
 
 
 def analyze(symbol):
@@ -146,10 +169,20 @@ def analyze(symbol):
     if s is None:
         print(f'{symbol}: not enough bars ({len(b)})')
         return
-    print(f'{symbol:9} ${s["last"]:>10.2f}  5d {s["ret5"]:+6.1f}%  MA5 {s["last"] / s["ma5"] - 1:+5.1%}  '
+    closes = [x['c'] for x in b]
+    # Day change + below-MA5 are the SPY gate's two inputs (STRATEGY.md:
+    # SPY down >1% on the day or below MA5 -> new buys need score 4+).
+    # They are printed for every symbol so the operator has the readout
+    # instead of eyeballing it (Dec 5, 2026 review, L8).
+    day_chg = (closes[-1] / closes[-2] - 1) * 100 if len(closes) >= 2 \
+        else 0.0
+    below_ma5 = 'BELOW MA5' if closes[-1] < s['ma5'] else ''
+    print(f'{symbol:9} ${s["last"]:>10.2f}  day {day_chg:+5.1f}%  '
+          f'5d {s["ret5"]:+6.1f}%  MA5 {s["last"] / s["ma5"] - 1:+5.1%}  '
           f'MA20 {s["last"] / s["ma20"] - 1:+5.1%}  RSI {s["rsi"]:4.1f}  vol {s["vol"]:4.1f}x  '
           f'range {s["range"]:4.0f}%  score {s["score"]}/5 {s["read"]}'
-          + (f"  [{' '.join(s['flags'])}]" if s['flags'] else ''))
+          + (f"  [{' '.join(s['flags'])}]" if s['flags'] else '')
+          + (f'  [{below_ma5}]' if below_ma5 else ''))
 
 
 if __name__ == '__main__':

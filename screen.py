@@ -87,31 +87,62 @@ def main():
     cryptos = [s for s in syms if '/' in s]
     bars = fetch_stock_bars(stocks)
 
-    rows, missing = [], []
+    rows, missing, stale = [], [], []
+    today = datetime.date.today()
     for s in stocks:
-        sc = score_bars(bars.get(s) or [])
+        blist = bars.get(s) or []
+        # Score exactly the last 25 bars, like analyze.py and the
+        # backtest — RSI is Wilder-smoothed from the window start, so a
+        # longer window scores the same symbol differently (Dec 5, 2026
+        # review, B5).
+        blist = blist[-25:]
+        if blist:
+            last_date = datetime.date.fromisoformat(blist[-1]['t'][:10])
+            # Stale if the last bar is more than 4 calendar days old
+            # (covers a Friday bar checked on Monday). A feed that
+            # stopped 3-5 trading days ago still has >=21 bars in-window
+            # and would otherwise be scored (Dec 5, 2026 review, B6).
+            if (today - last_date).days > 4:
+                stale.append(s)
+                continue
+        sc = score_bars(blist)
         if sc is None:
             missing.append(s)
         else:
             rows.append((s, sc))
     for c in cryptos:
-        sc = score_bars(trade.bars(c, 25))
+        blist = trade.bars(c, 25)
+        if blist:
+            last_date = datetime.date.fromisoformat(blist[-1]['t'][:10])
+            if (today - last_date).days > 4:
+                stale.append(c)
+                continue
+        sc = score_bars(blist)
         if sc is None:
             missing.append(c)
         else:
             rows.append((c, sc))
 
-    spy = score_bars(trade.bars('SPY', 25))
+    spy_bars = trade.bars('SPY', 25)
+    spy = score_bars(spy_bars)
     counts = {n: sum(1 for _, s in rows if s['score'] == n) for n in range(6)}
     print(f'Universe: {len(syms)} symbols ({len(stocks)} stocks + '
           f'{len(cryptos)} crypto); screened {len(rows)}; '
           f'no data: {len(missing)}'
           + (f' ({", ".join(missing[:10])}'
-             + ('...' if len(missing) > 10 else '') + ')' if missing else ''))
+             + ('...' if len(missing) > 10 else '') + ')' if missing else '')
+          + (f'; stale: {len(stale)} ({", ".join(stale[:10])}'
+             + ('...' if len(stale) > 10 else '') + ')' if stale else ''))
     if spy:
-        print(f'SPY: ${spy["last"]:.2f}  5d {spy["ret5"]:+.1f}%  '
-              f'score {spy["score"]}/5 {spy["read"]}  '
-              f'(below MA5: buys need 4+, not 3)')
+        spy_closes = [x['c'] for x in spy_bars]
+        day_chg = (spy_closes[-1] / spy_closes[-2] - 1) * 100 \
+            if len(spy_closes) >= 2 else 0.0
+        below_ma5 = spy_closes[-1] < spy['ma5']
+        weak = day_chg < -1.0 or below_ma5
+        print(f'SPY: ${spy["last"]:.2f}  day {day_chg:+.1f}%  '
+              f'5d {spy["ret5"]:+.1f}%  '
+              f'score {spy["score"]}/5 {spy["read"]}'
+              + ('  (SPY weak — buys need 4+, not 3)' if weak else ''))
     print('Score counts: ' + '  '.join(f'{n}: {counts[n]}' for n in range(5, -1, -1)))
 
     rows.sort(key=lambda r: (-r[1]['score'], -r[1]['ret5']))

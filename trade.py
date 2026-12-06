@@ -19,6 +19,8 @@ CLI:
   python3 trade.py sell SYMBOL --qty N | --notional D [--limit P]
   python3 trade.py cancel ORDER_ID
   python3 trade.py order ORDER_ID
+  python3 trade.py buy-shell SYMBOL   (D1 shell buy, rules enforced)
+  python3 trade.py exits [--execute]  (D1 exit check; --execute sells)
 """
 import argparse
 import json
@@ -34,13 +36,24 @@ TOOLS = os.path.expanduser('~/TOOLS.md')
 STATE = os.path.expanduser('~/workspace/alpaca/state.json')
 PAPER_HOST = 'paper-api.alpaca.markets'
 DATA_HOST = 'https://data.alpaca.markets'
+BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
+MAX_BUYS_PER_DAY = 2  # D1 tested max 2 buys/day (STRATEGY.md, not per run)
+RESERVE = 150.0  # virtual cash floor, $ (same as check_budget)
 
 
 def creds():
-    text = open(TOOLS).read()
-    key = re.search(r'^Key:\s*(\S+)', text, re.M).group(1)
-    secret = re.search(r'^Secret:\s*(\S+)', text, re.M).group(1)
-    endpoint = re.search(r'^endpoint:\s*(\S+)', text, re.M).group(1).rstrip('/')
+    try:
+        text = open(TOOLS).read()
+    except OSError as e:
+        raise SystemExit(f'cannot read {TOOLS}: {e}')
+    key_m = re.search(r'^Key:\s*(\S+)', text, re.M)
+    secret_m = re.search(r'^Secret:\s*(\S+)', text, re.M)
+    endpoint_m = re.search(r'^endpoint:\s*(\S+)', text, re.M)
+    if not (key_m and secret_m and endpoint_m):
+        raise SystemExit(
+            f'{TOOLS} must have Key: / Secret: / endpoint: lines')
+    key, secret = key_m.group(1), secret_m.group(1)
+    endpoint = endpoint_m.group(1).rstrip('/')
     if endpoint.endswith('/v2'):
         endpoint = endpoint[:-3]
     host = urllib.parse.urlparse(endpoint).hostname
@@ -95,9 +108,14 @@ def bars(symbol, days=6):
     start = (datetime.datetime.now(datetime.timezone.utc)
              - datetime.timedelta(days=40)).strftime('%Y-%m-%dT00:00:00Z')
     if '/' in symbol:
+        # Crypto trades every calendar day, so a 40-day window holds ~41
+        # daily bars. The API returns bars oldest-first and `limit` caps
+        # the total, so limit=30 used to return the 30 OLDEST bars and
+        # the newest bar was ~10 days old (Dec 5, 2026 review). limit=100
+        # covers the whole window.
         path = (f'/v1beta3/crypto/us/bars?symbols='
                 f'{urllib.parse.quote(symbol)}'
-                f'&timeframe=1Day&limit=30&start={start}')
+                f'&timeframe=1Day&limit=100&start={start}')
         data = data_api(path)
         return data.get('bars', {}).get(symbol, [])[-days:]
     path = (f'/v2/stocks/bars?symbols={symbol}&timeframe=1Day'
@@ -117,8 +135,64 @@ def snapshots(symbols):
     return data_api('/v2/stocks/snapshots?symbols=' + urllib.parse.quote(syms))
 
 
+def _fetch_order(oid):
+    return api(f'/v2/orders/{oid}')
+
+
+def _cancel_quietly(oid):
+    """Cancel an order, ignoring errors (e.g. it filled in the meantime)."""
+    try:
+        api(f'/v2/orders/{oid}', 'DELETE')
+    except SystemExit:
+        pass  # already filled / gone — the caller re-fetches the truth
+
+
+def _wait_fill(oid, polls=15, interval=2):
+    """Poll until the order reaches a terminal status, or time runs out."""
+    order = _fetch_order(oid)
+    for _ in range(polls):
+        if order['status'] in ('filled', 'canceled', 'expired',
+                               'rejected'):
+            return order
+        time.sleep(interval)
+        order = _fetch_order(oid)
+    return order
+
+
+def _book_fill(state, symbol, side, filled_qty, filled_avg, shell=None):
+    """Book a fill (full or partial) in the virtual book. `shell` is an
+    optional dict of D1 position fields (entry_date, stop, chand,
+    hold_days, kind, score) recorded on a buy-shell fill."""
+    cost = filled_qty * filled_avg
+    pos = state['positions'].get(symbol, {'qty': 0.0, 'avg_cost': 0.0})
+    if side == 'buy':
+        new_qty = pos['qty'] + filled_qty
+        pos['avg_cost'] = ((pos['qty'] * pos['avg_cost'] + cost) / new_qty
+                           if new_qty else 0.0)
+        pos['qty'] = new_qty
+        if shell is not None:
+            # A new shell position replaces any legacy record for the
+            # symbol (buy-shell refuses to add to a holding, so the
+            # stored fields always describe this one entry).
+            pos.update(shell)
+            pos['entry'] = filled_avg
+        state['cash'] -= cost
+    else:
+        pos['qty'] -= filled_qty
+        state['cash'] += cost
+    if pos['qty'] <= 0.0001:
+        state['positions'].pop(symbol, None)
+    else:
+        state['positions'][symbol] = pos
+    return cost
+
+
 def place_order(symbol, side, qty=None, notional=None, limit_price=None,
-                tif='day'):
+                tif='day', shell=None):
+    if qty is not None and qty <= 0:
+        raise SystemExit('qty must be > 0')
+    if notional is not None and notional <= 0:
+        raise SystemExit('notional must be > 0')
     body = {'symbol': symbol, 'side': side, 'type': 'limit' if limit_price
             else 'market', 'time_in_force': tif}
     if qty is not None:
@@ -129,65 +203,318 @@ def place_order(symbol, side, qty=None, notional=None, limit_price=None,
         body['limit_price'] = limit_price
     order = api('/v2/orders', 'POST', body)
     oid = order['id']
-    # Wait for a fill, then update the virtual book.
-    filled_qty, filled_avg = 0.0, None
-    for _ in range(15):
-        time.sleep(2)
-        order = api(f'/v2/orders/{oid}')
-        if order['status'] == 'filled':
-            filled_qty = float(order['filled_qty'])
-            filled_avg = float(order['filled_avg_price'])
-            break
-        if order['status'] in ('canceled', 'expired', 'rejected'):
-            break
-    else:
-        api(f'/v2/orders/{oid}', 'DELETE')
-        order = api(f'/v2/orders/{oid}')
-    if order['status'] != 'filled':
+    # Wait for a fill. If it is still open, cancel — but only after
+    # re-checking the status, and never let the cancel itself crash the
+    # booking: a fill that lands after the last poll must still be
+    # recorded (Dec 5, 2026 review, B2/B3).
+    order = _wait_fill(oid)
+    if order['status'] not in ('filled', 'canceled', 'expired',
+                               'rejected'):
+        _cancel_quietly(oid)
+        order = _fetch_order(oid)
+    filled_qty = float(order.get('filled_qty') or 0)
+    if filled_qty <= 0:
         return {'id': oid, 'status': order['status'], 'filled_qty': 0}
+    filled_avg = float(order['filled_avg_price'])
     state = load_state()
     cost = filled_qty * filled_avg
-    pos = state['positions'].get(symbol, {'qty': 0.0, 'avg_cost': 0.0})
-    if side == 'buy':
-        if cost > state['cash'] + 0.01:
-            # Should not happen (checked before submit); unwind by selling.
-            api('/v2/orders', 'POST', {'symbol': symbol, 'side': 'sell',
-                                        'qty': filled_qty, 'type': 'market',
-                                        'time_in_force': 'day'})
-            return {'id': oid, 'status': 'over_budget_unwound',
-                    'filled_qty': filled_qty}
-        new_qty = pos['qty'] + filled_qty
-        pos['avg_cost'] = ((pos['qty'] * pos['avg_cost'] + cost) / new_qty
-                           if new_qty else 0.0)
-        pos['qty'] = new_qty
-        state['cash'] -= cost
-    else:
-        pos['qty'] -= filled_qty
-        state['cash'] += cost
-    if pos['qty'] <= 0.0001:
-        state['positions'].pop(symbol, None)
-    else:
-        state['positions'][symbol] = pos
+    if side == 'buy' and cost > state['cash'] + 0.01:
+        # Should not happen (checked before submit); unwind by selling.
+        # Wait for the unwind fill and verify it — if it cannot be
+        # placed or filled (e.g. market closed), record the position in
+        # the virtual book instead of pretending the buy never happened
+        # (Dec 5, 2026 review, B4). Paper and state must never diverge
+        # silently.
+        try:
+            unwind = api('/v2/orders', 'POST',
+                         {'symbol': symbol, 'side': 'sell',
+                          'qty': filled_qty, 'type': 'market',
+                          'time_in_force': 'day'})
+            unwind = _wait_fill(unwind['id'])
+            if unwind['status'] == 'filled':
+                return {'id': oid, 'status': 'over_budget_unwound',
+                        'filled_qty': filled_qty}
+        except SystemExit:
+            pass
+        _book_fill(state, symbol, side, filled_qty, filled_avg, shell)
+        save_state(state)
+        return {'id': oid, 'status': 'over_budget_unwind_failed_recorded',
+                'filled_qty': filled_qty,
+                'filled_avg_price': filled_avg,
+                'virtual_cash': state['cash']}
+    _book_fill(state, symbol, side, filled_qty, filled_avg, shell)
     save_state(state)
-    return {'id': oid, 'status': 'filled', 'filled_qty': filled_qty,
+    status = 'filled' if order['status'] == 'filled' else 'partially_filled'
+    return {'id': oid, 'status': status, 'filled_qty': filled_qty,
             'filled_avg_price': filled_avg, 'virtual_cash': state['cash']}
 
 
 def check_budget(symbol, side, qty=None, notional=None):
-    """Refuse orders that would breach the $2,000 virtual budget."""
+    """Refuse orders that would breach the $2,000 virtual budget, trade a
+    banned symbol, or break the crypto size rules."""
+    if side == 'buy' and symbol in BANNED:
+        raise SystemExit(f'{symbol} is banned — never trade it')
     state = load_state()
     if side == 'sell':
         return
+    if '/' in symbol:
+        # Crypto is fractional and sized by notional only; snapshots()
+        # refuses '/' symbols, and the fixed crypto rules are $50-$200.
+        if qty is not None:
+            raise SystemExit('crypto orders must use --notional, not --qty')
+        if notional is not None and not (50 <= notional <= 200):
+            raise SystemExit(
+                f'crypto notional ${notional:.2f} outside $50-$200')
     if notional is not None:
         cost = notional
     else:
-        snap = snapshots([symbol])
-        price = snap[symbol]['latestTrade']['p']
+        try:
+            snap = snapshots([symbol])
+            price = snap[symbol]['latestTrade']['p']
+        except (KeyError, TypeError):
+            raise SystemExit(
+                f'no live price for {symbol} — halted or unknown?')
         cost = qty * price
-    if cost > state['cash'] - 150:
+    if cost > state['cash'] - RESERVE:
         raise SystemExit(
             f'over virtual budget: cost ${cost:.2f} vs virtual cash '
-            f'${state["cash"]:.2f} (keep $150 reserve)')
+            f'${state["cash"]:.2f} (keep ${RESERVE:.0f} reserve)')
+
+
+def record_atr_stop(symbol, date):
+    """Record an ATR-stop exit for the loser bench (2 ATR stops in one
+    calendar week benches the symbol until next Monday). The sim benches
+    on ATR-stop exits only — Chandelier/time-stop exits do not bench."""
+    import datetime
+    state = load_state()
+    bench = state.setdefault('bench', {})
+    dt = datetime.date.fromisoformat(date)
+    y, w, _ = dt.isocalendar()
+    week = f'{y}-W{w:02d}'
+    rec = bench.get(symbol)
+    if rec is None or rec.get('week') != week:
+        rec = {'week': week, 'stops': 0, 'until': None}
+    rec['stops'] += 1
+    if rec['stops'] == 2:
+        nxt = dt + datetime.timedelta(days=(7 - dt.weekday()))
+        rec['until'] = nxt.isoformat()
+    bench[symbol] = rec
+    save_state(state)
+    return rec
+
+
+def buy_shell(symbol):
+    """Buy one D1 shell position, enforcing the tested rules in code.
+
+    Refuses: banned symbols, crypto (fixed rules, not the shell), symbols
+    already held (one position per symbol — D1 never tested adding),
+    sized notional over $300 (SKIP, never shrink) or under $100, a
+    benched symbol, a third buy today (max 2 buys/day), and over-budget
+    buys. On a fill, records the D1 position fields in state.json:
+    entry, entry_date, stop (fixed at entry), chand (initial =
+    min(level, stop)), hold_days, kind, score.
+    """
+    from analyze import shell_levels
+    if symbol in BANNED:
+        raise SystemExit(f'{symbol} is banned — never trade it')
+    if '/' in symbol:
+        raise SystemExit('buy-shell is for stocks; crypto uses fixed rules')
+    state = load_state()
+    if symbol in state.get('positions', {}):
+        raise SystemExit(f'{symbol} already held — no adding to holdings')
+    lv = shell_levels(symbol)
+    if lv is None:
+        raise SystemExit(f'{symbol}: shell levels unavailable')
+    if lv['notional'] > 300:
+        raise SystemExit(
+            f"SKIP — sized notional ${lv['notional']:.2f} above $300 cap")
+    if lv['notional'] < 100:
+        raise SystemExit(
+            f"below $100 floor — skip (${lv['notional']:.2f} notional)")
+    bench = (state.get('bench') or {}).get(symbol)
+    if bench and bench.get('until', '') > lv['entry_date']:
+        raise SystemExit(f"{symbol} is benched until {bench['until']}")
+    today = lv['entry_date']
+    buys_today = state.get('buys_today') or {}
+    if buys_today.get('date') != today:
+        buys_today = {'date': today, 'count': 0}
+    if buys_today['count'] >= MAX_BUYS_PER_DAY:
+        raise SystemExit(f'max {MAX_BUYS_PER_DAY} buys/day already placed')
+    check_budget(symbol, 'buy', qty=lv['qty'])
+    res = place_order(symbol, 'buy', qty=lv['qty'])
+    if res['status'] in ('filled', 'partially_filled',
+                         'over_budget_unwind_failed_recorded'):
+        # Record the D1 fields from the ACTUAL fill price (the stop is
+        # fixed at entry - 2*ATR14; the pre-buy estimate used last close).
+        filled_avg = res['filled_avg_price']
+        stop = filled_avg - 2.0 * lv['atr14']
+        shell = {'entry': filled_avg, 'entry_date': today, 'stop': stop,
+                 'chand': min(lv['chandelier'], stop), 'hold_days': 0,
+                 'kind': 'stock', 'score': lv.get('score')}
+        st = load_state()
+        pos = st['positions'].get(symbol)
+        if pos is not None:
+            pos.update(shell)
+            st['positions'][symbol] = pos
+        buys_today['count'] += 1
+        st['buys_today'] = buys_today
+        save_state(st)
+        res['shell'] = shell
+        if res['filled_qty'] * filled_avg > 300:
+            res['warning'] = ('filled notional over $300 cap — fill '
+                              'priced above the shell estimate')
+    print(json.dumps(res, indent=2))
+    return res
+
+
+def evaluate_exits(positions, bars_by_symbol):
+    """Decide exits for every position from its latest daily bar.
+
+    Mirrors backtest_walkforward_combined.py's manage step: gap -> touch
+    -> TP5 -> TIME-21 -> TIME-10 for stocks; fixed -5% stop / +5% exit
+    for crypto. The Chandelier is ratcheted from the PRIOR bar's level
+    (no look-ahead): the level is computed from bars excluding the latest
+    (in-progress) bar, then max() with the stored value. hold_days counts
+    trading days (bars) after entry_date, including today.
+
+    Returns (decisions, updates): decisions is a list of dicts
+    {symbol, action, reason, exit_px, qty, date, note}; updates maps
+    symbol -> {chand, hold_days} for shell positions whose stored state
+    advances this run. Pure function — no network, no state writes.
+    """
+    from analyze import chandelier
+    decisions, updates = [], []
+    for sym, pos in positions.items():
+        b = bars_by_symbol.get(sym) or []
+        if not b:
+            decisions.append({'symbol': sym, 'action': 'HOLD',
+                              'reason': None, 'exit_px': None,
+                              'qty': pos.get('qty', 0.0), 'date': None,
+                              'note': 'no bars — check manually'})
+            continue
+        last = b[-1]
+        o, l, c = last['o'], last['l'], last['c']
+        today = last['t'][:10]
+        qty = pos.get('qty', 0.0)
+        if '/' in sym:
+            # Crypto: fixed rules only, no shell, no time stops, no bench.
+            entry = pos.get('entry') or pos.get('avg_cost')
+            stop = pos.get('stop') or (entry * 0.95 if entry else None)
+            if entry is None or stop is None:
+                decisions.append({'symbol': sym, 'action': 'HOLD',
+                                  'reason': None, 'exit_px': None,
+                                  'qty': qty, 'date': today,
+                                  'note': 'no entry recorded — check manually'})
+                continue
+            if o <= stop:
+                decisions.append({'symbol': sym, 'action': 'EXIT',
+                                  'reason': 'STOP-GAP', 'exit_px': o,
+                                  'qty': qty, 'date': today, 'note': ''})
+            elif l <= stop:
+                decisions.append({'symbol': sym, 'action': 'EXIT',
+                                  'reason': 'STOP', 'exit_px': stop,
+                                  'qty': qty, 'date': today, 'note': ''})
+            elif c >= entry * 1.05:
+                decisions.append({'symbol': sym, 'action': 'EXIT',
+                                  'reason': 'TP5', 'exit_px': c,
+                                  'qty': qty, 'date': today, 'note': ''})
+            else:
+                decisions.append({'symbol': sym, 'action': 'HOLD',
+                                  'reason': None, 'exit_px': None,
+                                  'qty': qty, 'date': today, 'note': ''})
+            continue
+        entry = pos.get('entry')
+        entry_date = pos.get('entry_date')
+        stop = pos.get('stop')
+        chand = pos.get('chand')
+        if entry is None or entry_date is None or stop is None \
+                or chand is None:
+            decisions.append({'symbol': sym, 'action': 'HOLD',
+                              'reason': None, 'exit_px': None,
+                              'qty': qty, 'date': today,
+                              'note': 'no shell state — check manually'})
+            continue
+        hold_days = sum(1 for x in b
+                        if entry_date < x['t'][:10] <= today)
+        level = chandelier(b[:-1]) if len(b[:-1]) >= 23 else None
+        new_chand = max(chand, level) if level is not None else chand
+        updates.append((sym, {'chand': new_chand,
+                              'hold_days': hold_days}))
+        if o <= stop or o <= new_chand:
+            reason = 'STOP-ATR-GAP' if o <= stop else 'CHAND-GAP'
+            decisions.append({'symbol': sym, 'action': 'EXIT',
+                              'reason': reason, 'exit_px': o,
+                              'qty': qty, 'date': today, 'note': ''})
+        elif l <= stop or l <= new_chand:
+            exit_px = max(stop, new_chand)
+            reason = 'STOP-ATR' if stop >= new_chand else 'CHAND'
+            decisions.append({'symbol': sym, 'action': 'EXIT',
+                              'reason': reason, 'exit_px': exit_px,
+                              'qty': qty, 'date': today, 'note': ''})
+        elif c >= entry * 1.05:
+            decisions.append({'symbol': sym, 'action': 'EXIT',
+                              'reason': 'TP5', 'exit_px': c,
+                              'qty': qty, 'date': today, 'note': ''})
+        elif hold_days >= 21:
+            decisions.append({'symbol': sym, 'action': 'EXIT',
+                              'reason': 'TIME-21', 'exit_px': c,
+                              'qty': qty, 'date': today, 'note': ''})
+        elif hold_days == 10 and c <= entry:
+            decisions.append({'symbol': sym, 'action': 'EXIT',
+                              'reason': 'TIME-10', 'exit_px': c,
+                              'qty': qty, 'date': today, 'note': ''})
+        else:
+            decisions.append({'symbol': sym, 'action': 'HOLD',
+                              'reason': None, 'exit_px': None,
+                              'qty': qty, 'date': today,
+                              'note': f'hold {hold_days}d, '
+                                      f'stop ${stop:.2f}, '
+                                      f'chand ${new_chand:.2f}'})
+    return decisions, updates
+
+
+def exits_cmd(execute=False):
+    """Check every position against the D1 exit rules.
+
+    Prints one line per position (HOLD/EXIT + reason), updates the stored
+    Chandelier ratchet and hold_days in state.json, and — with --execute —
+    places the exit sells (and records ATR-stop exits for the loser
+    bench). Without --execute nothing is sold.
+    """
+    state = load_state()
+    positions = state.get('positions', {})
+    bars_by_symbol = {sym: bars(sym, 30) for sym in positions}
+    decisions, updates = evaluate_exits(positions, bars_by_symbol)
+    changed = False
+    for sym, upd in updates:
+        pos = state['positions'].get(sym)
+        if pos is None:
+            continue
+        if pos.get('chand') != upd['chand'] \
+                or pos.get('hold_days') != upd['hold_days']:
+            pos.update(upd)
+            changed = True
+    if changed:
+        save_state(state)
+    for d in decisions:
+        if d['action'] == 'EXIT':
+            print(f"{d['symbol']:9} EXIT {d['reason']:12} "
+                  f"at ${d['exit_px']:.2f}  ({d['qty']:.4f} sh)")
+        else:
+            note = f"  [{d['note']}]" if d['note'] else ''
+            print(f"{d['symbol']:9} HOLD{note}")
+    if execute:
+        for d in decisions:
+            if d['action'] != 'EXIT':
+                continue
+            res = place_order(d['symbol'], 'sell', qty=d['qty'])
+            print(json.dumps(res))
+            if d['reason'] in ('STOP-ATR', 'STOP-ATR-GAP'):
+                rec = record_atr_stop(d['symbol'], d['date'])
+                print(f"  bench: {d['symbol']} {rec['stops']} ATR stop(s) "
+                      f"this week"
+                      + (f", benched until {rec['until']}"
+                         if rec.get('until') else ''))
 
 
 def main():
@@ -212,6 +539,10 @@ def main():
     cp.add_argument('order_id')
     op = sub.add_parser('order')
     op.add_argument('order_id')
+    bs = sub.add_parser('buy-shell')
+    bs.add_argument('symbol')
+    ex = sub.add_parser('exits')
+    ex.add_argument('--execute', action='store_true')
     args = p.parse_args()
 
     if args.cmd == 'account':
@@ -240,6 +571,10 @@ def main():
         print('canceled')
     elif args.cmd == 'order':
         print(json.dumps(api(f'/v2/orders/{args.order_id}'), indent=2))
+    elif args.cmd == 'buy-shell':
+        buy_shell(args.symbol)
+    elif args.cmd == 'exits':
+        exits_cmd(args.execute)
 
 
 if __name__ == '__main__':

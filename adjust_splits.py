@@ -15,9 +15,18 @@ Events that are NOT near a clean ratio (earnings gaps, crashes, spinoffs,
 leveraged-ETF moves, possible bad ticks) are left untouched and listed
 separately for review.
 
+WARNING (Dec 5, 2026 review): a ratio-near gap can also be a REAL crash —
+a genuine -50% overnight move is indistinguishable from a 2:1 split, and
+adjusting it erases a real gap loss from the sim. Cross-check every
+detected split against a corporate-actions source before trusting the
+adjusted cache. The detected list is written to splits_detected.json
+(next to this script) so it can be reviewed and committed without the
+45MB cache.
+
 Usage: python3 adjust_splits.py
 Reads bars_cache_2024_2026.json, writes bars_cache_2024_2026_adj.json
-and prints the detected splits + the untouched gap events.
+and splits_detected.json, and prints the detected splits + the untouched
+gap events.
 """
 import json
 import os
@@ -68,6 +77,16 @@ def main():
     out['symbols'] = adj
     with open(DST, 'w') as f:
         json.dump(out, f)
+
+    # Small standalone record of what was adjusted, so the list can be
+    # reviewed and committed without the 45MB cache (Dec 5, 2026 review).
+    detected_path = os.path.join(HERE, 'splits_detected.json')
+    with open(detected_path, 'w') as f:
+        json.dump({'splits_adjusted': out['splits_adjusted'],
+                   'gaps_left_untouched': [{'symbol': s, 'date': d,
+                                            'open_prev_close': round(r, 4)}
+                                           for s, d, r in gaps]}, f,
+                  indent=2)
 
     print(f'detected splits adjusted: {len(splits)}')
     for s, d, r, e in splits:
