@@ -40,6 +40,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
 from analyze import score_bars
+from cache_freshness import verify_or_exit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
@@ -1057,6 +1058,8 @@ def main():
     ap.add_argument('--cache', default=ADJ_CACHE,
                     help='split-adjusted bars cache (default: %(default)s)')
     args = ap.parse_args()
+    # Refuse to simulate on a stale adjusted cache (issue #5).
+    verify_or_exit(args.cache)
     with open(args.cache) as f:
         cache = json.load(f)
     news_cache = _news_cache_load()

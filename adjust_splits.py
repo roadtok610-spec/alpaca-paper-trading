@@ -26,15 +26,21 @@ adjusted cache. The detected list is written to splits_detected.json
 Usage: python3 adjust_splits.py
 Reads bars_cache_2024_2026.json, writes bars_cache_2024_2026_adj.json
 and splits_detected.json, and prints the detected splits + the untouched
-gap events.
+gap events. Also writes bars_cache_2024_2026_adj.manifest.json recording
+the raw cache's fetched_at + sha256 and the adjusted cache's generated_at
++ sha256, so the backtest scripts can refuse to simulate on a stale
+adjusted cache (issue #5).
 """
 import json
 import os
 import sys
 
+from cache_freshness import MANIFEST, write_manifest
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, 'bars_cache_2024_2026.json')
 DST = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
+DETECTED = os.path.join(HERE, 'splits_detected.json')
 
 RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 10, 1 / 15, 1 / 20,
           1 / 25, 1 / 50, 2 / 3, 3 / 2, 2, 3, 4, 5, 10, 20]
@@ -80,13 +86,18 @@ def main():
 
     # Small standalone record of what was adjusted, so the list can be
     # reviewed and committed without the 45MB cache (Dec 5, 2026 review).
-    detected_path = os.path.join(HERE, 'splits_detected.json')
-    with open(detected_path, 'w') as f:
+    with open(DETECTED, 'w') as f:
         json.dump({'splits_adjusted': out['splits_adjusted'],
                    'gaps_left_untouched': [{'symbol': s, 'date': d,
                                             'open_prev_close': round(r, 4)}
                                            for s, d, r in gaps]}, f,
                   indent=2)
+
+    # Provenance manifest (issue #5): proves the adjusted cache was built
+    # from the current raw cache. Backtest scripts refuse to simulate
+    # when this manifest is missing or no longer matches the files.
+    manifest = write_manifest(SRC, DST, MANIFEST,
+                              splits_adjusted=len(splits))
 
     print(f'detected splits adjusted: {len(splits)}')
     for s, d, r, e in splits:
@@ -95,6 +106,8 @@ def main():
     for s, d, r in gaps:
         print(f'  {s:8} {d}  open/prev_close={r:.4f}')
     print(f'wrote {DST} ({os.path.getsize(DST) / 1e6:.1f} MB)')
+    print(f'wrote manifest {MANIFEST} '
+          f'(raw fetched_at {manifest["raw_cache"]["fetched_at"]})')
 
 
 if __name__ == '__main__':
