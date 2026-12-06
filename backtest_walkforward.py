@@ -69,6 +69,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
 from analyze import score_bars
+from verdict import compute_verdict, headline_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
@@ -277,6 +278,8 @@ def simulate(cache):
     closed = []       # closed positions: dict(sym, entry_date, exit_date,
                       #   entry, exit, qty0, realized, risk, R, reason)
     equity_curve = []  # (date, value)
+    deployed_cost = []  # end-of-day cost basis of open positions, for the
+                        # realized-first verdict (issue #18)
     last_close = {}    # sym -> most recent close seen (mark-to-market)
     peak = START_CASH
     max_dd = 0.0
@@ -386,6 +389,13 @@ def simulate(cache):
         val = cash + sum(pos['qty'] * last_close.get(sym, pos['entry'])
                          for sym, pos in positions.items())
         equity_curve.append((d, val))
+        # Only positions already executed count as deployed: buys
+        # decided at today's close execute at the next open, so they
+        # sit in `positions` with a future entry_date and must not
+        # count until then (else deployment is credited a day early).
+        deployed_cost.append(sum(pos['qty'] * pos['entry']
+                                 for pos in positions.values()
+                                 if pos['entry_date'] <= d))
         peak = max(peak, val)
         max_dd = min(max_dd, val / peak - 1)
 
@@ -418,6 +428,7 @@ def simulate(cache):
 
     return {'cash': cash, 'positions': positions, 'closed': closed,
             'events': events, 'equity_curve': equity_curve,
+            'deployed_cost': deployed_cost,
             'end_val': end_val, 'max_dd': max_dd, 'spy_ret': spy_ret,
             'spy_max_dd': spy_max_dd, 'bench_events': bench_events,
             'cand_days': cand_days, 'cand_total': cand_total,
@@ -431,7 +442,10 @@ def write_report(res, cache):
     events = res['events']
     curve = res['equity_curve']
     end_val = res['end_val']
-    strat_ret = end_val / START_CASH - 1
+    # Realized-first verdict (issue #18): the headline leads with the
+    # cash actually banked, not the marked final value.
+    vd = compute_verdict(START_CASH, end_val, closed, res['positions'],
+                         res['last_close'], res['deployed_cost'])
 
     buys = [e for e in events if e[2] == 'BUY']
     sells = [e for e in events if e[2] in ('STOP', 'STOP-GAP', 'TRIM')]
@@ -490,8 +504,7 @@ def write_report(res, cache):
     lines.append('')
     lines.append('## Headline')
     lines.append('')
-    lines.append(f'- Strategy: ${START_CASH:.0f} -> **${end_val:,.2f}** '
-                 f'({strat_ret * 100:+.2f}%)')
+    lines.extend(headline_lines(vd, START_CASH))
     lines.append(f'- SPY buy-and-hold, same window: '
                  f'{res["spy_ret"] * 100:+.2f}% '
                  f'(${START_CASH * (1 + res["spy_ret"]):,.2f})')
@@ -636,9 +649,10 @@ def write_report(res, cache):
                  'it has the same exposure: a split in a held name looks '
                  'like a -90% gap to the live stop check.')
     lines.append('')
-    lines.append('## How to read the headline (+19.40%)')
+    lines.append('## How to read the verdict (realized-first)')
     lines.append('')
-    lines.append('The +19.40% is mostly UNREALIZED: four positions bought '
+    lines.append('The old headline — +19.40% final value — was mostly '
+                 'UNREALIZED: four positions bought '
                  'in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and '
                  'then never hit their -5% stop, plus two 2026 entries '
                  '(CAH, TSCO), rode the bull market to Dec 2026 still '
@@ -646,7 +660,7 @@ def write_report(res, cache):
                  'record is negative: 20 closed positions, -$145.12 '
                  'realized, win rate 25%, profit factor 0.19, average loss '
                  '-1.04R vs average win +0.56R. In other words the rules as '
-                 'written do not make money by trading; the headline gain '
+                 'written do not make money by trading; that +19.40% gain '
                  'comes from NOT selling — there is no time stop, so '
                  'capital sits in a handful of winners for years (and the '
                  'portfolio sat full with zero trades in all of 2025). '

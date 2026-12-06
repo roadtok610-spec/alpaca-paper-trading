@@ -15,18 +15,23 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 
 | Metric | Score-only baseline | Shell only | Shell + +5% (V1) |
 |---|---:|---:|---:|
+| Realized P&L | $-72.87 | $-90.57 | $-167.73 |
+| Realized return | -3.64% | -4.53% | -8.39% |
 | Final value | $2,387.92 | $1,957.74 | $1,832.05 |
-| Return | +19.40% | -2.11% | -8.40% |
+| Total return | +19.40% | -2.11% | -8.40% |
+| Unrealized P&L (open positions) | $+460.79 | $+48.31 | $-0.23 |
+| Avg capital deployed | $818.03 (40.9%) | $1,507.42 (75.4%) | $1,385.86 (69.3%) |
+| Days in market | 734/735 (99.9%) | 733/735 (99.7%) | 734/735 (99.9%) |
 | Max drawdown | -5.11% | -29.59% | -31.84% |
 | Buys | 26 | 395 | 720 |
 | Closed positions | 20 | 390 | 715 |
 | Win rate (closed) | 25.0% | 30.5% | 43.8% |
 | Profit factor | 0.19 | 0.98 | 0.97 |
-| Realized P&L | $-145.12 | $-90.57 | $-167.73 |
 | Avg win | $7.01 (+0.56R) | $30.63 (+1.53R) | $16.09 (+0.99R) |
 | Avg loss | $-12.01 (-1.04R) | $-13.78 (-0.69R) | $-12.94 (-0.80R) |
 | Open at end | 6 | 5 | 5 |
 | Peak simultaneous positions | 6 | 6 | 10 |
+- Baseline realized P&L is the banked figure: closed positions -$145.12 plus $+72.25 of trims banked on the six still-open positions (see backtest-realized-rescore-2026-12-06.md).
 - SPY buy-and-hold, same window: +54.20% (max drawdown -19.00%).
 
 ### V1 by year (entered / closed / realized P&L)
@@ -56,14 +61,18 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 
 | Metric | Gated +5% only (V1, quick-profit) | Shell + +5% gated (V2) |
 |---|---:|---:|
+| Realized P&L | $+143.78 | $+3.14 |
+| Realized return | +7.19% | +0.16% |
 | Final value | $2,143.00 | $2,002.36 |
-| Return | +7.15% | +0.12% |
+| Total return | +7.15% | +0.12% |
+| Unrealized P&L (open positions) | $-0.78 | $-0.79 |
+| Avg capital deployed | $658.40 (32.9%) | $648.77 (32.4%) |
+| Days in market | 121/131 (92.4%) | 104/131 (79.4%) |
 | Max drawdown | -5.08% | -8.41% |
 | Buys | 62 | 63 |
 | Closed positions | 57 | 59 |
 | Win rate (closed) | 49.1% | 44.1% |
 | Profit factor | 1.37 | 1.01 |
-| Realized P&L | $+143.78 | $+3.14 |
 | Avg win | $19.20 (+1.54R) | $18.52 (+1.08R) |
 | Avg loss | $-13.58 (-1.09R) | $-14.49 (-0.79R) |
 | Open at end | 5 | 4 |
@@ -90,14 +99,18 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 
 | Metric | V1 (shrink, no cap) | D1 (skip over $300, no cap) | D2 (shrink, max 6) |
 |---|---:|---:|---:|
+| Realized P&L | $-167.73 | $+613.91 | $-33.88 |
+| Realized return | -8.39% | +30.70% | -1.69% |
 | Final value | $1,832.05 | $2,613.04 | $1,989.12 |
-| Return | -8.40% | +30.65% | -0.54% |
+| Total return | -8.40% | +30.65% | -0.54% |
+| Unrealized P&L (open positions) | $-0.23 | $-0.87 | $+22.99 |
+| Avg capital deployed | $1,385.86 (69.3%) | $1,472.80 (73.6%) | $1,328.89 (66.4%) |
+| Days in market | 734/735 (99.9%) | 734/735 (99.9%) | 734/735 (99.9%) |
 | Max drawdown | -31.84% | -27.93% | -25.97% |
 | Buys | 720 | 1078 | 610 |
 | Closed | 715 | 1068 | 604 |
 | Win rate | 43.8% | 48.1% | 42.9% |
 | Profit factor | 0.97 | 1.08 | 0.99 |
-| Realized P&L | $-167.73 | $+613.91 | $-33.88 |
 | Peak simultaneous positions | 10 | 13 | 6 |
 - D1 skipped 60,501 candidate evaluations whose sized notional exceeded $300 (V1 shrunk 277 actual buys instead). The V1-minus-D1 gap is the measured effect of shrink-vs-skip.
 - D2 was blocked by the 6-position cap on 271 days; the V1-minus-D2 gap is the measured effect of the count cap. Peak positions confirm the cap bound: D2 peak 6 vs V1 peak 10.)

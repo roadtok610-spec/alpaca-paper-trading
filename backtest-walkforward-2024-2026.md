@@ -4,7 +4,9 @@ Simulation of the STRATEGY.md rules as of Dec 4, 2026, pretending to start with 
 
 ## Headline
 
-- Strategy: $2000 -> **$2,387.92** (+19.40%)
+- Realized P&L: **$-72.87** (-3.64% on $2,000.00) — cash actually banked by trading: $-145.12 from 20 closed positions; $+72.25 banked from trims on still-open positions
+- Final value: $2,387.92 (+19.40%), of which $+460.79 unrealized in 6 open positions (marked at last close)
+- Capital deployed: on average $818.03 (40.9% of $2,000.00) working; positions open 734/735 trading days (99.9%)
 - SPY buy-and-hold, same window: +54.20% ($3,084.04)
 - Max drawdown: strategy -5.11%, SPY -19.00%
 - Trades: 26 buys, 30 sells (20 stops, 10 trims), 20 closed positions; win rate 5/20 (25.0%) on closed positions; winning sells 10/30
@@ -74,7 +76,7 @@ The first run of this simulation used Alpaca bars as returned, which are NOT adj
 
 `adjust_splits.py` detects splits mechanically (overnight open/prev-close within 3% of a standard split ratio) and adjusts all earlier bars. It found and fixed 31 splits in the window (including CMG 50:1, NVDA 10:1, AVGO 10:1, SMCI 10:1, WMT 3:1, BKNG 25:1). The numbers above are the re-run on split-adjusted bars. 35 other overnight gaps were left untouched because they are not near a clean split ratio — genuine earnings gaps and crashes (e.g. SNAP -31% on 2024-02-07, SMCI -29% on 2024-10-30), plus a few spinoffs (DD) that cannot be adjusted from price data alone; no simulated position was held across any of those, so they do not affect the result. The live bot reads the same unadjusted bars, so it has the same exposure: a split in a held name looks like a -90% gap to the live stop check.
 
-## How to read the headline (+19.40%)
+## How to read the verdict (realized-first)
 
-The +19.40% is mostly UNREALIZED: four positions bought in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and then never hit their -5% stop, plus two 2026 entries (CAH, TSCO), rode the bull market to Dec 2026 still open. The realized trading record is negative: 20 closed positions, -$145.12 realized, win rate 25%, profit factor 0.19, average loss -1.04R vs average win +0.56R. In other words the rules as written do not make money by trading; the headline gain comes from NOT selling — there is no time stop, so capital sits in a handful of winners for years (and the portfolio sat full with zero trades in all of 2025). That is the single most important finding: the system needs a time stop / exit discipline, not a better entry score.
+The old headline — +19.40% final value — was mostly UNREALIZED: four positions bought in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and then never hit their -5% stop, plus two 2026 entries (CAH, TSCO), rode the bull market to Dec 2026 still open. The realized trading record is negative: 20 closed positions, -$145.12 realized, win rate 25%, profit factor 0.19, average loss -1.04R vs average win +0.56R. In other words the rules as written do not make money by trading; that +19.40% gain comes from NOT selling — there is no time stop, so capital sits in a handful of winners for years (and the portfolio sat full with zero trades in all of 2025). That is the single most important finding: the system needs a time stop / exit discipline, not a better entry score.
 

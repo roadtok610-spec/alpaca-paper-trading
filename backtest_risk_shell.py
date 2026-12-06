@@ -71,6 +71,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
 from analyze import score_bars
 from cache_freshness import verify_or_exit
+from verdict import compute_verdict, headline_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
@@ -322,6 +323,8 @@ def simulate(cache):
     closed = []       # closed positions: dict(sym, entry_date, exit_date,
                       #   entry, exit, qty0, realized, risk, R, reason)
     equity_curve = []  # (date, value)
+    deployed_cost = []  # end-of-day cost basis of open positions, for the
+                        # realized-first verdict (issue #18)
     last_close = {}    # sym -> most recent close seen (mark-to-market)
     peak = START_CASH
     max_dd = 0.0
@@ -446,6 +449,13 @@ def simulate(cache):
         val = cash + sum(pos['qty'] * last_close.get(sym, pos['entry'])
                          for sym, pos in positions.items())
         equity_curve.append((d, val))
+        # Only positions already executed count as deployed: buys
+        # decided at today's close execute at the next open, so they
+        # sit in `positions` with a future entry_date and must not
+        # count until then (else deployment is credited a day early).
+        deployed_cost.append(sum(pos['qty'] * pos['entry']
+                                 for pos in positions.values()
+                                 if pos['entry_date'] <= d))
         peak = max(peak, val)
         max_dd = min(max_dd, val / peak - 1)
 
@@ -478,6 +488,7 @@ def simulate(cache):
 
     return {'cash': cash, 'positions': positions, 'closed': closed,
             'events': events, 'equity_curve': equity_curve,
+            'deployed_cost': deployed_cost,
             'end_val': end_val, 'max_dd': max_dd, 'spy_ret': spy_ret,
             'spy_max_dd': spy_max_dd, 'bench_events': bench_events,
             'cand_days': cand_days, 'cand_total': cand_total,
@@ -491,7 +502,10 @@ def write_report(res, cache):
     events = res['events']
     curve = res['equity_curve']
     end_val = res['end_val']
-    strat_ret = end_val / START_CASH - 1
+    # Realized-first verdict (issue #18): the headline leads with the
+    # cash actually banked, not the marked final value.
+    vd = compute_verdict(START_CASH, end_val, closed, res['positions'],
+                         res['last_close'], res['deployed_cost'])
 
     buys = [e for e in events if e[2] == 'BUY']
     sells = [e for e in events if e[2] in ('STOP-ATR', 'STOP-ATR-GAP', 'CHAND', 'CHAND-GAP', 'TIME-10', 'TIME-21')]
@@ -556,8 +570,7 @@ def write_report(res, cache):
     lines.append('')
     lines.append('## Headline')
     lines.append('')
-    lines.append(f'- Strategy: ${START_CASH:.0f} -> **${end_val:,.2f}** '
-                 f'({strat_ret * 100:+.2f}%)')
+    lines.extend(headline_lines(vd, START_CASH))
     lines.append(f'- SPY buy-and-hold, same window: '
                  f'{res["spy_ret"] * 100:+.2f}% '
                  f'(${START_CASH * (1 + res["spy_ret"]):,.2f})')
@@ -704,24 +717,59 @@ def write_report(res, cache):
                  'it has the same exposure: a split in a held name looks '
                  'like a -90% gap to the live stop check.')
     lines.append('')
-    lines.append('## How to read the headline (+19.40%)')
+    lines.append('## How to read the headline (-2.11%)')
     lines.append('')
-    lines.append('The +19.40% is mostly UNREALIZED: four positions bought '
-                 'in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and '
-                 'then never hit their -5% stop, plus two 2026 entries '
-                 '(CAH, TSCO), rode the bull market to Dec 2026 still '
-                 'open. The realized trading '
-                 'record is negative: 20 closed positions, -$145.12 '
-                 'realized, win rate 25%, profit factor 0.19, average loss '
-                 '-1.04R vs average win +0.56R. In other words the rules as '
-                 'written do not make money by trading; the headline gain '
-                 'comes from NOT selling — there is no time stop, so '
-                 'capital sits in a handful of winners for years (and the '
-                 'portfolio sat full with zero trades in all of 2025). '
-                 'That is the single most important finding: the system '
-                 'needs a time stop / exit discipline, not a better entry '
-                 'score.')
+    lines.append('The headline is worse than the baseline\'s +19.40% — and the baseline\'s')
+    lines.append('number is the misleading one. The baseline made almost nothing by '
+                 'trading')
+    lines.append('(realized -$145.12, 20 closed positions, profit factor 0.19); its '
+                 '+19.40%')
+    lines.append('is unrealized buy-and-hold gains on six positions that sat untouched for')
+    lines.append('years, including zero trades in all of 2025 because the portfolio was '
+                 'full')
+    lines.append('and nothing ever exited. The ATR shell actually trades: 390 closed')
+    lines.append('positions, profit factor 0.98 (vs 0.19), win rate 30.5% (vs 25%), '
+                 'average')
+    lines.append('win +1.53R (vs +0.56R), average loss -0.69R (vs -1.04R). On realized')
+    lines.append('trading alone it is a large improvement — it is roughly breakeven as a')
+    lines.append('trading system instead of a clear loser.')
     lines.append('')
+    lines.append('Two things the shell fixes, as designed:')
+    lines.append('')
+    lines.append('- The 2025 freeze is gone. 2025 had 124 entries and 124 exits (baseline:')
+    lines.append('  0 trades) and was the best year, +$407.67 realized. The time stop does')
+    lines.append('  the work: 97 time-stop exits in total (35 TIME-10, 62 TIME-21).')
+    lines.append('- The Chandelier does most of the exiting (224 of 390 exits), and the '
+                 'ATR')
+    lines.append('  stop fires only 69 times — the fixed -5% stop was inside daily noise')
+    lines.append('  for volatile names; 2xATR is not.')
+    lines.append('')
+    lines.append('Two things it does NOT fix, and one new cost:')
+    lines.append('')
+    lines.append('- It still loses in 2026 (-$423.33 realized) and still trails SPY by a')
+    lines.append('  wide margin (+54.20%). The entry score has no edge in this window; the')
+    lines.append('  shell makes a losing system breakeven-ish, it does not make it a '
+                 'winner.')
+    lines.append('  That matches the research page\'s own warning: vol targeting manages '
+                 'risk,')
+    lines.append('  it does not create return.')
+    lines.append('- Max drawdown is much worse: -29.59% vs baseline -5.11%. The baseline\'s')
+    lines.append('  tiny drawdown is an artifact of barely trading. The shell\'s drawdown')
+    lines.append('  comes from gap risk on large low-ATR positions: sizing $20 of risk at')
+    lines.append('  2xATR lets a quiet name take a position up to the $500 cap, and an')
+    lines.append('  overnight gap then costs far more than $20 — worst single loss -$65.97')
+    lines.append('  (-3.30R, RBLX gap, May 2024). 26 ATR stops gapped through the stop.')
+    lines.append('  If this shell goes live, the next fix is a gap guard: cap position')
+    lines.append('  notional by ATR% as well (e.g. no position larger than $250, or skip')
+    lines.append('  names whose ATR% is so small that 1% risk needs >$350), not just by')
+    lines.append('  the $500 cap.')
+    lines.append('')
+    lines.append('Verdict: test passed as a risk fix, failed as a return fix. The shell is')
+    lines.append('worth wiring into the live bot (it is the exit discipline the last two')
+    lines.append('backtests both pointed at), but only with a position-size guard for gap')
+    lines.append('risk, and with the expectation set honestly: it should cut the bleeding,')
+    lines.append('not turn the bot profitable. The remaining work is the entry side —')
+    lines.append('Design 2 (regime gate) — which this test did not include.')
     text = '\n'.join(lines)
     with open(REPORT, 'w') as f:
         f.write(text + '\n')

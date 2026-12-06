@@ -4,7 +4,9 @@ Same entries/scores as backtest_walkforward.py (live score, chasing guard, SPY-w
 
 ## Headline
 
-- Strategy: $2000 -> **$1,957.74** (-2.11%)
+- Realized P&L: **$-90.56** (-4.53% on $2,000.00) — cash actually banked by trading: $-90.56 from 390 closed positions
+- Final value: $1,957.74 (-2.11%), of which $+48.30 unrealized in 5 open positions (marked at last close)
+- Capital deployed: on average $1,507.42 (75.4% of $2,000.00) working; positions open 733/735 trading days (99.7%)
 - SPY buy-and-hold, same window: +54.20% ($3,084.04)
 - Max drawdown: strategy -29.59%, SPY -19.00%
 - Trades: 395 buys, 390 sells (69 ATR stops, 224 chandelier, 97 time-stop), 390 closed positions; win rate 119/390 (30.5%) on closed positions; winning sells 119/390
