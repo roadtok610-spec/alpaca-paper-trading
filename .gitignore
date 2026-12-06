@@ -4,3 +4,4 @@ __pycache__/
 state.json
 *.log
 .DS_Store
+edgar_filings_cache.json
