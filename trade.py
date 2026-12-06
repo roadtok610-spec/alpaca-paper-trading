@@ -332,7 +332,10 @@ def buy_shell(symbol):
         raise SystemExit(
             f"below $100 floor — skip (${lv['notional']:.2f} notional)")
     bench = (state.get('bench') or {}).get(symbol)
-    if bench and bench.get('until', '') > lv['entry_date']:
+    # `until` is None after a first ATR stop (benched only on the
+    # second) — .get('until', '') returns None then, and None > str
+    # raises TypeError. Coerce to '' so a 1-stop symbol is not benched.
+    if bench and (bench.get('until') or '') > lv['entry_date']:
         raise SystemExit(f"{symbol} is benched until {bench['until']}")
     today = lv['entry_date']
     buys_today = state.get('buys_today') or {}
@@ -433,6 +436,17 @@ def evaluate_exits(positions, bars_by_symbol):
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': today,
                               'note': 'no shell state — check manually'})
+            continue
+        if entry_date == today:
+            # D1 never manages a position on its entry day (0 sells with
+            # date == entry_date in the sim) — the buy filled at about
+            # today's open, so a same-day touch or TP5 would be an
+            # untested exit. Skip management; the ratchet and hold_days
+            # start tomorrow.
+            decisions.append({'symbol': sym, 'action': 'HOLD',
+                              'reason': None, 'exit_px': None,
+                              'qty': qty, 'date': today,
+                              'note': 'entry day — no management'})
             continue
         hold_days = sum(1 for x in b
                         if entry_date < x['t'][:10] <= today)
