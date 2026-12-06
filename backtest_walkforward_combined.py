@@ -196,7 +196,7 @@ def precompute(cache):
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
              stop_atr=None, use_chand=True, extension_veto=False,
-             tp_mode='full5'):
+             tp_mode='full5', risk_scale=None):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -218,6 +218,15 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                  half's P&L), let the rest ride the Chandelier and
                  time stops. A position trims at most once.
       'full10' — full exit at +10% at the close instead of +5%.
+    risk_scale: issue #19 diagnostic — optional dict date -> float
+      (0 < scale <= 1) applied to the STOCK risk of buys decided on
+      that date: qty = RISK_USD * scale / stop distance, so both the
+      dollars at risk and the sized notional shrink by the scale.
+      Crypto buys are unaffected (fixed $100 notional). A missing date
+      defaults to 1.0 (no scaling). None (default) leaves the old
+      behaviour exactly unchanged. The scale is a property of the
+      decision day, so it must be computed from data known at that
+      day's close only — no look-ahead.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -260,6 +269,9 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     n_skip_cash = 0    # buys skipped: would leave < $150 cash
     n_veto_ext = 0     # issue #16 only: buys vetoed as ATR-extended
     n_cap_blocked = 0  # D2 only: days the 6-position cap blocked a buy
+    n_scaled_buys = 0  # issue #19 only: stock buys placed at scale < 1
+    n_stock_buys = 0   # issue #19 only: stock buys placed (any scale)
+    scale_sum = 0.0    # issue #19 only: sum of scales over stock buys
     gate_days = gate_checks = gate_passes = 0
     gate_vetoes = gate_unknowns = 0
     gate_log = []
@@ -456,7 +468,12 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                 n_veto_ext += 1
                 continue
             stop_dist = stop_mult * atr14
-            qty = RISK_USD / stop_dist
+            # Issue #19: volatility-targeting overlay — scale the
+            # dollars at risk for buys decided on day d. The scale
+            # comes from data known at d's close only (the caller
+            # builds the series); a missing date means no scaling.
+            scale = risk_scale.get(d, 1.0) if risk_scale else 1.0
+            qty = RISK_USD * scale / stop_dist
             sized = qty * open_px
             if sized < MIN_NOTIONAL:
                 n_skip_small += 1
@@ -479,6 +496,10 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                 n_shrunk += 1
                 shrunk_notional += sized
             cash -= notional
+            n_stock_buys += 1
+            if scale < 1.0:
+                n_scaled_buys += 1
+            scale_sum += scale
             ch0 = chand_map.get(sym, {}).get(d)
             init_stop = open_px - stop_dist
             if not use_chand:
@@ -561,6 +582,10 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             'gate_passes': gate_passes, 'gate_vetoes': gate_vetoes,
             'gate_unknowns': gate_unknowns, 'gate_log': gate_log,
             'n_cap_blocked': n_cap_blocked,
+            'n_scaled_buys': n_scaled_buys,
+            'n_stock_buys': n_stock_buys,
+            'avg_scale': (scale_sum / n_stock_buys
+                          if n_stock_buys else 1.0),
             'sim_start': sim_start, 'sim_end': sim_end, 'label': label}
 
 
@@ -711,6 +736,9 @@ def summarize(res):
         'n_skip_cap': res['n_skip_cap'], 'n_skip_cash': res['n_skip_cash'],
         'n_veto_ext': res.get('n_veto_ext', 0),
         'n_cap_blocked': res['n_cap_blocked'],
+        'n_scaled_buys': res.get('n_scaled_buys', 0),
+        'n_stock_buys': res.get('n_stock_buys', 0),
+        'avg_scale': res.get('avg_scale', 1.0),
         'gate_days': res['gate_days'], 'gate_checks': res['gate_checks'],
         'gate_passes': res['gate_passes'],
         'gate_vetoes': res['gate_vetoes'],
