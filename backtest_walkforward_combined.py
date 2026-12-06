@@ -194,7 +194,8 @@ def precompute(cache):
 
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
-             stop_atr=None, use_chand=True, extension_veto=False):
+             stop_atr=None, use_chand=True, extension_veto=False,
+             tp_mode='full5'):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -209,7 +210,15 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     the decision-day close is more than 2xATR(14) above its 20-day MA
     or more than 10% above the MA (pre-registered thresholds; see
     extension_vetoed). Crypto buys are unaffected.
+    tp_mode: profit-taking rule for stocks (crypto always keeps the
+    fixed +5% exit):
+      'full5'  — full exit at +5% at the close (live rule; default).
+      'trim5'  — sell half at +5% at the close (TRIM5 event, books the
+                 half's P&L), let the rest ride the Chandelier and
+                 time stops. A position trims at most once.
+      'full10' — full exit at +10% at the close instead of +5%.
     """
+    tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
     spy_bars = syms['SPY']
     spy_dates = [b[0] for b in spy_bars if sim_start <= b[0] <= sim_end]
@@ -231,7 +240,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                       #  shrunk, sized_notional]
     closed = []       # closed positions: dict(sym, kind, entry_date,
                       #   exit_date, entry, exit, qty0, realized, risk,
-                      #   R, reason, score, chand_exit, hold_days_exit)
+                      #   R, reason, score, chand_exit, hold_days_exit,
+                      #   trimmed)
     equity_curve = []
     last_close = {}
     peak = START_CASH
@@ -294,8 +304,30 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                 elif l <= stop or l <= ch:
                     exit_px = max(stop, ch)
                     reason = 'STOP-ATR' if stop >= ch else 'CHAND'
-                elif c >= pos['entry'] * (1 + TP_PCT):
-                    exit_px, reason = c, 'TP5'
+                elif (tp_mode == 'trim5'
+                        and c >= pos['entry'] * (1 + TP_PCT)
+                        and not pos.get('trimmed')):
+                    # Trim half at +5%; the rest rides the Chandelier
+                    # and time stops. Books the half's P&L now and
+                    # keeps the position open at half size.
+                    trim_qty = pos['qty'] / 2.0
+                    trim_pnl = (c - pos['entry']) * trim_qty
+                    cash += trim_qty * c
+                    pos['realized'] += trim_pnl
+                    pos['qty'] -= trim_qty
+                    pos['trimmed'] = True
+                    events.append([d, sym, 'TRIM5', trim_qty, c,
+                                   trim_qty * c, trim_pnl,
+                                   pos['entry_date'], pos['entry'],
+                                   pos['score'],
+                                   pos['realized'] / pos['risk'],
+                                   pos.get('shrunk', False),
+                                   pos.get('sized_notional',
+                                           pos['qty'] * pos['entry'])])
+                    continue
+                elif tp_mode != 'trim5' and c >= pos['entry'] * (1 + tp_pct):
+                    exit_px, reason = c, ('TP10' if tp_mode == 'full10'
+                                           else 'TP5')
                 elif pos['hold_days'] >= MAX_HOLD:
                     exit_px, reason = c, 'TIME-21'
                 elif pos['hold_days'] == TIME_STOP and c <= pos['entry']:
@@ -318,7 +350,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                            'hold_days_exit': pos.get('hold_days', 0),
                            'shrunk': pos.get('shrunk', False),
                            'ext_atr': pos.get('ext_atr'),
-                           'ext_pct': pos.get('ext_pct')})
+                           'ext_pct': pos.get('ext_pct'),
+                           'trimmed': pos.get('trimmed', False)})
             events.append([d, sym, reason, pos['qty'], exit_px,
                            pos['qty'] * exit_px, pnl, pos['entry_date'],
                            pos['entry'], pos['score'], r_mult,
