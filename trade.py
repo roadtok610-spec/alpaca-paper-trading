@@ -159,10 +159,24 @@ def _wait_fill(oid, polls=15, interval=2):
     return order
 
 
+def _utc_today():
+    """Today's UTC date (ISO) — the date basis of Alpaca daily bars.
+
+    Separated so tests can stub it; crypto fills record this as
+    entry_date (issue #4).
+    """
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
 def _book_fill(state, symbol, side, filled_qty, filled_avg, shell=None):
     """Book a fill (full or partial) in the virtual book. `shell` is an
     optional dict of D1 position fields (entry_date, stop, chand,
-    hold_days, kind, score) recorded on a buy-shell fill."""
+    hold_days, kind, score) recorded on a buy-shell fill. A crypto buy
+    (shell=None, '/' symbol) records the same entry fields the shell
+    does — entry_date (UTC date of the fill), entry and the fixed -5%
+    stop — so evaluate_exits can apply the entry-day guard to crypto
+    (issue #4)."""
     cost = filled_qty * filled_avg
     pos = state['positions'].get(symbol, {'qty': 0.0, 'avg_cost': 0.0})
     if side == 'buy':
@@ -176,6 +190,18 @@ def _book_fill(state, symbol, side, filled_qty, filled_avg, shell=None):
             # stored fields always describe this one entry).
             pos.update(shell)
             pos['entry'] = filled_avg
+        elif '/' in symbol:
+            # Crypto buys go through plain `buy`, not buy-shell, so
+            # record the entry fields here at fill time. entry_date is
+            # set only on the first buy: adding to a holding keeps the
+            # original entry day (the guard is about the first entry).
+            # entry/stop track the blended avg_cost, matching what
+            # evaluate_exits fell back to before this change.
+            if 'entry_date' not in pos:
+                pos['entry_date'] = _utc_today()
+            pos['entry'] = pos['avg_cost']
+            pos['stop'] = pos['avg_cost'] * 0.95
+            pos['kind'] = 'crypto'
         state['cash'] -= cost
     else:
         pos['qty'] -= filled_qty
@@ -375,10 +401,14 @@ def evaluate_exits(positions, bars_by_symbol):
 
     Mirrors backtest_walkforward_combined.py's manage step: gap -> touch
     -> TP5 -> TIME-21 -> TIME-10 for stocks; fixed -5% stop / +5% exit
-    for crypto. The Chandelier is ratcheted from the PRIOR bar's level
-    (no look-ahead): the level is computed from bars excluding the latest
-    (in-progress) bar, then max() with the stored value. hold_days counts
-    trading days (bars) after entry_date, including today.
+    for crypto. The entry-day guard (no management on entry_date) applies
+    to crypto as well as stocks (issue #4): a crypto bought today cannot
+    exit the same day on a +5% spike or a -5% stop, matching the sim,
+    which skips entry-day management for all positions. The Chandelier
+    is ratcheted from the PRIOR bar's level (no look-ahead): the level
+    is computed from bars excluding the latest (in-progress) bar, then
+    max() with the stored value. hold_days counts trading days (bars)
+    after entry_date, including today.
 
     Returns (decisions, updates): decisions is a list of dicts
     {symbol, action, reason, exit_px, qty, date, note}; updates maps
@@ -408,6 +438,20 @@ def evaluate_exits(positions, bars_by_symbol):
                                   'reason': None, 'exit_px': None,
                                   'qty': qty, 'date': today,
                                   'note': 'no entry recorded — check manually'})
+                continue
+            entry_date = pos.get('entry_date')
+            if entry_date is not None and entry_date >= today:
+                # Same guard as stocks: D1 never manages a position on
+                # its entry day (the buy filled at about today's open),
+                # and a bar older than the entry date predates the
+                # position — the fill landed just after UTC midnight,
+                # before the new daily bar arrived. Legacy crypto
+                # positions bought before entry_date was recorded have
+                # none, so they are managed as before.
+                decisions.append({'symbol': sym, 'action': 'HOLD',
+                                  'reason': None, 'exit_px': None,
+                                  'qty': qty, 'date': today,
+                                  'note': 'entry day — no management'})
                 continue
             if o <= stop:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
