@@ -23,6 +23,7 @@ CLI:
   python3 trade.py exits [--execute]  (D1 exit check; --execute sells)
 """
 import argparse
+import datetime
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 TOOLS = os.path.expanduser('~/TOOLS.md')
 STATE = os.path.expanduser('~/workspace/alpaca/state.json')
@@ -396,8 +398,65 @@ def buy_shell(symbol):
     return res
 
 
-def evaluate_exits(positions, bars_by_symbol):
-    """Decide exits for every position from its latest daily bar.
+MARKET_CLOSE_ET_HOUR = 16  # stocks: a daily bar completes at 16:00 ET
+
+
+def _bar_date(bar):
+    return bar['t'][:10]
+
+
+def bar_is_complete(bar, symbol, now=None):
+    """Is this daily bar complete as of `now` (aware UTC datetime)?
+
+    A stock bar dated today is in-progress until the 16:00 ET close; a
+    crypto bar dated today (UTC) is in-progress until 00:00 UTC. A bar
+    dated before today is complete. A bar dated after today cannot be
+    today's in-progress bar, so it counts as complete (Alpaca never
+    emits one — this keeps historical fixtures usable as decision bars).
+    """
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    d = datetime.date.fromisoformat(_bar_date(bar))
+    if '/' in symbol:
+        # Crypto daily bars roll at 00:00 UTC: only today's bar is
+        # in-progress (a bar dated after today counts as complete, as
+        # for stocks — it cannot be today's in-progress bar).
+        return d != now.date()
+    et = now.astimezone(ZoneInfo('America/New_York'))
+    if d != et.date():
+        return True
+    return et.hour >= MARKET_CLOSE_ET_HOUR
+
+
+def split_completed_bars(bars, symbol, now=None):
+    """Split daily bars into (completed, in_progress).
+
+    The latest bar is in-progress while its trading day is still open;
+    everything before it is complete. Returns (completed_bars,
+    in_progress_bar or None). Pure — no network, no state.
+    """
+    if not bars:
+        return [], None
+    if bar_is_complete(bars[-1], symbol, now):
+        return list(bars), None
+    return list(bars[:-1]), bars[-1]
+
+
+def evaluate_exits(positions, bars_by_symbol, now=None):
+    """Decide exits for every position.
+
+    Completed-bar policy (issue #6): a partial close is never a close.
+    The gap and touch checks use the latest bar — the open is final
+    once the day starts, and a low that has touched the stop is a final
+    fact — so a stop touched intraday still fires the same day, on the
+    same days D1 would fire it. The close-dependent checks (TP5,
+    TIME-21, TIME-10) and hold_days use the last COMPLETED bar: the
+    Chandelier is ratcheted from the prior bar's level (no look-ahead),
+    and hold_days counts completed trading days after entry_date. A
+    close-based exit is therefore decided at the first run after the
+    close and executed at the next open; the exit price booked is the
+    completed close. Stocks and crypto alike; crypto has no shell, no
+    time stops, no bench, and no entry-day skip (as before).
 
     Mirrors backtest_walkforward_combined.py's manage step: gap -> touch
     -> TP5 -> TIME-21 -> TIME-10 for stocks; fixed -5% stop / +5% exit
@@ -407,13 +466,15 @@ def evaluate_exits(positions, bars_by_symbol):
     which skips entry-day management for all positions. The Chandelier
     is ratcheted from the PRIOR bar's level (no look-ahead): the level
     is computed from bars excluding the latest (in-progress) bar, then
-    max() with the stored value. hold_days counts trading days (bars)
-    after entry_date, including today.
+    max() with the stored value. hold_days counts completed trading days
+    after entry_date.
 
     Returns (decisions, updates): decisions is a list of dicts
     {symbol, action, reason, exit_px, qty, date, note}; updates maps
     symbol -> {chand, hold_days} for shell positions whose stored state
     advances this run. Pure function — no network, no state writes.
+    `now` (aware UTC datetime) pins "today" for the in-progress test;
+    it defaults to the current time.
     """
     from analyze import chandelier
     decisions, updates = [], []
@@ -425,9 +486,11 @@ def evaluate_exits(positions, bars_by_symbol):
                               'qty': pos.get('qty', 0.0), 'date': None,
                               'note': 'no bars — check manually'})
             continue
-        last = b[-1]
-        o, l, c = last['o'], last['l'], last['c']
-        today = last['t'][:10]
+        completed, _live = split_completed_bars(b, sym, now)
+        decision = completed[-1] if completed else None
+        touch = b[-1]
+        o, l = touch['o'], touch['l']
+        touch_date = _bar_date(touch)
         qty = pos.get('qty', 0.0)
         if '/' in sym:
             # Crypto: fixed rules only, no shell, no time stops, no bench.
@@ -436,11 +499,11 @@ def evaluate_exits(positions, bars_by_symbol):
             if entry is None or stop is None:
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
-                                  'qty': qty, 'date': today,
+                                  'qty': qty, 'date': touch_date,
                                   'note': 'no entry recorded — check manually'})
                 continue
             entry_date = pos.get('entry_date')
-            if entry_date is not None and entry_date >= today:
+            if entry_date is not None and entry_date >= touch_date:
                 # Same guard as stocks: D1 never manages a position on
                 # its entry day (the buy filled at about today's open),
                 # and a bar older than the entry date predates the
@@ -450,25 +513,28 @@ def evaluate_exits(positions, bars_by_symbol):
                 # none, so they are managed as before.
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
-                                  'qty': qty, 'date': today,
+                                  'qty': qty, 'date': touch_date,
                                   'note': 'entry day — no management'})
                 continue
             if o <= stop:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
                                   'reason': 'STOP-GAP', 'exit_px': o,
-                                  'qty': qty, 'date': today, 'note': ''})
+                                  'qty': qty, 'date': touch_date, 'note': ''})
             elif l <= stop:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
                                   'reason': 'STOP', 'exit_px': stop,
-                                  'qty': qty, 'date': today, 'note': ''})
-            elif c >= entry * 1.05:
+                                  'qty': qty, 'date': touch_date, 'note': ''})
+            elif decision is not None \
+                    and decision['c'] >= entry * 1.05:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
-                                  'reason': 'TP5', 'exit_px': c,
-                                  'qty': qty, 'date': today, 'note': ''})
+                                  'reason': 'TP5',
+                                  'exit_px': decision['c'],
+                                  'qty': qty,
+                                  'date': _bar_date(decision), 'note': ''})
             else:
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
-                                  'qty': qty, 'date': today, 'note': ''})
+                                  'qty': qty, 'date': touch_date, 'note': ''})
             continue
         entry = pos.get('entry')
         entry_date = pos.get('entry_date')
@@ -478,10 +544,10 @@ def evaluate_exits(positions, bars_by_symbol):
                 or chand is None:
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
-                              'qty': qty, 'date': today,
+                              'qty': qty, 'date': touch_date,
                               'note': 'no shell state — check manually'})
             continue
-        if entry_date == today:
+        if entry_date == touch_date:
             # D1 never manages a position on its entry day (0 sells with
             # date == entry_date in the sim) — the buy filled at about
             # today's open, so a same-day touch or TP5 would be an
@@ -489,11 +555,11 @@ def evaluate_exits(positions, bars_by_symbol):
             # start tomorrow.
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
-                              'qty': qty, 'date': today,
+                              'qty': qty, 'date': touch_date,
                               'note': 'entry day — no management'})
             continue
-        hold_days = sum(1 for x in b
-                        if entry_date < x['t'][:10] <= today)
+        hold_days = sum(1 for x in completed
+                        if entry_date < _bar_date(x))
         level = chandelier(b[:-1]) if len(b[:-1]) >= 23 else None
         new_chand = max(chand, level) if level is not None else chand
         updates.append((sym, {'chand': new_chand,
@@ -502,29 +568,35 @@ def evaluate_exits(positions, bars_by_symbol):
             reason = 'STOP-ATR-GAP' if o <= stop else 'CHAND-GAP'
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': reason, 'exit_px': o,
-                              'qty': qty, 'date': today, 'note': ''})
+                              'qty': qty, 'date': touch_date, 'note': ''})
         elif l <= stop or l <= new_chand:
             exit_px = max(stop, new_chand)
             reason = 'STOP-ATR' if stop >= new_chand else 'CHAND'
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': reason, 'exit_px': exit_px,
-                              'qty': qty, 'date': today, 'note': ''})
-        elif c >= entry * 1.05:
+                              'qty': qty, 'date': touch_date, 'note': ''})
+        elif decision is not None and decision['c'] >= entry * 1.05:
             decisions.append({'symbol': sym, 'action': 'EXIT',
-                              'reason': 'TP5', 'exit_px': c,
-                              'qty': qty, 'date': today, 'note': ''})
-        elif hold_days >= 21:
+                              'reason': 'TP5', 'exit_px': decision['c'],
+                              'qty': qty, 'date': _bar_date(decision),
+                              'note': ''})
+        elif decision is not None and hold_days >= 21:
             decisions.append({'symbol': sym, 'action': 'EXIT',
-                              'reason': 'TIME-21', 'exit_px': c,
-                              'qty': qty, 'date': today, 'note': ''})
-        elif hold_days == 10 and c <= entry:
+                              'reason': 'TIME-21',
+                              'exit_px': decision['c'],
+                              'qty': qty, 'date': _bar_date(decision),
+                              'note': ''})
+        elif decision is not None and hold_days == 10 \
+                and decision['c'] <= entry:
             decisions.append({'symbol': sym, 'action': 'EXIT',
-                              'reason': 'TIME-10', 'exit_px': c,
-                              'qty': qty, 'date': today, 'note': ''})
+                              'reason': 'TIME-10',
+                              'exit_px': decision['c'],
+                              'qty': qty, 'date': _bar_date(decision),
+                              'note': ''})
         else:
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
-                              'qty': qty, 'date': today,
+                              'qty': qty, 'date': touch_date,
                               'note': f'hold {hold_days}d, '
                                       f'stop ${stop:.2f}, '
                                       f'chand ${new_chand:.2f}'})
