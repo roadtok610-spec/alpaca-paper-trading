@@ -165,13 +165,18 @@ def precompute(cache):
 
 
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
-             skip_over_cap=False, max_pos=None, label=''):
+             skip_over_cap=False, max_pos=None, label='',
+             stop_atr=None, use_chand=True):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
     notional exceeds POS_CAP (shell-test behavior) instead of shrinking.
     max_pos=int: D2 diagnostic — cap the number of simultaneous
     positions (shell-test behavior was 6); None = no count cap (live).
+    stop_atr=float: issue-8 diagnostic — ATR stop multiplier (default
+    STOP_ATR = 2.0); qty is re-scaled so risk stays $20/trade.
+    use_chand=False: issue-8 diagnostic — disable the Chandelier exit
+    entirely (ATR stop, +5%, time stops only).
     """
     syms = pre['symbols']
     spy_bars = syms['SPY']
@@ -181,6 +186,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     bar_of, dates_of = pre['bar_of'], pre['dates_of']
     atr14_map, chand_map = pre['atr14_map'], pre['chand_map']
     scores_by_date = pre['scores_by_date']
+    stop_mult = STOP_ATR if stop_atr is None else stop_atr
 
     cash = START_CASH
     positions = {}   # sym -> dict(kind, qty, entry, entry_date, realized,
@@ -239,10 +245,11 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             else:
                 pos['hold_days'] += 1
                 # Ratchet the Chandelier from the prior bar's value
-                # (no look-ahead) — same as the shell test.
+                # (no look-ahead) — same as the shell test. Skipped
+                # when the Chandelier is disabled (issue-8 V-A).
                 dl = dates_of[sym]
                 j = bisect.bisect_left(dl, d)
-                if j > 0:
+                if use_chand and j > 0:
                     prev_ch = chand_map.get(sym, {}).get(dl[j - 1])
                     if prev_ch is not None:
                         pos['chand'] = max(pos['chand'], prev_ch)
@@ -366,7 +373,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             atr14 = atr14_map.get(sym, {}).get(d)
             if atr14 is None or atr14 <= 0:
                 continue
-            stop_dist = STOP_ATR * atr14
+            stop_dist = stop_mult * atr14
             qty = RISK_USD / stop_dist
             sized = qty * open_px
             if sized < MIN_NOTIONAL:
@@ -388,7 +395,12 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             cash -= notional
             ch0 = chand_map.get(sym, {}).get(d)
             init_stop = open_px - stop_dist
-            init_chand = min(ch0, init_stop) if ch0 is not None else init_stop
+            if not use_chand:
+                init_chand = float('-inf')  # Chandelier never fires
+            elif ch0 is not None:
+                init_chand = min(ch0, init_stop)
+            else:
+                init_chand = init_stop
             positions[sym] = {'kind': 'stock', 'qty': qty,
                               'entry': open_px, 'entry_date': exec_date,
                               'realized': 0.0, 'risk': qty * stop_dist,
