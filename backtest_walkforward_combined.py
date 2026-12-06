@@ -56,6 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade  # noqa: F401  (kept for parity; no API calls are made)
 from analyze import score_bars
 from backtest_walkforward_quickprofit import build_gate_table
+from cache_freshness import verify_or_exit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
@@ -1020,6 +1021,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cache', default=CACHE)
     args = ap.parse_args()
+    # Refuse to simulate on a stale adjusted cache (issue #5).
+    verify_or_exit(args.cache)
     with open(args.cache) as f:
         cache = json.load(f)
     log('precomputing (scores + ATR maps, full window) ...')
