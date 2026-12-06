@@ -12,7 +12,9 @@ function, one definition of the score.
 
 Usage: python3 analyze.py SYMBOL [SYMBOL ...]
 """
+import datetime
 import sys
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 import trade
@@ -109,36 +111,50 @@ def chandelier(bars, period=22, mult=3.0):
     return hh - mult * a
 
 
-def shell_levels(symbol, entry=None):
+def shell_levels(symbol, entry=None, now=None):
     """ATR risk-shell levels for a symbol (Design 1, wired in Dec 5, 2026).
 
+    Levels are computed from the last COMPLETED daily bars only (issue
+    #6): the in-progress bar's partial close would make the entry
+    estimate, the ATRs and the score drift through the day, and D1
+    scored on completed closes. entry_date is the actual buy day (the
+    current trading day in America/New_York), not a bar date — the buy
+    fills today, while the last completed bar is yesterday's. `now`
+    (aware UTC datetime) pins "today"; it defaults to the current time.
+
     Returns a dict with atr14/atr22, stop, chandelier, init_chand, qty,
-    notional, entry, entry_date (last bar's trading day) and the 0-5
-    score (scored on the last 25 bars, same as the backtest), or None if
-    there are not enough bars or ATR(14) is 0. Risk $20/trade = 1% of
-    $2,000. The $300 cap is a SKIP, never a shrink; under $100 is a skip.
-    One computation of the shell — trade.py buy-shell uses this, so the
-    live buy and this printout can never disagree.
+    notional, entry, entry_date (the buy day) and the 0-5 score (scored
+    on the last 25 completed bars, same as the backtest), or None if
+    there are not enough completed bars or ATR(14) is 0. Risk $20/trade
+    = 1% of $2,000. The $300 cap is a SKIP, never a shrink; under $100
+    is a skip. One computation of the shell — trade.py buy-shell uses
+    this, so the live buy and this printout can never disagree.
     """
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
     b = trade.bars(symbol, 30)
-    if len(b) < 23:
-        print(f'{symbol}: not enough bars for the shell ({len(b)})')
+    completed, _live = trade.split_completed_bars(b, symbol, now)
+    if len(completed) < 23:
+        print(f'{symbol}: not enough completed bars for the shell '
+              f'({len(completed)})')
         return None
-    last = b[-1]['c']
+    last = completed[-1]['c']
     entry = entry if entry is not None else last
-    a14 = atr(b, 14)
-    a22 = atr(b, 22)
+    a14 = atr(completed, 14)
+    a22 = atr(completed, 22)
     if a14 is None or a14 <= 0:
         print(f'{symbol}: ATR(14) is {a14} — cannot size a stop')
         return None
-    ch = chandelier(b)
+    ch = chandelier(completed)
     stop = entry - 2.0 * a14
     init_chand = min(ch, stop)
     qty = 20.0 / (2.0 * a14)
     notional = qty * entry
-    sc = score_bars(b[-25:])
+    sc = score_bars(completed[-25:])
+    entry_date = now.astimezone(
+        ZoneInfo('America/New_York')).date().isoformat()
     return {'symbol': symbol, 'last': last, 'entry': entry,
-            'entry_date': b[-1]['t'][:10], 'atr14': a14, 'atr22': a22,
+            'entry_date': entry_date, 'atr14': a14, 'atr22': a22,
             'stop': stop, 'chandelier': ch, 'init_chand': init_chand,
             'qty': qty, 'notional': notional,
             'score': sc['score'] if sc else None}
