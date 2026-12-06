@@ -86,16 +86,17 @@ Baseline is D1 (ATR risk shell + skip over-$300 buys + no position cap, full win
 - **No look-ahead.** Every signal uses closes through the decision day only; execution is at the next open; the Chandelier ratchet uses the prior bar's value.
 - **Daily-close decisions vs the hourly live bot.** The live bot checks positions hourly and can exit intraday on a stop touch; this sim checks once per day. The live bot also does real-world research (fresh catalyst) before buying; this sim buys every score-qualified name, so it is an upper bound on trade frequency.
 - **No commissions/fees; no slippage** except the gap-aware stop (open below the stop fills at the open). Trims execute at the close with no slippage — the live bot would sell the trimmed half at the market, so real trim fills would be slightly worse.
+- **T1 CSV `realized_pnl_usd` is leg P&L, not position P&L.** Summing all non-BUY rows in the T1 trade log gives $889.59, not the $865.59 headline, because it includes $24.09 of trim P&L on 4 still-open trimmed positions (AKAM 2026-11-20, CHTR 2026-11-18, GNRC 2026-11-19, TTWO 2026-11-27). On trimmed final-exit rows the R column is the position total while `realized_pnl_usd` is leg-only. The $865.59 headline is the closed-position total; do not re-derive it by summing the CSV.
 
 ## Verdict
 
 **Adopt T1 (trim half at +5%), reject T2 (+10% full exit).**
 
-T1 beats D1 on every pre-registered metric except max drawdown:
+T1 beats D1 on the pre-registered P&L metrics, but not on every metric: win rate (45.4% vs 48.1%) and top-10 concentration (83.9% vs 77.7%) are worse, as is max drawdown.
 
 - Realized P&L $+865.59 vs D1 $+613.91 (+$251.68, +41%); profit factor 1.15 vs 1.08; return +45.51% vs +30.65%.
 - It wins in all three years (2024 +$20.96 vs +$18.64; 2025 +$215.18 vs +$159.84; 2026 +$629.44 vs +$435.43), so it is not a single-year artifact.
-- The mechanism is exactly what the issue hypothesized: the trimmed remainders rode the runners D1 capped. SNDK 2025-08-15 -> 2025-09-16 trimmed half at $45.52 (+5.7%) and the rest rode to $91.55 (+112%) for +$115.44 total (5.77R) — under D1 the same name capped at ~+$15-25. The 349 trimmed positions total +$6,169.54 realized; the untrimmed remainder of the book is what still loses money.
+- The mechanism is exactly what the issue hypothesized: the trimmed remainders rode the runners D1 capped. SNDK 2025-08-15 -> 2025-09-16 trimmed half at $45.52 (+5.7%) and the rest rode to $91.55 (+112%) for +$115.44 total (5.77R) — under D1 the same name capped at +$11.15. The 349 trimmed positions total +$6,169.54 realized; the untrimmed remainder of the book is what still loses money.
 - Costs, all real: max drawdown -30.87% vs D1 -27.93% (~3 points worse — riding halves stay exposed longer); top-10 win concentration rises to 83.9% (from 77.7%), so the book depends even more on a few runners; positions are held longer (TIME-21 exits 121 vs D1's 8) and peak simultaneous positions reach 21, tying up cash (863 buys vs D1's 1,078).
 
 T2 is a clear reject: realized +$381.90 and return +21.22% are both worse than D1, max drawdown is worse still (-31.54%), and 2024 goes deeply negative (-$239.07). Moving the full exit to +10% keeps the tail but gives too much back on the way there.
