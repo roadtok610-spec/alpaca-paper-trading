@@ -199,11 +199,14 @@ class TestCryptoExits(unittest.TestCase):
         decisions, _ = self.decide()
         self.assertEqual(decisions[0]['action'], 'HOLD')
 
-    def test_no_entry_day_skip_for_crypto(self):
-        # Crypto has no entry-day skip: a gap on entry day still exits.
+    def test_entry_day_skip_for_crypto(self):
+        # Issue #4: crypto now records entry_date and the entry-day
+        # guard applies — a gap on entry day HOLDs instead of exiting.
         decisions, _ = self.decide(pos=crypto_pos(entry_date='2026-12-09'),
                                    last={'o': 94.0})
-        self.assertEqual(decisions[0]['reason'], 'STOP-GAP')
+        d = decisions[0]
+        self.assertEqual(d['action'], 'HOLD')
+        self.assertEqual(d['note'], 'entry day — no management')
 
     def test_no_entry_recorded(self):
         decisions, _ = self.decide(pos={'qty': 0.5})
