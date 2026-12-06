@@ -100,6 +100,31 @@ def _atr_map(bars, n):
     return out
 
 
+def _ma_map(bars, n):
+    """date -> simple moving average of closes over the last n bars."""
+    out = {}
+    closes = [b[4] for b in bars]
+    for i, b in enumerate(bars):
+        if i + 1 >= n:
+            out[b[0]] = sum(closes[i - n + 1:i + 1]) / n
+    return out
+
+
+def extension_vetoed(close, ma20, atr14, mult=2.0, pct=0.10):
+    """ATR-extension veto (issue #16, pre-registered thresholds).
+
+    Veto a buy when the close sits more than ``mult`` x its own 14-day
+    ATR above the 20-day MA, or more than ``pct`` above the 20-day MA.
+    Missing or non-positive inputs cannot be measured, so they do not
+    veto — the veto only fires on a measured extension.
+    """
+    if close is None or ma20 is None or atr14 is None:
+        return False
+    if atr14 <= 0 or ma20 <= 0:
+        return False
+    return (close - ma20) > mult * atr14 or close > ma20 * (1 + pct)
+
+
 def _chand_map(bars, atr22):
     """date -> highest high(22) - 3*ATR(22)."""
     out = {}
@@ -129,12 +154,14 @@ def precompute(cache):
         bar_of[s] = {b[0]: (b[1], b[2], b[3], b[4]) for b in bars}
 
     atr14_map, atr22_map, chand_map = {}, {}, {}
+    ma20_map = {}
     for s, bars in syms.items():
         a14 = _atr_map(bars, 14)
         a22 = _atr_map(bars, 22)
         atr14_map[s] = a14
         atr22_map[s] = a22
         chand_map[s] = _chand_map(bars, a22)
+        ma20_map[s] = _ma_map(bars, 20)
     log('  ATR maps built for %d symbols' % len(atr14_map))
 
     log('scoring all symbol-days (exact analyze.score_bars) ...')
@@ -161,12 +188,13 @@ def precompute(cache):
     return {'symbols': syms, 'spy_close': spy_close, 'spy_open': spy_open,
             'spy_ma5': spy_ma5, 'bar_of': bar_of, 'dates_of': dates_of,
             'atr14_map': atr14_map, 'atr22_map': atr22_map,
-            'chand_map': chand_map, 'scores_by_date': scores_by_date}
+            'chand_map': chand_map, 'ma20_map': ma20_map,
+            'scores_by_date': scores_by_date}
 
 
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
-             stop_atr=None, use_chand=True):
+             stop_atr=None, use_chand=True, extension_veto=False):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -177,6 +205,10 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     STOP_ATR = 2.0); qty is re-scaled so risk stays $20/trade.
     use_chand=False: issue-8 diagnostic — disable the Chandelier exit
     entirely (ATR stop, +5%, time stops only).
+    extension_veto=True: issue #16 diagnostic — veto a stock buy when
+    the decision-day close is more than 2xATR(14) above its 20-day MA
+    or more than 10% above the MA (pre-registered thresholds; see
+    extension_vetoed). Crypto buys are unaffected.
     """
     syms = pre['symbols']
     spy_bars = syms['SPY']
@@ -213,6 +245,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     n_skip_small = 0   # buys skipped: sized notional < $100
     n_skip_cap = 0     # D1 only: buys skipped: sized notional > $300
     n_skip_cash = 0    # buys skipped: would leave < $150 cash
+    n_veto_ext = 0     # issue #16 only: buys vetoed as ATR-extended
     n_cap_blocked = 0  # D2 only: days the 6-position cap blocked a buy
     gate_days = gate_checks = gate_passes = 0
     gate_vetoes = gate_unknowns = 0
@@ -283,7 +316,9 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                            'score': pos['score'],
                            'chand_exit': pos.get('chand'),
                            'hold_days_exit': pos.get('hold_days', 0),
-                           'shrunk': pos.get('shrunk', False)})
+                           'shrunk': pos.get('shrunk', False),
+                           'ext_atr': pos.get('ext_atr'),
+                           'ext_pct': pos.get('ext_pct')})
             events.append([d, sym, reason, pos['qty'], exit_px,
                            pos['qty'] * exit_px, pnl, pos['entry_date'],
                            pos['entry'], pos['score'], r_mult,
@@ -373,6 +408,17 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             atr14 = atr14_map.get(sym, {}).get(d)
             if atr14 is None or atr14 <= 0:
                 continue
+            # Issue #16: ATR-extension veto, measured at the decision
+            # close (no look-ahead — MA20/ATR14 are known at day d).
+            close_d = bar_of[sym][d][3]
+            ma20_d = pre.get('ma20_map', {}).get(sym, {}).get(d)
+            ext_atr = ((close_d - ma20_d) / atr14
+                       if ma20_d is not None else None)
+            ext_pct = ((close_d / ma20_d - 1)
+                       if ma20_d is not None and ma20_d > 0 else None)
+            if extension_veto and extension_vetoed(close_d, ma20_d, atr14):
+                n_veto_ext += 1
+                continue
             stop_dist = stop_mult * atr14
             qty = RISK_USD / stop_dist
             sized = qty * open_px
@@ -407,7 +453,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                               'score': sc, 'stop': init_stop,
                               'chand': init_chand, 'hold_days': 0,
                               'atr': atr14, 'shrunk': shrunk,
-                              'sized_notional': sized}
+                              'sized_notional': sized,
+                              'ext_atr': ext_atr, 'ext_pct': ext_pct}
             events.append([exec_date, sym, 'BUY', qty, open_px, notional,
                            0.0, exec_date, open_px, sc, 0.0, shrunk, sized])
             buys += 1
@@ -461,6 +508,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             'n_shrunk': n_shrunk, 'shrunk_notional': shrunk_notional,
             'n_skip_small': n_skip_small, 'n_skip_cap': n_skip_cap,
             'n_skip_cash': n_skip_cash,
+            'n_veto_ext': n_veto_ext,
             'gate_days': gate_days, 'gate_checks': gate_checks,
             'gate_passes': gate_passes, 'gate_vetoes': gate_vetoes,
             'gate_unknowns': gate_unknowns, 'gate_log': gate_log,
@@ -600,6 +648,7 @@ def summarize(res):
         'shrunk_notional': res['shrunk_notional'],
         'n_skip_small': res['n_skip_small'],
         'n_skip_cap': res['n_skip_cap'], 'n_skip_cash': res['n_skip_cash'],
+        'n_veto_ext': res.get('n_veto_ext', 0),
         'n_cap_blocked': res['n_cap_blocked'],
         'gate_days': res['gate_days'], 'gate_checks': res['gate_checks'],
         'gate_passes': res['gate_passes'],
