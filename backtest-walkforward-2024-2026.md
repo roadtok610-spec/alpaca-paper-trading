@@ -16,11 +16,13 @@ Simulation of the STRATEGY.md rules as of Dec 4, 2026, pretending to start with 
 
 ## By year (realized P&L attributed to exit year)
 
-| Year | Entered | Closed | Realized P&L | Year-end equity |
-|-----:|--------:|-------:|-------------:|----------------:|
+| Year | Entered | Closed | Realized P&L (closed positions) | Year-end equity |
+|-----:|--------:|-------:|------------------------------:|----------------:|
 | 2024 | 12 | 6 | $-40.78 | $2,155.47 |
 | 2025 | 0 | 0 | $+0.00 | $2,343.71 |
 | 2026 | 14 | 14 | $-104.34 | $2,387.92 |
+
+Per-year Realized P&L counts closed positions only; trims banked on still-open positions are in the headline realized P&L above but attributed to no year.
 
 ## Top 5 best closed positions (by realized P&L)
 

@@ -527,12 +527,16 @@ def write_report(res, cache):
     lines.append('')
     lines.append('## By year (realized P&L attributed to exit year)')
     lines.append('')
-    lines.append('| Year | Entered | Closed | Realized P&L | Year-end equity |')
-    lines.append('|-----:|--------:|-------:|-------------:|----------------:|')
+    lines.append('| Year | Entered | Closed | Realized P&L (closed positions) | Year-end equity |')
+    lines.append('|-----:|--------:|-------:|------------------------------:|----------------:|')
     for y in sorted(years):
         lines.append(f'| {y} | {years[y]["entered"]} | {years[y]["closed"]} | '
                      f'${years[y]["realized"]:+,.2f} | '
                      f'${year_end_eq.get(y, 0):,.2f} |')
+    lines.append('')
+    lines.append('Per-year Realized P&L counts closed positions only; trims '
+                 'banked on still-open positions are in the headline '
+                 'realized P&L above but attributed to no year.')
     lines.append('')
     lines.append('## Top 5 best closed positions (by realized P&L)')
     lines.append('')
