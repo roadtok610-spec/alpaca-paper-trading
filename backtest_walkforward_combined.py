@@ -57,6 +57,7 @@ import trade  # noqa: F401  (kept for parity; no API calls are made)
 from analyze import score_bars
 from backtest_walkforward_quickprofit import build_gate_table
 from cache_freshness import verify_or_exit
+from cost_model import side_cost_dollars, trailing_adv_shares
 from verdict import compute_verdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -241,7 +242,8 @@ def precompute(cache):
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
              stop_atr=None, use_chand=True, extension_veto=False,
-             tp_mode='full5', risk_scale=None, rank_by='score'):
+             tp_mode='full5', risk_scale=None, rank_by='score',
+             costs=None):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -283,6 +285,16 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       Everything else — risk shell, exits, max 2 buys/day, loser
       bench, sizing, crypto rules — is identical. The position and
       event 'score' fields carry the mom value in this mode.
+    costs: transaction-cost model (issue #32 diagnostic, a
+      cost_model.CostModel) or None (default). When given, the buy-side
+      and sell-side cost of every fill is computed from fill-time data
+      — ATR(14)/price as sigma, trailing-60-day ADV, filled notional
+      and shares — and recorded on the closed position ('cost_buy',
+      'cost_trim', 'cost_sell', 'cost'). Costs are a DIAGNOSTIC
+      OVERLAY: they change no fill, no cash balance and no gross
+      realized P&L, so a cost run reproduces its control run exactly
+      and the re-score (net = gross - cost) isolates the cost effect.
+      None leaves the old behaviour exactly unchanged.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -328,6 +340,19 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     n_scaled_buys = 0  # issue #19 only: stock buys placed at scale < 1
     n_stock_buys = 0   # issue #19 only: stock buys placed (any scale)
     scale_sum = 0.0    # issue #19 only: sum of scales over stock buys
+    total_cost = 0.0   # issue #32 only: round-trip $ costs recorded
+    n_cost_fallbacks = 0  # issue #32 only: fills that fell back to
+                         # entry-ATR sigma or spread-only (missing ATR/ADV)
+
+    def _fill_cost(notional_, shares_, atr_pct_, adv_):
+        """One side's cost in dollars (issue #32). Counts a fallback
+        when sigma or ADV is missing, so the impact term is dropped
+        rather than invented (see cost_model.side_cost_dollars)."""
+        nonlocal n_cost_fallbacks
+        if atr_pct_ <= 0 or adv_ <= 0:
+            n_cost_fallbacks += 1
+        return side_cost_dollars(notional_, shares_, atr_pct_, adv_,
+                                 costs)
     gate_days = gate_checks = gate_passes = 0
     gate_vetoes = gate_unknowns = 0
     gate_log = []
@@ -385,6 +410,20 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                     trim_pnl = (c - pos['entry']) * trim_qty
                     cash += trim_qty * c
                     pos['realized'] += trim_pnl
+                    if costs is not None:
+                        dl_t = dates_of[sym]
+                        j_t = bisect.bisect_left(dl_t, d)
+                        prev_t = dl_t[j_t - 1] if j_t > 0 else None
+                        atr_t = (atr14_map.get(sym, {}).get(prev_t)
+                                 if prev_t is not None else None)
+                        atr_pct_t = (atr_t / c if atr_t is not None
+                                     and atr_t > 0
+                                     else pos.get('atr_pct', 0.0))
+                        adv_t = trailing_adv_shares(syms[sym], dl_t, d)
+                        pos['cost_trim'] = (pos.get('cost_trim', 0.0)
+                                            + _fill_cost(trim_qty * c,
+                                                         trim_qty,
+                                                         atr_pct_t, adv_t))
                     pos['qty'] -= trim_qty
                     pos['trimmed'] = True
                     events.append([d, sym, 'TRIM5', trim_qty, c,
@@ -410,6 +449,29 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             cash += pos['qty'] * exit_px
             pos['realized'] += pnl
             r_mult = pos['realized'] / pos['risk']
+            if costs is not None:
+                # Sell-side cost (issue #32): sigma is the ATR(14) of
+                # the trading day BEFORE the exit (no look-ahead at
+                # the open), falling back to the entry ATR% when the
+                # prior bar is missing; ADV is the trailing 60-day
+                # mean volume before the exit date.
+                dl = dates_of[sym]
+                j = bisect.bisect_left(dl, d)
+                prev = dl[j - 1] if j > 0 else None
+                atr_prev = (atr14_map.get(sym, {}).get(prev)
+                            if prev is not None else None)
+                if atr_prev is not None and atr_prev > 0:
+                    atr_pct_exit = atr_prev / exit_px
+                else:
+                    atr_pct_exit = pos.get('atr_pct', 0.0)
+                adv_exit = trailing_adv_shares(syms[sym], dl, d)
+                cost_sell = _fill_cost(pos['qty'] * exit_px, pos['qty'],
+                                       atr_pct_exit, adv_exit)
+            else:
+                cost_sell = 0.0
+            cost_total = (pos.get('cost_buy', 0.0)
+                          + pos.get('cost_trim', 0.0) + cost_sell)
+            total_cost += cost_total
             closed.append({'sym': sym, 'kind': pos['kind'],
                            'entry_date': pos['entry_date'],
                            'exit_date': d, 'entry': pos['entry'],
@@ -422,7 +484,11 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                            'shrunk': pos.get('shrunk', False),
                            'ext_atr': pos.get('ext_atr'),
                            'ext_pct': pos.get('ext_pct'),
-                           'trimmed': pos.get('trimmed', False)})
+                           'trimmed': pos.get('trimmed', False),
+                           'cost_buy': pos.get('cost_buy', 0.0),
+                           'cost_trim': pos.get('cost_trim', 0.0),
+                           'cost_sell': cost_sell,
+                           'cost': cost_total})
             events.append([d, sym, reason, pos['qty'], exit_px,
                            pos['qty'] * exit_px, pnl, pos['entry_date'],
                            pos['entry'], pos['score'], r_mult,
@@ -516,10 +582,20 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                     continue
                 qty = notional / open_px
                 cash -= qty * open_px
+                if costs is not None:
+                    atr_d = atr14_map.get(sym, {}).get(d)
+                    atr_pct = (atr_d / open_px if atr_d is not None
+                               and atr_d > 0 else 0.0)
+                    adv = trailing_adv_shares(syms[sym], dates_of[sym],
+                                              exec_date)
+                    cost_buy = _fill_cost(notional, qty, atr_pct, adv)
+                else:
+                    atr_pct, cost_buy = 0.0, 0.0
                 positions[sym] = {'kind': 'crypto', 'qty': qty,
                                   'entry': open_px, 'entry_date': exec_date,
                                   'realized': 0.0, 'risk': 5.0, 'score': sc,
-                                  'stop': open_px * 0.95}
+                                  'stop': open_px * 0.95,
+                                  'cost_buy': cost_buy, 'atr_pct': atr_pct}
                 events.append([exec_date, sym, 'BUY', qty, open_px,
                                notional, 0.0, exec_date, open_px, sc, 0.0,
                                False, notional])
@@ -588,6 +664,13 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                               'atr': atr14, 'shrunk': shrunk,
                               'sized_notional': sized,
                               'ext_atr': ext_atr, 'ext_pct': ext_pct}
+            if costs is not None:
+                atr_pct = atr14 / open_px
+                adv = trailing_adv_shares(syms[sym], dates_of[sym],
+                                          exec_date)
+                positions[sym]['cost_buy'] = _fill_cost(notional, qty,
+                                                        atr_pct, adv)
+                positions[sym]['atr_pct'] = atr_pct
             events.append([exec_date, sym, 'BUY', qty, open_px, notional,
                            0.0, exec_date, open_px, sc, 0.0, shrunk, sized])
             buys += 1
@@ -658,6 +741,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             'n_stock_buys': n_stock_buys,
             'avg_scale': (scale_sum / n_stock_buys
                           if n_stock_buys else 1.0),
+            'total_cost': total_cost,
+            'n_cost_fallbacks': n_cost_fallbacks,
             'sim_start': sim_start, 'sim_end': sim_end, 'label': label}
 
 
@@ -758,6 +843,11 @@ def summarize(res):
     losses = [c for c in closed if c['realized'] <= 0]
     gross_p = sum(c['realized'] for c in wins)
     gross_l = abs(sum(c['realized'] for c in losses))
+    # Net-of-costs (issue #32): per-position net = gross realized -
+    # round-trip cost; profit factor net uses the net wins/losses.
+    net = [c['realized'] - c.get('cost', 0.0) for c in closed]
+    net_wins = sum(v for v in net if v > 0)
+    net_losses = abs(sum(v for v in net if v <= 0))
     by_reason = {}
     for c in closed:
         by_reason[c['reason']] = by_reason.get(c['reason'], 0) + 1
@@ -798,6 +888,10 @@ def summarize(res):
         if losses else 0.0,
         'pf': gross_p / gross_l if gross_l else float('inf'),
         'realized': sum(c['realized'] for c in closed),
+        'total_cost': sum(c.get('cost', 0.0) for c in closed),
+        'realized_net': sum(net),
+        'pf_net': net_wins / net_losses if net_losses else float('inf'),
+        'n_cost_fallbacks': res.get('n_cost_fallbacks', 0),
         'n_open': len(res['positions']),
         'years': years, 'by_reason': by_reason,
         'bench_events': res['bench_events'],
