@@ -1,4 +1,4 @@
-"""Fetch-then-simulate path must not silently use unadjusted bars (#24).
+"""Fetch-then-simulate path must not silently use unadjusted bars (#24, #29).
 
 Before the fix, `fetch_all()` in backtest_risk_shell.py and
 backtest_risk_shell_plus5.py wrote freshly fetched UNADJUSTED bars to the
@@ -7,6 +7,13 @@ had just fetched -- so `--fetch --simulate` simulated on unadjusted bars
 with no warning. After the fix the fetch writes to the raw-cache path,
 the run adjusts the fresh bars immediately, and verify_or_exit() runs on
 every simulate, fetch or not.
+
+backtest_walkforward.py had the same bug class live after #24 (issue
+#29): its default cache was the UNADJUSTED bars_cache_2024_2026.json and
+its main() never called verify_or_exit() or adjust(). The fix mirrors
+#24 exactly: the default cache is the adjusted one, the fetch writes the
+raw cache and adjusts it immediately, and verify_or_exit() runs on every
+simulate.
 
 Everything here is offline and synthetic: a tiny raw cache with a clean
 2:1 split is built in a temp dir, the network fetch is stubbed, and no
@@ -48,9 +55,10 @@ def _raw_cache_with_split(fetched_at='2026-12-06T02:56:26+00:00'):
 
 
 class FetchSimulateTestCase(unittest.TestCase):
-    """The fetch-then-simulate flow through both scripts' main()."""
+    """The fetch-then-simulate flow through the scripts' main()."""
 
-    MODULES = ('backtest_risk_shell', 'backtest_risk_shell_plus5')
+    MODULES = ('backtest_risk_shell', 'backtest_risk_shell_plus5',
+               'backtest_walkforward')
 
     def setUp(self):
         super().setUp()
@@ -143,6 +151,22 @@ class FetchSimulateTestCase(unittest.TestCase):
                     self._run_main(name, ['prog', '--simulate'])
                 self.assertEqual(ctx.exception.code, 2)
                 self.assertEqual(self.seen_caches, [])
+
+    def test_default_cache_is_adjusted(self):
+        # Acceptance (issue #29): the default cache is the adjusted one
+        # and the fetch target is the raw cache -- a bare --simulate must
+        # never silently read unadjusted bars.
+        for name in self.MODULES:
+            with self.subTest(script=name):
+                mod = importlib.import_module(name)
+                self.assertEqual(os.path.basename(mod.CACHE),
+                                 'bars_cache_2024_2026_adj.json')
+                self.assertEqual(os.path.basename(mod.RAW_CACHE),
+                                 'bars_cache_2024_2026.json')
+                self.assertEqual(os.path.basename(mod.DETECTED),
+                                 'splits_detected.json')
+                self.assertTrue(os.path.basename(mod.MANIFEST).endswith(
+                    '.manifest.json'))
 
 
 class AdjustFunctionTestCase(unittest.TestCase):
