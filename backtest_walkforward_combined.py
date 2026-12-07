@@ -126,6 +126,35 @@ def extension_vetoed(close, ma20, atr14, mult=2.0, pct=0.10):
     return (close - ma20) > mult * atr14 or close > ma20 * (1 + pct)
 
 
+def mom13612(closes):
+    """13612W momentum score (Keller & Keuning / VAA, issue #31).
+
+    closes: oldest->newest daily closes, decision-day close last.
+    mom = 12*r1m + 4*r3m + 2*r6m + 1*r12m, simple returns over
+    21/63/126/252 trading days. The 1-month return skips the most
+    recent week (Jegadeesh-Titman): r1m = C[t-5]/C[t-26] - 1, a
+    21-trading-day return ending 5 trading days ago, so a 1-day shock
+    cannot dominate the score. Returns None when fewer than 253
+    closes (252-day lookback + the decision close) or when any
+    lookback price is not positive.
+    """
+    if len(closes) < 253:
+        return None
+    c_t = closes[-1]
+    c_1m_end = closes[-6]    # C[t-5]
+    c_1m_start = closes[-27]  # C[t-26]
+    c_3m = closes[-64]       # C[t-63]
+    c_6m = closes[-127]      # C[t-126]
+    c_12m = closes[-253]     # C[t-252]
+    if min(c_t, c_1m_end, c_1m_start, c_3m, c_6m, c_12m) <= 0:
+        return None
+    r1m = c_1m_end / c_1m_start - 1
+    r3m = c_t / c_3m - 1
+    r6m = c_t / c_6m - 1
+    r12m = c_t / c_12m - 1
+    return 12 * r1m + 4 * r3m + 2 * r6m + r12m
+
+
 def _chand_map(bars, atr22):
     """date -> highest high(22) - 3*ATR(22)."""
     out = {}
@@ -156,6 +185,7 @@ def precompute(cache):
 
     atr14_map, atr22_map, chand_map = {}, {}, {}
     ma20_map = {}
+    ma200_map = {}
     for s, bars in syms.items():
         a14 = _atr_map(bars, 14)
         a22 = _atr_map(bars, 22)
@@ -163,11 +193,14 @@ def precompute(cache):
         atr22_map[s] = a22
         chand_map[s] = _chand_map(bars, a22)
         ma20_map[s] = _ma_map(bars, 20)
+        ma200_map[s] = _ma_map(bars, 200)
     log('  ATR maps built for %d symbols' % len(atr14_map))
 
     log('scoring all symbol-days (exact analyze.score_bars) ...')
     scores_by_date = {}
+    mom_by_date = {}
     n_scored = 0
+    n_mom = 0
     for s, bars in syms.items():
         if s == 'SPY':
             continue
@@ -185,18 +218,30 @@ def precompute(cache):
             scores_by_date.setdefault(d, []).append(
                 (s, sc['score'], sc['ret5']))
             n_scored += 1
+            # 13612W momentum (issue #31): needs 253 closes, so it
+            # only exists once a symbol has a full year of history.
+            if k + 1 >= 253:
+                mcloses = [x[4] for x in bars[k - 252:k + 1]]
+                mom = mom13612(mcloses)
+                if mom is not None:
+                    ret5m = (mcloses[-1] / mcloses[-6] - 1) * 100
+                    mom_by_date.setdefault(d, []).append((s, mom, ret5m))
+                    n_mom += 1
     log(f'  scored {n_scored} symbol-days')
+    log(f'  13612W momentum computed for {n_mom} symbol-days')
     return {'symbols': syms, 'spy_close': spy_close, 'spy_open': spy_open,
             'spy_ma5': spy_ma5, 'bar_of': bar_of, 'dates_of': dates_of,
             'atr14_map': atr14_map, 'atr22_map': atr22_map,
             'chand_map': chand_map, 'ma20_map': ma20_map,
-            'scores_by_date': scores_by_date}
+            'ma200_map': ma200_map,
+            'scores_by_date': scores_by_date,
+            'mom_by_date': mom_by_date}
 
 
 def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
              stop_atr=None, use_chand=True, extension_veto=False,
-             tp_mode='full5', risk_scale=None):
+             tp_mode='full5', risk_scale=None, rank_by='score'):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -227,6 +272,17 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       behaviour exactly unchanged. The scale is a property of the
       decision day, so it must be computed from data known at that
       day's close only — no look-ahead.
+    rank_by: entry ranking (issue #31 diagnostic).
+      'score' (default) — the live 0-5 score, buy bar 3 (4 when SPY
+      is weak), ranked by score then 5-day return. Unchanged.
+      'mom13612' — replace the score ranking with the 13612W
+      momentum rank: candidates are ranked by mom (descending),
+      the buy bar is mom > 0, and the candidate's decision-day close
+      must be above its own 200-day MA. The SPY-weak score bar does
+      not apply (it gates the 0-5 score, which is not used here).
+      Everything else — risk shell, exits, max 2 buys/day, loser
+      bench, sizing, crypto rules — is identical. The position and
+      event 'score' fields carry the mom value in this mode.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -389,14 +445,30 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
         day_chg = (spy_close[d] / spy_close[prev] - 1) if prev else 0.0
         weak = day_chg < -0.01 or spy_close[d] < spy_ma5.get(d, float('inf'))
         buy_bar = 4 if weak else 3
-        cands = scores_by_date.get(d, [])
-        cand_total += len([x for x in cands if x[1] >= buy_bar])
-        if cands:
-            cand_days += 1
-        cands = [x for x in cands
-                 if x[1] >= buy_bar and x[0] not in positions
-                 and x[0] not in BANNED]
-        cands.sort(key=lambda x: (-x[1], -x[2]))
+        if rank_by == 'mom13612':
+            # Issue #31: rank by 13612W momentum, buy bar mom > 0,
+            # close above the candidate's own 200-day MA. The 0-5
+            # score and its SPY-weak bar play no role here.
+            cands = pre.get('mom_by_date', {}).get(d, [])
+            ma200_map = pre.get('ma200_map', {})
+            cands = [x for x in cands
+                     if x[1] > 0 and x[0] not in positions
+                     and x[0] not in BANNED
+                     and ma200_map.get(x[0], {}).get(d) is not None
+                     and bar_of[x[0]][d][3] > ma200_map[x[0]][d]]
+            cand_total += len(cands)
+            if cands:
+                cand_days += 1
+            cands.sort(key=lambda x: (-x[1], -x[2]))
+        else:
+            cands = scores_by_date.get(d, [])
+            cand_total += len([x for x in cands if x[1] >= buy_bar])
+            if cands:
+                cand_days += 1
+            cands = [x for x in cands
+                     if x[1] >= buy_bar and x[0] not in positions
+                     and x[0] not in BANNED]
+            cands.sort(key=lambda x: (-x[1], -x[2]))
         # 2b. News gate (variant 2 only): cache-only lookup. A (date,
         # symbol) the cache never queried is UNKNOWN and counts as a
         # veto, exactly as in the quick-profit runs. The gate is
