@@ -1,6 +1,7 @@
 bars_cache_*.json
 news_cache_*.json
 bars.db
+tiingo_fetch_progress.json
 __pycache__/
 state.json
 *.log
