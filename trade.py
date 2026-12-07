@@ -173,8 +173,8 @@ def _utc_today():
 
 def _book_fill(state, symbol, side, filled_qty, filled_avg, shell=None):
     """Book a fill (full or partial) in the virtual book. `shell` is an
-    optional dict of D1 position fields (entry_date, stop, chand,
-    hold_days, kind, score) recorded on a buy-shell fill. A crypto buy
+    optional dict of D1 position fields (entry_date, stop, hold_days,
+    kind, score) recorded on a buy-shell fill. A crypto buy
     (shell=None, '/' symbol) records the same entry fields the shell
     does — entry_date (UTC date of the fill), entry and the fixed -5%
     stop — so evaluate_exits can apply the entry-day guard to crypto
@@ -312,7 +312,7 @@ def check_budget(symbol, side, qty=None, notional=None):
 def record_atr_stop(symbol, date):
     """Record an ATR-stop exit for the loser bench (2 ATR stops in one
     calendar week benches the symbol until next Monday). The sim benches
-    on ATR-stop exits only — Chandelier/time-stop exits do not bench."""
+    on ATR-stop exits only — time-stop exits do not bench."""
     import datetime
     state = load_state()
     bench = state.setdefault('bench', {})
@@ -339,8 +339,9 @@ def buy_shell(symbol):
     sized notional over $300 (SKIP, never shrink) or under $100, a
     benched symbol, a third buy today (max 2 buys/day), and over-budget
     buys. On a fill, records the D1 position fields in state.json:
-    entry, entry_date, stop (fixed at entry), chand (initial =
-    min(level, stop)), hold_days, kind, score.
+    entry, entry_date, stop (fixed at entry), hold_days, kind, score.
+    (No Chandelier is recorded — issue #30 adopted V-A, which removed
+    the Chandelier exit from the live shell.)
     """
     from analyze import shell_levels
     if symbol in BANNED:
@@ -380,7 +381,7 @@ def buy_shell(symbol):
         filled_avg = res['filled_avg_price']
         stop = filled_avg - 2.0 * lv['atr14']
         shell = {'entry': filled_avg, 'entry_date': today, 'stop': stop,
-                 'chand': min(lv['chandelier'], stop), 'hold_days': 0,
+                 'hold_days': 0,
                  'kind': 'stock', 'score': lv.get('score')}
         st = load_state()
         pos = st['positions'].get(symbol)
@@ -449,34 +450,32 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
     The gap and touch checks use the latest bar — the open is final
     once the day starts, and a low that has touched the stop is a final
     fact — so a stop touched intraday still fires the same day, on the
-    same days D1 would fire it. The close-dependent checks (TP5,
-    TIME-21, TIME-10) and hold_days use the last COMPLETED bar: the
-    Chandelier is ratcheted from the prior bar's level (no look-ahead),
-    and hold_days counts completed trading days after entry_date. A
+    same days the sim would fire it. The close-dependent checks (TP5,
+    TIME-21, TIME-10) and hold_days use the last COMPLETED bar. A
     close-based exit is therefore decided at the first run after the
     close and executed at the next open; the exit price booked is the
     completed close. Stocks and crypto alike; crypto has no shell, no
     time stops, no bench, and no entry-day skip (as before).
 
-    Mirrors backtest_walkforward_combined.py's manage step: gap -> touch
-    -> TP5 -> TIME-21 -> TIME-10 for stocks; fixed -5% stop / +5% exit
-    for crypto. The entry-day guard (no management on entry_date) applies
-    to crypto as well as stocks (issue #4): a crypto bought today cannot
-    exit the same day on a +5% spike or a -5% stop, matching the sim,
-    which skips entry-day management for all positions. The Chandelier
-    is ratcheted from the PRIOR bar's level (no look-ahead): the level
-    is computed from bars excluding the latest (in-progress) bar, then
-    max() with the stored value. hold_days counts completed trading days
-    after entry_date.
+    Exit order for stocks (issue #30, V-A adoption — the Chandelier
+    exit was removed): gap -> touch -> TP5 -> TIME-21 -> TIME-10,
+    mirroring backtest_walkforward_combined.py's manage step with
+    use_chand=False; fixed -5% stop / +5% exit for crypto. The
+    entry-day guard (no management on entry_date) applies to crypto as
+    well as stocks (issue #4): a crypto bought today cannot exit the
+    same day on a +5% spike or a -5% stop, matching the sim, which
+    skips entry-day management for all positions. hold_days counts
+    completed trading days after entry_date. A stored `chand` field on
+    a legacy position is ignored — the shell no longer computes or
+    ratchets one.
 
     Returns (decisions, updates): decisions is a list of dicts
     {symbol, action, reason, exit_px, qty, date, note}; updates maps
-    symbol -> {chand, hold_days} for shell positions whose stored state
+    symbol -> {hold_days} for shell positions whose stored state
     advances this run. Pure function — no network, no state writes.
     `now` (aware UTC datetime) pins "today" for the in-progress test;
     it defaults to the current time.
     """
-    from analyze import chandelier
     decisions, updates = [], []
     for sym, pos in positions.items():
         b = bars_by_symbol.get(sym) or []
@@ -539,9 +538,7 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
         entry = pos.get('entry')
         entry_date = pos.get('entry_date')
         stop = pos.get('stop')
-        chand = pos.get('chand')
-        if entry is None or entry_date is None or stop is None \
-                or chand is None:
+        if entry is None or entry_date is None or stop is None:
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': touch_date,
@@ -560,20 +557,14 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
             continue
         hold_days = sum(1 for x in completed
                         if entry_date < _bar_date(x))
-        level = chandelier(b[:-1]) if len(b[:-1]) >= 23 else None
-        new_chand = max(chand, level) if level is not None else chand
-        updates.append((sym, {'chand': new_chand,
-                              'hold_days': hold_days}))
-        if o <= stop or o <= new_chand:
-            reason = 'STOP-ATR-GAP' if o <= stop else 'CHAND-GAP'
+        updates.append((sym, {'hold_days': hold_days}))
+        if o <= stop:
             decisions.append({'symbol': sym, 'action': 'EXIT',
-                              'reason': reason, 'exit_px': o,
+                              'reason': 'STOP-ATR-GAP', 'exit_px': o,
                               'qty': qty, 'date': touch_date, 'note': ''})
-        elif l <= stop or l <= new_chand:
-            exit_px = max(stop, new_chand)
-            reason = 'STOP-ATR' if stop >= new_chand else 'CHAND'
+        elif l <= stop:
             decisions.append({'symbol': sym, 'action': 'EXIT',
-                              'reason': reason, 'exit_px': exit_px,
+                              'reason': 'STOP-ATR', 'exit_px': stop,
                               'qty': qty, 'date': touch_date, 'note': ''})
         elif decision is not None and decision['c'] >= entry * 1.05:
             decisions.append({'symbol': sym, 'action': 'EXIT',
@@ -598,16 +589,15 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': touch_date,
                               'note': f'hold {hold_days}d, '
-                                      f'stop ${stop:.2f}, '
-                                      f'chand ${new_chand:.2f}'})
+                                      f'stop ${stop:.2f}'})
     return decisions, updates
 
 
 def exits_cmd(execute=False):
-    """Check every position against the D1 exit rules.
+    """Check every position against the live exit rules (V-A: no Chandelier).
 
     Prints one line per position (HOLD/EXIT + reason), updates the stored
-    Chandelier ratchet and hold_days in state.json, and — with --execute —
+    hold_days in state.json, and — with --execute —
     places the exit sells (and records ATR-stop exits for the loser
     bench). Without --execute nothing is sold.
     """
@@ -620,8 +610,7 @@ def exits_cmd(execute=False):
         pos = state['positions'].get(sym)
         if pos is None:
             continue
-        if pos.get('chand') != upd['chand'] \
-                or pos.get('hold_days') != upd['hold_days']:
+        if pos.get('hold_days') != upd['hold_days']:
             pos.update(upd)
             changed = True
     if changed:

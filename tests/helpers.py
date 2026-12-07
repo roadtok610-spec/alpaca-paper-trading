@@ -36,7 +36,9 @@ def flat_bars(start, n, **kw):
 
 def stock_position(**over):
     """A D1 shell position: entry $100, stop $60 (entry - 2*ATR14 with
-    ATR14 = $20 on flat bars), Chandelier $50, entered 2026-12-01."""
+    ATR14 = $20 on flat bars), entered 2026-12-01. The `chand` field is
+    a legacy value from before issue #30 removed the Chandelier exit;
+    the shell ignores it."""
     pos = {'qty': 3.0, 'avg_cost': 100.0, 'entry': 100.0,
            'entry_date': '2026-12-01', 'stop': 60.0, 'chand': 50.0,
            'hold_days': 0, 'kind': 'stock', 'score': 4}

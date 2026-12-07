@@ -159,8 +159,7 @@ class BookFillTestCase(unittest.TestCase):
 
     def test_buy_with_shell_records_fields(self):
         shell = {'entry': 100.0, 'entry_date': '2026-12-05', 'stop': 92.0,
-                 'chand': 90.0, 'hold_days': 0, 'kind': 'stock',
-                 'score': 4}
+                 'hold_days': 0, 'kind': 'stock', 'score': 4}
         trade._book_fill(self.state, 'AAA', 'buy', 2, 100.0, shell)
         pos = self.state['positions']['AAA']
         self.assertEqual(pos['stop'], 92.0)
