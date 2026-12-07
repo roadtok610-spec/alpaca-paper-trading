@@ -53,6 +53,12 @@ Usage:
   python3 backtest_walkforward.py             # fetch if no cache, then run
 Pure simulation: places NO orders, calls no order endpoints. Keys come
 from ~/TOOLS.md via trade.py; nothing secret is printed.
+
+Bars: the simulation runs on the SPLIT-ADJUSTED cache
+(bars_cache_2024_2026_adj.json), verified against its manifest on every
+simulate (issue #5/#29). A fetch writes unadjusted bars to the raw cache
+and adjusts them immediately (issue #24), so a fetch-then-simulate run
+can never silently sim on unadjusted bars.
 """
 import argparse
 import bisect
@@ -67,12 +73,16 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adjust_splits
 import trade
 from analyze import score_bars
+from cache_freshness import MANIFEST, verify_or_exit
 from verdict import compute_verdict, headline_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
+CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
+RAW_CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
+DETECTED = os.path.join(HERE, 'splits_detected.json')
 UNIVERSE = os.path.join(HERE, 'universe.txt')
 REPORT = os.path.join(HERE, 'backtest-walkforward-2024-2026.md')
 TRADELOG = os.path.join(HERE, 'backtest-walkforward-2024-2026-trades.csv')
@@ -215,9 +225,13 @@ def fetch_all():
             log(f'  sip usable {usable2}/{len(syms)} - keeping default')
     cache = {'feed': feed, 'fetched_at': datetime.datetime.now(
         datetime.timezone.utc).isoformat(), 'symbols': comp}
-    with open(CACHE, 'w') as f:
+    # The fetch writes UNADJUSTED bars, so they go to the raw-cache path
+    # (issue #24): writing them to the adjusted-cache path used to let a
+    # fetch-then-simulate run sim on unadjusted bars with no warning.
+    with open(RAW_CACHE, 'w') as f:
         json.dump(cache, f)
-    log(f'cache written: {CACHE} ({os.path.getsize(CACHE) / 1e6:.1f} MB), '
+    log(f'raw cache written: {RAW_CACHE} '
+        f'({os.path.getsize(RAW_CACHE) / 1e6:.1f} MB), '
         f'feed={feed}, usable {usable}/{len(syms)}')
     return cache
 
@@ -699,7 +713,16 @@ def main():
     args = ap.parse_args()
     if args.fetch or (not args.simulate and not os.path.exists(CACHE)):
         fetch_all()
+        # Freshly fetched bars are unadjusted (issue #24): adjust them
+        # now, so the adjusted cache + manifest stay in step with the
+        # fresh raw cache whether or not this run also simulates.
+        adjust_splits.adjust(RAW_CACHE, CACHE, DETECTED, MANIFEST)
     if args.simulate or not args.fetch:
+        # Always verify, on every path: the fetch flag no longer
+        # bypasses the check (issues #24, #29). A fresh fetch + adjust
+        # above makes this pass; a stale cache still refuses with exit 2.
+        verify_or_exit(args.cache, raw_path=RAW_CACHE, adj_path=CACHE,
+                       manifest_path=MANIFEST)
         with open(args.cache) as f:
             cache = json.load(f)
         res = simulate(cache)
