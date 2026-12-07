@@ -125,12 +125,12 @@ class BuyShellTestCase(unittest.TestCase):
         self.assertEqual(res['status'], 'filled')
         self.assertEqual(self.budget_calls, [('AAA', 'buy', 2.5)])
         pos = self.fake_state.state['positions']['AAA']
-        # Stop is fixed at the ACTUAL fill price minus 2x ATR(14);
-        # Chandelier starts at min(level, stop).
+        # Stop is fixed at the ACTUAL fill price minus 2x ATR(14).
+        # No Chandelier is recorded (issue #30: V-A adoption removed it).
         self.assertEqual(pos['entry'], 100.0)
         self.assertEqual(pos['entry_date'], '2026-12-05')
         self.assertEqual(pos['stop'], 92.0)
-        self.assertEqual(pos['chand'], 90.0)
+        self.assertNotIn('chand', pos)
         self.assertEqual(pos['hold_days'], 0)
         self.assertEqual(pos['kind'], 'stock')
         self.assertEqual(pos['score'], 4)

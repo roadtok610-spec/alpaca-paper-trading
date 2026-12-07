@@ -1,9 +1,10 @@
 """Exit decisions: evaluate_exits() in trade.py.
 
 Fixture: flat bars (o=100, h=110, l=90, c=100) so ATR(14) = ATR(22) =
-$20 and the Chandelier level is $50. The position entered 2026-12-01
-at $100 with stop $60 and Chandelier $50. Bars run 2026-11-12..12-09
-unless a test says otherwise, so hold_days = 8 on the last bar.
+$20. The position entered 2026-12-01 at $100 with stop $60. Bars run
+2026-11-12..12-09 unless a test says otherwise, so hold_days = 8 on
+the last bar. Positions may still carry a legacy `chand` field from
+before issue #30 removed the Chandelier exit; the shell ignores it.
 """
 import os
 import sys
@@ -29,11 +30,10 @@ class TestStockExits(unittest.TestCase):
         bars = bars if bars is not None else bars_with_last({})
         return trade.evaluate_exits({'AAA': pos}, {'AAA': bars})
 
-    def test_hold_updates_ratchet_and_hold_days(self):
+    def test_hold_updates_hold_days_only(self):
         decisions, updates = self.decide(bars=bars_with_last({'c': 101.0}))
         self.assertEqual(decisions[0]['action'], 'HOLD')
-        self.assertEqual(updates, [('AAA', {'chand': 50.0,
-                                            'hold_days': 8})])
+        self.assertEqual(updates, [('AAA', {'hold_days': 8})])
         self.assertIn('hold 8d', decisions[0]['note'])
 
     def test_gap_through_stop(self):
@@ -44,15 +44,14 @@ class TestStockExits(unittest.TestCase):
         self.assertEqual((d['action'], d['reason'], d['exit_px']),
                          ('EXIT', 'STOP-ATR-GAP', 55.0))
 
-    def test_gap_through_chandelier_only(self):
-        # Chandelier ratcheted above the stop: an open below the
-        # Chandelier but above the stop is a CHAND-GAP, not a stop gap.
+    def test_gap_through_old_chandelier_level_holds(self):
+        # Issue #30: the Chandelier is gone — an open below the old
+        # ratcheted Chandelier ($70) but above the $60 stop holds now.
         decisions, _ = self.decide(
             pos=stock_position(chand=70.0),
             bars=bars_with_last({'o': 65.0}))
         d = decisions[0]
-        self.assertEqual((d['action'], d['reason'], d['exit_px']),
-                         ('EXIT', 'CHAND-GAP', 65.0))
+        self.assertEqual(d['action'], 'HOLD')
 
     def test_touch_stop(self):
         decisions, _ = self.decide(bars=bars_with_last({'l': 58.0}))
@@ -60,13 +59,14 @@ class TestStockExits(unittest.TestCase):
         self.assertEqual((d['action'], d['reason'], d['exit_px']),
                          ('EXIT', 'STOP-ATR', 60.0))
 
-    def test_touch_chandelier(self):
+    def test_touch_old_chandelier_level_holds(self):
+        # Issue #30: the Chandelier is gone — a low touching the old
+        # level ($70) but staying above the $60 stop holds now.
         decisions, _ = self.decide(
             pos=stock_position(chand=70.0),
             bars=bars_with_last({'l': 65.0}))
         d = decisions[0]
-        self.assertEqual((d['action'], d['reason'], d['exit_px']),
-                         ('EXIT', 'CHAND', 70.0))
+        self.assertEqual(d['action'], 'HOLD')
 
     def test_take_profit_5pct(self):
         decisions, _ = self.decide(bars=bars_with_last({'c': 106.0}))
@@ -115,19 +115,15 @@ class TestStockExits(unittest.TestCase):
         self.assertEqual(d['note'], 'entry day — no management')
         self.assertEqual(updates, [])
 
-    def test_chandelier_uses_prior_bars_only(self):
-        # The last bar's $200 high must NOT raise the ratchet: the
-        # level is computed from bars excluding the latest bar.
+    def test_last_bar_high_does_not_exit(self):
+        # The last bar's $200 high used to raise the Chandelier
+        # ratchet; with the Chandelier gone (issue #30) it must not
+        # exit the position, and updates carry no chand value.
         decisions, updates = self.decide(
             pos=stock_position(chand=40.0),
             bars=bars_with_last({'h': 200.0}))
         self.assertEqual(decisions[0]['action'], 'HOLD')
-        self.assertEqual(updates[0][1]['chand'], 50.0)
-
-    def test_chandelier_ratchets_only_up(self):
-        decisions, updates = self.decide(pos=stock_position(chand=80.0))
-        self.assertEqual(decisions[0]['action'], 'HOLD')
-        self.assertEqual(updates[0][1]['chand'], 80.0)
+        self.assertEqual(updates, [('AAA', {'hold_days': 8})])
 
     def test_no_bars(self):
         decisions, _ = trade.evaluate_exits({'AAA': stock_position()},

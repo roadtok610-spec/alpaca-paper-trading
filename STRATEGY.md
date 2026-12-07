@@ -82,10 +82,10 @@ Sizing and exits use the ATR risk shell (Design 1, walk-forward tested Jan 2024�
 - Sizing (stocks): risk $20 per trade (1% of $2,000). Stop distance = 2×ATR(14) from the last 25–30 daily bars. Shares = $20 / stop distance. If the ATR-sized notional is over $300, SKIP the trade — do NOT shrink the shares to fit. (Changed Dec 5, 2026, Ben's direction to fix what the test found: the combined walk-forward test showed shrinking quiet names to $300 loses ~39 points vs skipping them — a shrunk quiet name has a tight 2×ATR stop that normal noise hits constantly while tying up $300 for a few dollars of risk. The skip rule means the bot only trades names whose 2×ATR stop is ≥6.7% of price. Live rules now match diagnostic D1 exactly, tested at +30.65% over Jan 2024–Dec 2026.) If the ATR-sized notional is under $100, skip the trade (too small to matter). Notional cap $300 (Ben, Dec 5 — the shell test used $500; the $300 guard limits gap losses, worst tested loss was -$65.97 on a $500 RBLX position).
 - Stop-loss (stocks): fixed at entry − 2×ATR(14), recorded in state.json at entry. Sell it all if the price touches it. No arguing, no waiting for a bounce. (Replaces the old fixed -5% stop.)
 - Take-profit: if a holding is up 5% from entry, sell it all (adopted Dec 4, 2026 — walk-forward sim: full exit at +5% beat trim-half-at-+10% by ~11–15 points). Kept alongside the shell; whichever exit fires first wins. (Corrected Dec 5: the combined test showed the +5% exit is NOT the problem — the shrink rule was. An earlier note here said "if the combination is worse than the shell alone, the +5% exit goes"; that was wrong. Dropping +5% while keeping shrink would have kept the losing rule. +5% stays.)
-- Chandelier exit (stocks): each run, recompute HH(22) − 3×ATR(22) from the latest bars excluding the latest bar and ratchet the stored value up only (never down). If the price falls to the Chandelier level, sell it all. Initial Chandelier at entry = min(Chandelier level, stop).
+- Chandelier exit REMOVED (Dec 7, 2026 — issue #30, adopts the V-A verdict of issue #8): the Chandelier was D1's biggest loss source — 315 CHAND/CHAND-GAP exits totalling -$3,568.81 (avg -$12.75, ~-1.00R), only 18 profitable — and its profit-protection role is pre-empted by the +5% exit, which takes any position up 5% before the Chandelier can trail up. The pre-registered V-A variant (Chandelier disabled, everything else = D1) passed every adopt criterion: realized P&L +$1,322.04 vs D1 +$613.91 (+$708.13, +115%), return +64.91% vs +30.65%, profit factor 1.17 vs 1.08, max drawdown -25.07% vs -27.93%. Exit order is now gap -> touch -> TP5 -> TIME-21 -> TIME-10. Caveats: one 3-year window; the gain depends on TP5 existing — if TP5 were ever removed, re-test before assuming the Chandelier is still worthless; STOP-ATR-GAP exits rose 45 -> 60 in V-A because positions held longer have more nights to gap. The V-A+V-B combined variant (no Chandelier + 3×ATR stop) was tested separately (issue #28) and REJECTED vs V-A, so the 2×ATR stop stays.
 - Time stop (stocks): if a holding is flat or down after 10 trading days (close ≤ entry), sell it all at the close. Hard exit after 21 trading days regardless. (This is what unfreezes the portfolio — the 2025 freeze was positions that never exited.)
-- Completed-bar policy (Dec 6, 2026 — issue #6): exit and shell decisions never use a partial close. The last daily bar is in-progress while its day is still open (stocks until the 16:00 ET close; crypto until 00:00 UTC). The gap and touch checks use the latest bar — the open is final once the day starts, and a low that has touched the stop is a final fact — so a stop touched intraday still fires the same day, on the same days the walk-forward test (D1) would fire it. TP5 (+5%), TIME-10 and TIME-21 use the last completed bar's close; hold_days counts completed trading days after entry; the Chandelier ratchet uses bars excluding the latest bar (as above). Consequence: a close-based exit is decided at the first run after the close and executed at the next open, booked at the completed close; the fill is the next open. Shell levels for a buy are computed from completed bars only, so the entry estimate, ATRs and score do not drift through the day; entry_date is the actual buy day. This reproduces D1's exit days exactly — the same days fire, for the same reasons — with execution at the next hourly run instead of the sim's same-day booking.
-- Position state: each open position in state.json records entry, entry_date, qty, stop (fixed at entry), and chand (ratcheted high, updated every run). Count hold_days in trading days from entry_date.
+- Completed-bar policy (Dec 6, 2026 — issue #6): exit and shell decisions never use a partial close. The last daily bar is in-progress while its day is still open (stocks until the 16:00 ET close; crypto until 00:00 UTC). The gap and touch checks use the latest bar — the open is final once the day starts, and a low that has touched the stop is a final fact — so a stop touched intraday still fires the same day, on the same days the walk-forward test (V-A) would fire it. TP5 (+5%), TIME-10 and TIME-21 use the last completed bar's close; hold_days counts completed trading days after entry. Consequence: a close-based exit is decided at the first run after the close and executed at the next open, booked at the completed close; the fill is the next open. Shell levels for a buy are computed from completed bars only, so the entry estimate, ATRs and score do not drift through the day; entry_date is the actual buy day. This reproduces the V-A variant's exit days exactly — the same days fire, for the same reasons — with execution at the next hourly run instead of the sim's same-day booking.
+- Position state: each open position in state.json records entry, entry_date, qty, stop (fixed at entry), and hold_days (updated every run). Count hold_days in trading days from entry_date.
 - Crypto: the shell does NOT apply (bars feed stale since Nov 24; ATR cannot be computed fresh). Crypto keeps the fixed rules: size $50–$200, stop -5%, take-profit +5%.
 - No cap on the number of positions (removed Dec 4, 2026 — Ben: the cap blocked good plays). Cash is the only limit: a buy that would leave less than $150 virtual cash is refused.
 - Max 2 buys per day (D1 tested max 2 buys/day — the old "per hourly run"
@@ -107,12 +107,12 @@ Sizing and exits use the ATR risk shell (Design 1, walk-forward tested Jan 2024�
   >1% on the day or below its MA5, new buys need a trend score of 4+ instead
   of 3, or wait an hour.
 - Loser bench: a symbol that hits its ATR stop-loss twice in one calendar week
-  is benched until the next week — no re-buys, no matter the score. (Chandelier
-  and time-stop exits do not bench — the test benched on ATR stops only.)
+  is benched until the next week — no re-buys, no matter the score. (Time-stop
+  exits do not bench — the test benched on ATR stops only.)
 
 ## Post-mortem rule (added Dec 4, 2026 — Ben's direction)
 
-After any stop-loss (ATR stop, or a Chandelier/time-stop exit closed at a loss), the next hourly run
+After any stop-loss (ATR stop, or a time-stop exit closed at a loss), the next hourly run
 must write a post-mortem to that day's journal before anything else:
 what the entry thesis was, what actually happened, which rule allowed
 the failure, and one concrete pipeline change (implemented now or
@@ -203,14 +203,14 @@ without asking whether the week's results earned one.
    loser bench.
 4. Check exits FIRST, every run: `trade.py exits` prints HOLD/EXIT per
    position (sim's order: gap -> touch -> TP5 -> TIME-21 -> TIME-10) and
-   updates the stored Chandelier ratchet and hold_days. Close-based
+   updates the stored hold_days. Close-based
    checks (TP5, TIME-10, TIME-21) use the last completed bar — see the
    Completed-bar policy above. With `--execute`
    it places the exit sells. Do this before any buy decision.
 5. Execute buys via `trade.py buy-shell SYMBOL` — it enforces the shell
    in code (SKIP over $300 / under $100, banned symbols, already-held,
    benched, max 2 buys/day, $150 cash floor) and records entry,
-   entry_date, stop, chand and hold_days in state.json. Plain `trade.py
+   entry_date, stop and hold_days in state.json. Plain `trade.py
    buy` does not enforce the shell — use it only for manual, non-shell
    orders. Market orders during market hours. Crypto via `--notional`
    ($50-$200, enforced). Confirm the fill from the script output.

@@ -61,9 +61,10 @@ def flat_bars(start, n, **kw):
 
 
 def stock_position(**over):
-    """A D1 shell position: entry $100, stop $60, Chandelier $50,
-    entered 2026-12-01. On flat bars ATR(14) = ATR(22) = $20, so the
-    Chandelier level is $50."""
+    """A D1 shell position: entry $100, stop $60, entered 2026-12-01.
+    On flat bars ATR(14) = ATR(22) = $20. The `chand` field is a legacy
+    value from before issue #30 removed the Chandelier exit; the shell
+    ignores it."""
     pos = {'qty': 3.0, 'avg_cost': 100.0, 'entry': 100.0,
            'entry_date': '2026-12-01', 'stop': 60.0, 'chand': 50.0,
            'hold_days': 0, 'kind': 'stock', 'score': 4}
@@ -142,8 +143,7 @@ class TestStockExitsCompletedBar(unittest.TestCase):
         decisions, updates = self.decide(
             bars=bars_with_last({'c': 106.0}))
         self.assertEqual(decisions[0]['action'], 'HOLD')
-        self.assertEqual(updates, [('AAA', {'chand': 50.0,
-                                            'hold_days': 7})])
+        self.assertEqual(updates, [('AAA', {'hold_days': 7})])
 
     def test_tp5_fires_on_completed_close(self):
         decisions, updates = self.decide(
@@ -206,13 +206,15 @@ class TestStockExitsCompletedBar(unittest.TestCase):
         self.assertEqual(d['note'], 'entry day — no management')
         self.assertEqual(updates, [])
 
-    def test_chandelier_still_excludes_latest_bar(self):
-        # The in-progress bar's $200 high must NOT raise the ratchet.
+    def test_high_bar_does_not_create_chandelier_state(self):
+        # The in-progress bar's $200 high used to raise the Chandelier
+        # ratchet; with the Chandelier gone (issue #30) updates carry
+        # hold_days only.
         decisions, updates = self.decide(
             pos=stock_position(chand=40.0),
             bars=bars_with_last({'h': 200.0}))
         self.assertEqual(decisions[0]['action'], 'HOLD')
-        self.assertEqual(updates[0][1]['chand'], 50.0)
+        self.assertEqual(updates, [('AAA', {'hold_days': 7})])
 
 
 class TestCryptoExitsCompletedBar(unittest.TestCase):
