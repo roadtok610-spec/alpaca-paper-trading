@@ -1,0 +1,96 @@
+# Major releases
+
+A **major release** happens once per day (Ben, Dec 7, 2026): the full backtest
+regression is rerun on all code merged to `main` since the last release, and
+only if it is satisfactory does the live bot get the new code. Changes merged
+during the day never reach the live checkout the same day — the earliest they
+go live is the next day's release. The daily release cron is the ONLY way the
+live checkout (`~/workspace/alpaca`) is updated. Never pull it by hand after
+a merge, and never merge straight to live.
+
+## Schedule
+
+- Cron `daily-major-release`, daily ~13:30 PT (30 minutes after market
+  close). Owner: goal `alpaca-paper-trading-bot`.
+- First release under this process: Tue Dec 8, 2026. Live HEAD at process
+  start: `f5c2a37` (PR #41, merged Dec 7 — pulled the old way; from here
+  on, pulls go through the release job only).
+- The release job's working copy of this procedure lives at
+  `~/workspace/goals/alpaca-paper-trading-bot/hidden_files/release-procedure.md`
+  (the cron worker reads that file; this repo doc is the reviewable record —
+  keep the two in step when the process changes).
+
+## Regression set (the gate)
+
+Run everything in a scratch worktree of `main` — NEVER in
+`~/workspace/alpaca` (the drivers write reports/CSVs into the tree they run
+in, and the live dir must not be disturbed). Copy the caches into the
+worktree first: the live dir's `bars_cache_2024_2026.json` (raw),
+`bars_cache_2024_2026_adj.json`,
+`bars_cache_2024_2026_adj.manifest.json`, and `splits_detected.json` (the
+drivers refuse to simulate without a verified adjusted cache — issues
+#24/#29). Delete the worktree when done.
+
+| Check | Command (in worktree, on main) | Pass condition |
+|---|---|---|
+| Unit suite | `python3 -m unittest discover -s tests -q` | exit 0 (215 tests at Dec 7; the count grows with PRs — the gate is exit 0, not the count) |
+| D1 walk-forward | `python3 backtest_walkforward.py --simulate` | generated report headline: end **$2,613.04**, realized **+$613.91**, **1,078** buys; generated trades CSV byte-identical to committed `backtest-walkforward-2024-2026-trades.csv` |
+| V-A / V-AB | `python3 backtest_issue28.py` | exit 0 — the script asserts D1 reproduction (end ±0.05, realized ±1.0, buys exact, TP5 = 491 exact) and V-A: end **$3,298.14**, realized **+$1,322.04**, **1,029** buys |
+| 13612W diagnostic | `python3 backtest_issue31_13612w.py` | exit 0 — asserts D1 reproduction plus knob checks (treatment bought, all mom > 0, all closes > MA200, buy set differs from D1); printed line: 13612W end **$3,511.78**, realized **+$1,510.60**, **1,018** buys |
+| Transaction costs | `python3 backtest_issue32_costs.py` | exit 0 — asserts D1 + V-A reproduction, overlay (cost runs reproduce controls exactly), 2x stress (stress cost == 2x base), V-A has zero CHAND exits; printed: D1 net **+$357.12** (2x **+$100.34**), V-A net **+$1,078.46** (2x **+$834.88**) |
+
+All five must pass. Any failure, any headline number outside tolerance, or
+any driver that cannot run (missing cache, missing manifest) BLOCKS the
+release.
+
+Deliberately NOT in the daily gate (frozen evidence, rerun only when their
+own files change): the historical one-off drivers — issue8, issue17 trim,
+issue19 voltarget, issue20 DSR/PBO (12,870 splits — far too slow for
+daily), ATR veto, news walk-forward, quickprofit, wide, `backtest.py`, and
+the standalone `backtest_risk_shell*.py` scripts (superseded by the combined
+harness that D1/V-A exercise). If a PR touches one of those drivers, its own
+PR review covers it; the daily gate covers the live system.
+
+## Release steps (only when the gate passes)
+
+1. Fetch `origin main` and record main HEAD.
+2. If main HEAD moved DURING the regression run, do NOT pull — log "main
+   moved during regression, deferred to tomorrow's release" and stop. A
+   release covers exactly the HEAD that was gated, nothing newer.
+3. If live HEAD already equals main HEAD, there is nothing new to release:
+   log "no new changes since last release" and stop.
+4. Pull the live checkout: `git fetch origin main`, then
+   `git merge --ff-only origin/main` in `~/workspace/alpaca`. Verify it is
+   still on `main` and record the new HEAD.
+5. Run the live suite in `~/workspace/alpaca`:
+   `python3 -m unittest discover -s tests -q` — must exit 0.
+6. Verify `state.json` is untouched by the pull: snapshot positions, cash,
+   and `buys_today` BEFORE the pull and compare AFTER. Positions, entry,
+   stop, qty, cash, and buys_today must be identical. (state.json is
+   gitignored, so a fast-forward merge must never change it — if it did,
+   something is wrong: stop, do not trade on it, and report it as a block.)
+7. Log the release in
+   `~/workspace/goals/alpaca-paper-trading-bot/hidden_files/releases.md`
+   (date, main HEAD released, gate results, live HEAD before/after) and
+   append one line to the daily log `~/memory/YYYY-MM-DD.md`. The release
+   outcome goes in the 21:00 EOD report (batched, like PR news) — do not
+   message Ben immediately for a routine release.
+
+## Failure handling (a blocked release is a failure, not PR news)
+
+- Do NOT pull. The live bot keeps running the previous release.
+- Message Ben in the main chat immediately: which check failed, what it
+  expected vs what it got, and what is needed (usually a fix PR, then the
+  next day's release re-gates it). A gate failure is a block and surfaces
+  the same way other blocks do.
+- Log the failure in `hidden_files/releases.md` and the daily log.
+
+## Notes
+
+- Backtest drivers write their reports/CSVs into the tree they run in. That
+  is why the regression runs in a scratch worktree that is deleted after —
+  never in `~/workspace/alpaca`, and never commit the generated outputs.
+- The 2-decimal print rounding in trade-log CSVs is a known artifact (sums
+  from the CSV drift ~$0.14 from full-precision report figures). The gate
+  uses the drivers' own asserts and the printed headline figures, not CSV
+  re-sums, for the pass/fail call.
