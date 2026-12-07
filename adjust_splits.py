@@ -46,8 +46,18 @@ RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 10, 1 / 15, 1 / 20,
           1 / 25, 1 / 50, 2 / 3, 3 / 2, 2, 3, 4, 5, 10, 20]
 
 
-def main():
-    cache = json.load(open(SRC))
+def adjust(src=SRC, dst=DST, detected=DETECTED, manifest_path=MANIFEST):
+    """Adjust the raw cache at src for splits and write the adjusted
+    cache to dst, the detected-split record to detected, and the
+    provenance manifest to manifest_path.
+
+    The backtest scripts call this right after fetching (issue #24):
+    freshly fetched bars are unadjusted, so the fetch-then-simulate
+    path must adjust them before simulating instead of writing raw
+    bars to the adjusted-cache path. Returns (splits, gaps, manifest).
+    """
+    with open(src) as f:
+        cache = json.load(f)
     splits = []   # (sym, date, ratio, err_pct)
     gaps = []     # (sym, date, r) not near a clean ratio
     for sym, bars in sorted(cache['symbols'].items()):
@@ -81,12 +91,12 @@ def main():
                                'err_pct': round(e, 2)}
                               for s, d, r, e in splits]
     out['symbols'] = adj
-    with open(DST, 'w') as f:
+    with open(dst, 'w') as f:
         json.dump(out, f)
 
     # Small standalone record of what was adjusted, so the list can be
     # reviewed and committed without the 45MB cache (Dec 5, 2026 review).
-    with open(DETECTED, 'w') as f:
+    with open(detected, 'w') as f:
         json.dump({'splits_adjusted': out['splits_adjusted'],
                    'gaps_left_untouched': [{'symbol': s, 'date': d,
                                             'open_prev_close': round(r, 4)}
@@ -96,7 +106,7 @@ def main():
     # Provenance manifest (issue #5): proves the adjusted cache was built
     # from the current raw cache. Backtest scripts refuse to simulate
     # when this manifest is missing or no longer matches the files.
-    manifest = write_manifest(SRC, DST, MANIFEST,
+    manifest = write_manifest(src, dst, manifest_path,
                               splits_adjusted=len(splits))
 
     print(f'detected splits adjusted: {len(splits)}')
@@ -105,9 +115,16 @@ def main():
     print(f'gap events left untouched (not a clean split ratio): {len(gaps)}')
     for s, d, r in gaps:
         print(f'  {s:8} {d}  open/prev_close={r:.4f}')
-    print(f'wrote {DST} ({os.path.getsize(DST) / 1e6:.1f} MB)')
-    print(f'wrote manifest {MANIFEST} '
+    print(f'wrote {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)')
+    print(f'wrote manifest {manifest_path} '
           f'(raw fetched_at {manifest["raw_cache"]["fetched_at"]})')
+    return splits, gaps, manifest
+
+
+def main():
+    # Read the module paths at call time so tests can point them at a
+    # temp dir (see tests/test_cache_freshness.py).
+    adjust(SRC, DST, DETECTED, MANIFEST)
 
 
 if __name__ == '__main__':

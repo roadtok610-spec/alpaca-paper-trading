@@ -68,13 +68,16 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adjust_splits
 import trade
 from analyze import score_bars
-from cache_freshness import verify_or_exit
+from cache_freshness import MANIFEST, verify_or_exit
 from verdict import compute_verdict, headline_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
+RAW_CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
+DETECTED = os.path.join(HERE, 'splits_detected.json')
 UNIVERSE = os.path.join(HERE, 'universe.txt')
 REPORT = os.path.join(HERE, 'backtest-risk-shell-plus5-2024-2026.md')
 TRADELOG = os.path.join(HERE, 'backtest-risk-shell-plus5-2024-2026-trades.csv')
@@ -225,9 +228,13 @@ def fetch_all():
             log(f'  sip usable {usable2}/{len(syms)} - keeping default')
     cache = {'feed': feed, 'fetched_at': datetime.datetime.now(
         datetime.timezone.utc).isoformat(), 'symbols': comp}
-    with open(CACHE, 'w') as f:
+    # The fetch writes UNADJUSTED bars, so they go to the raw-cache path
+    # (issue #24): writing them to the adjusted-cache path used to let a
+    # fetch-then-simulate run sim on unadjusted bars with no warning.
+    with open(RAW_CACHE, 'w') as f:
         json.dump(cache, f)
-    log(f'cache written: {CACHE} ({os.path.getsize(CACHE) / 1e6:.1f} MB), '
+    log(f'raw cache written: {RAW_CACHE} '
+        f'({os.path.getsize(RAW_CACHE) / 1e6:.1f} MB), '
         f'feed={feed}, usable {usable}/{len(syms)}')
     return cache
 
@@ -796,19 +803,18 @@ def main():
     ap.add_argument('--cache', default=CACHE,
                     help='bars cache to simulate on (default: %(default)s)')
     args = ap.parse_args()
-    fetched = False
     if args.fetch or (not args.simulate and not os.path.exists(CACHE)):
         fetch_all()
-        fetched = True
+        # Freshly fetched bars are unadjusted (issue #24): adjust them
+        # now, so the adjusted cache + manifest stay in step with the
+        # fresh raw cache whether or not this run also simulates.
+        adjust_splits.adjust(RAW_CACHE, CACHE, DETECTED, MANIFEST)
     if args.simulate or not args.fetch:
-        if not fetched:
-            # Refuse to simulate on a stale adjusted cache (issue #5).
-            # Skipped when this run just fetched: the file was written
-            # minutes ago, so freshness is moot. (Note: --fetch writes
-            # unadjusted bars to the adjusted-cache path; run
-            # adjust_splits.py before simulating for split-correct
-            # results -- a pre-existing quirk, out of scope for #5.)
-            verify_or_exit(args.cache)
+        # Always verify, on every path: the fetch flag no longer
+        # bypasses the check (issue #24). A fresh fetch + adjust above
+        # makes this pass; a stale cache still refuses with exit 2.
+        verify_or_exit(args.cache, raw_path=RAW_CACHE, adj_path=CACHE,
+                       manifest_path=MANIFEST)
         with open(args.cache) as f:
             cache = json.load(f)
         res = simulate(cache)
