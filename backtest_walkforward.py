@@ -38,6 +38,11 @@ MODEL (auditable - everything below is implemented literally):
 - Benchmark: $2,000 SPY buy-and-hold, first open to last close.
 - R = realized P&L / risk, where risk = 5% of position notional
   ($12.50 per $250 stock position, $5.00 per $100 crypto position).
+  R is position-level (the whole position's cumulative realized P&L /
+  risk); the trade log's realized_pnl_usd column is per-leg (that
+  event's P&L only), so a STOP row after a TRIM can show a negative
+  leg P&L with a positive R (e.g. LRCX, VZ, MOS, DOW, MCD in the
+  Dec 2026 run).
 
 CAVEATS (see the report for the full list):
 - Universe is today's S&P 500 applied to the past: names that died since
@@ -669,22 +674,53 @@ def write_report(res, cache):
     lines.append('')
     lines.append('## How to read the verdict (realized-first)')
     lines.append('')
-    lines.append('The old headline — +19.40% final value — was mostly '
-                 'UNREALIZED: four positions bought '
-                 'in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and '
-                 'then never hit their -5% stop, plus two 2026 entries '
-                 '(CAH, TSCO), rode the bull market to Dec 2026 still '
-                 'open. The realized trading '
-                 'record is negative: 20 closed positions, -$145.12 '
-                 'realized, win rate 25%, profit factor 0.19, average loss '
-                 '-1.04R vs average win +0.56R. In other words the rules as '
-                 'written do not make money by trading; that +19.40% gain '
-                 'comes from NOT selling — there is no time stop, so '
-                 'capital sits in a handful of winners for years (and the '
-                 'portfolio sat full with zero trades in all of 2025). '
-                 'That is the single most important finding: the system '
-                 'needs a time stop / exit discipline, not a better entry '
-                 'score.')
+    # Generated from this run's results (issue #35): the old text quoted
+    # hard numbers from the Dec 2026 adjusted run (20 closed / -$145.12 /
+    # +19.40%), which went stale the moment the report was regenerated
+    # on other bars. Every figure below comes from res / vd / years.
+    total_ret_pct = vd['total_return'] * 100
+    pf_str = (f'{pf:.2f}' if pf != float('inf')
+              else 'infinite (no losing closed positions)')
+    quiet_years = [y for y in sorted(years)
+                   if years[y]['entered'] == 0 and years[y]['closed'] == 0]
+    quiet = (f' (and the portfolio saw zero trades in '
+             f"{', '.join(quiet_years)})" if quiet_years else '')
+    if open_pos:
+        open_syms = ', '.join(sym for sym, *_ in open_pos)
+        n_trimmed = sum(1 for sym, *_ in open_pos
+                        if res['positions'][sym].get('trimmed'))
+        trim_note = (f'; {n_trimmed} of them trimmed once, banking '
+                     f'${vd["banked_open"]:+,.2f}' if n_trimmed else '')
+        headline_part = (
+            f'The old headline — {total_ret_pct:+.2f}% final value — was '
+            f'mostly UNREALIZED: {len(open_pos)} open position'
+            f'{"s" if len(open_pos) != 1 else ""} ({open_syms}) rode the '
+            f'window to its end still open, marked at their last close'
+            f'{trim_note}. ')
+    else:
+        headline_part = (
+            f'The headline — {total_ret_pct:+.2f}% final value — is fully '
+            f'realized: no positions remain open at the end of the window. ')
+    record_word = ('negative' if vd['realized_closed'] < 0 else 'positive')
+    if vd['realized_closed'] < 0 and total_ret_pct > 0:
+        finding = (f'In other words the rules as written do not make money '
+                   f'by trading; that {total_ret_pct:+.2f}% gain comes from '
+                   f'NOT selling — there is no time stop, so capital sits '
+                   f'in a handful of winners for years{quiet}. That is the '
+                   f'single most important finding: the system needs a time '
+                   f'stop / exit discipline, not a better entry score.')
+    else:
+        finding = (f'The headline and the realized record diverge because '
+                   f'there is no time stop: capital sits in open positions '
+                   f'for years{quiet}. That is the single most important '
+                   f'finding: the system needs a time stop / exit '
+                   f'discipline, not a better entry score.')
+    lines.append(
+        f'{headline_part}The realized trading record is {record_word}: '
+        f'{len(closed)} closed positions, '
+        f'${vd["realized_closed"]:+,.2f} realized, win rate '
+        f'{win_rate * 100:.1f}%, profit factor {pf_str}, average loss '
+        f'{avg_loss_r:+.2f}R vs average win {avg_win_r:+.2f}R. {finding}')
     lines.append('')
     text = '\n'.join(lines)
     with open(REPORT, 'w') as f:
@@ -709,7 +745,10 @@ def main():
     ap.add_argument('--fetch', action='store_true')
     ap.add_argument('--simulate', action='store_true')
     ap.add_argument('--cache', default=CACHE,
-                    help='bars cache to simulate on (default: %(default)s)')
+                    help='bars cache to simulate on (default: %(default)s); '
+                    'a non-default cache bypasses the manifest/provenance '
+                    'freshness check (issue #29: the check only covers the '
+                    'default adjusted cache)')
     args = ap.parse_args()
     if args.fetch or (not args.simulate and not os.path.exists(CACHE)):
         fetch_all()
