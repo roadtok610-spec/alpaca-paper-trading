@@ -158,6 +158,21 @@ without asking whether the week's results earned one.
   revisit the rules (first hypothesis: raise the buy bar to score >= 4).
 - Re-run the backtest when the data window grows; never trade a rule that
   has not been backtested.
+- **Pre-registration rule (issue #40, Dec 8, 2026):** a diagnostic run
+  that claims to be pre-registered must state its exact numeric
+  thresholds in the GitHub issue itself, before the run starts — the
+  buy-bar rule with its numbers, and the full ADOPT / REJECT /
+  TEST FURTHER clauses with their numeric tolerances (e.g. the
+  drawdown tolerance in points). The report's pre-registration section
+  must point at the issue and may not introduce a threshold the issue
+  did not state. Issue #31 stated only the criteria *dimensions*
+  (realized P&L, profit factor, drawdown, down-window win rate) while
+  the exact thresholds (3-point drawdown tolerance, the ADOPT/REJECT
+  clauses) lived only in the report — written before the run, but not
+  in the issue, so the verdict rule was not fully pre-registered where
+  it counts. If a run's report needs a threshold the issue lacks, the
+  run is not pre-registered: add the thresholds to the issue first,
+  then run.
 
 ## Hourly run procedure
 

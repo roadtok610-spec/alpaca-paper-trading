@@ -36,6 +36,12 @@ N_BARS = 40
 START = datetime.date(2024, 1, 1)
 DECISION_IDX = 25  # decision day; buy at the next open
 DECISION_DATE = (START + datetime.timedelta(days=DECISION_IDX)).isoformat()
+# Second decision day (idx 26): the day-1 buy executes at this day's
+# open, so it is HELD when this day's decisions are made. That is what
+# separates pre-filter counting (issue #40) from post-filter counting:
+# a held candidate still counts as an evaluation on day 2.
+DECISION_IDX2 = 26
+DECISION_DATE2 = (START + datetime.timedelta(days=DECISION_IDX2)).isoformat()
 
 
 def _dates(n=N_BARS):
@@ -142,13 +148,24 @@ def build_pre():
                  for s, bars in syms.items()}
     ma20_map = {s: _ma_map(bars, 20) for s, bars in syms.items()}
     # Scores say the opposite of mom: LO and BELOW score 5, HI 3.
+    # Day 2: only LO is scored (5) — it is held by then in score mode
+    # (bought day 1), so it must still count: cand_total counts
+    # score >= buy bar BEFORE the position filter (issue #40).
     scores = {DECISION_DATE: [('LO', 5, 1.0), ('BELOW', 5, 0.5),
-                              ('HI', 3, 0.2)]}
+                              ('HI', 3, 0.2)],
+              DECISION_DATE2: [('LO', 5, 1.0)]}
+    # Day 2: HI still has mom +0.5 and closes above its MA200, but it
+    # is held by then in mom mode (bought day 1), so it must still
+    # count: cand_total counts qualified candidates BEFORE the
+    # position/BANNED filter, and cand_days counts any day with a mom
+    # signal at all (issue #40).
     mom_by_date = {DECISION_DATE: [('HI', 0.5, 1.0),
                                    ('BELOW', 0.8, 1.0),
-                                   ('LO', -0.3, 1.0)]}
+                                   ('LO', -0.3, 1.0)],
+                   DECISION_DATE2: [('HI', 0.5, 1.0),
+                                    ('LO', -0.3, 1.0)]}
     # HI closes above its MA200; BELOW closes below its MA200.
-    ma200_map = {s: {DECISION_DATE: v} for s, v in
+    ma200_map = {s: {DECISION_DATE: v, DECISION_DATE2: v} for s, v in
                  (('HI', 100.0), ('BELOW', 200.0), ('LO', 40.0))}
     return {'symbols': syms, 'spy_close': spy_close,
             'spy_open': spy_open, 'spy_ma5': spy_ma5,
@@ -191,6 +208,31 @@ class TestMomRanking(unittest.TestCase):
         syms = [e[1] for e in res['events'] if e[2] == 'BUY']
         self.assertIn('LO', syms)
         self.assertNotIn('HI', syms)
+
+
+class TestCandidateCounts(unittest.TestCase):
+    """Issue #40: cand_total / cand_days use the same definition in
+    both branches — counted BEFORE the position/BANNED filter, on
+    every day the branch has candidates to evaluate. The old mom
+    branch counted after every filter, so a held candidate vanished
+    from both counters."""
+
+    def test_mom_counts_qualified_before_position_filter(self):
+        res = run(rank_by='mom13612')
+        # Day 1: 1 qualified (HI; BELOW fails MA200, LO fails mom>0).
+        # Day 2: HI is held (bought day 1) but still qualified, so it
+        # still counts — 1 more. Old code counted 1 total.
+        self.assertEqual(res['cand_total'], 2)
+        # Day 2 has mom signals (HI, LO) even though nothing new is
+        # buyable, so it counts as a candidate day too. Old code: 1.
+        self.assertEqual(res['cand_days'], 2)
+
+    def test_score_counts_scored_before_position_filter(self):
+        res = run()
+        # Day 1: LO 5, BELOW 5, HI 3 — all >= buy bar 3. Day 2: LO 5,
+        # held since day 1 but still scored, so still counted.
+        self.assertEqual(res['cand_total'], 4)
+        self.assertEqual(res['cand_days'], 2)
 
 
 if __name__ == '__main__':

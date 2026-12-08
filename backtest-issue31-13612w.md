@@ -114,7 +114,7 @@ reproduce, the variant comparison is invalid and the run stops.
 | n_skip_cap | 60501 | 6649 |
 
 - First 13612W signal: 2024-07-10. The treatment could not trade before then (252 trading days of history required); D1 traded from Jan 2024. The headline gap therefore includes the warm-up cost. The first signals are crypto (BTC/ETH bars are daily, so they reach 253 closes in July 2024); the first stock buy is APP on 2024-11-04. Only 84 of the treatment's 1,018 buys happen in 2024.
-- Treatment candidate days: 530 days with a mom > 0, close > MA200 candidate (127927 candidate evaluations); D1: 735 days, 157001 evaluations.
+- Treatment candidate days: 605 days with a 13612W signal (132,074 candidates passing mom > 0 and close > MA200, counted before the position/BANNED filter); D1: 735 days, 157,001 evaluations (same definition: days with any scored candidate; evaluations with score >= buy bar, before the position/BANNED filter). Corrected Dec 8, 2026 (issue #40): the original 530 days / 127,927 evaluations counted the treatment after the position/BANNED filter while D1 counted before it. The remaining day gap is the disclosed warm-up cost (first 13612W signal 2024-07-10), not a definition mismatch.
 
 ### 13612W — exits by reason
 

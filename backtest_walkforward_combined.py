@@ -521,16 +521,25 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             # Issue #31: rank by 13612W momentum, buy bar mom > 0,
             # close above the candidate's own 200-day MA. The 0-5
             # score and its SPY-weak bar play no role here.
+            # Issue #40: candidate counts use the same definition as
+            # the score branch — cand_total counts candidates passing
+            # the buy bar (mom > 0 and close > MA200) BEFORE the
+            # position/BANNED filter, and cand_days counts days with
+            # any mom signal at all. (Previously both were counted
+            # after every filter, so the report's "530 vs 735 days"
+            # and "127,927 vs 157,001 evaluations" compared
+            # different things.)
             cands = pre.get('mom_by_date', {}).get(d, [])
             ma200_map = pre.get('ma200_map', {})
-            cands = [x for x in cands
-                     if x[1] > 0 and x[0] not in positions
-                     and x[0] not in BANNED
-                     and ma200_map.get(x[0], {}).get(d) is not None
-                     and bar_of[x[0]][d][3] > ma200_map[x[0]][d]]
-            cand_total += len(cands)
+            qualified = [x for x in cands
+                         if x[1] > 0
+                         and ma200_map.get(x[0], {}).get(d) is not None
+                         and bar_of[x[0]][d][3] > ma200_map[x[0]][d]]
+            cand_total += len(qualified)
             if cands:
                 cand_days += 1
+            cands = [x for x in qualified
+                     if x[0] not in positions and x[0] not in BANNED]
             cands.sort(key=lambda x: (-x[1], -x[2]))
         else:
             cands = scores_by_date.get(d, [])
