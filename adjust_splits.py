@@ -8,9 +8,10 @@ up as a huge overnight gap (e.g. ORLY 15:1 on 2025-06-10: open/prev-close
 gap losses and fake +900% gains.
 
 Detection: for each consecutive bar pair, r = open_t / close_{t-1}. If r
-is within 3% of a standard split ratio (1/2, 1/3, 1/4, 1/5, 1/6, 1/10,
-1/15, 1/20, 1/50, 2/3, 3/2, 2, 3, 4, 5, 10, 20), treat it as a split on
-that date and multiply all earlier bars' o/h/l/c by r (volume by 1/r).
+is within 3% of a standard split ratio (1/2, 1/3, 1/4, 1/5, 1/6, 1/8,
+1/10, 1/15, 1/20, 1/25, 1/50, 2/3, 3/2, 2, 3, 4, 5, 8, 10, 20), treat it
+as a split on that date and multiply all earlier bars' o/h/l/c by r
+(volume by 1/r).
 Events that are NOT near a clean ratio (earnings gaps, crashes, spinoffs,
 leveraged-ETF moves, possible bad ticks) are left untouched and listed
 separately for review.
@@ -42,8 +43,11 @@ SRC = os.path.join(HERE, 'bars_cache_2024_2026.json')
 DST = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
 DETECTED = os.path.join(HERE, 'splits_detected.json')
 
-RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 10, 1 / 15, 1 / 20,
-          1 / 25, 1 / 50, 2 / 3, 3 / 2, 2, 3, 4, 5, 10, 20]
+RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 8, 1 / 10, 1 / 15,
+          1 / 20, 1 / 25, 1 / 50, 2 / 3, 3 / 2, 2, 3, 4, 5, 8, 10, 20]
+# 8 and 1/8 added Dec 8, 2026 (issue #47): GE's 1-for-8 reverse split
+# on 2021-08-02 shows as open/prev_close 8.068 — the 2020 cache would
+# otherwise carry GE's pre-split bars unadjusted by 8x.
 
 
 def adjust(src=SRC, dst=DST, detected=DETECTED, manifest_path=MANIFEST):
