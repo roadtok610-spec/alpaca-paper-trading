@@ -153,7 +153,10 @@ def shell_levels(symbol, entry=None, now=None):
     Returns a dict with atr14/atr22, stop, chandelier, init_chand, qty,
     notional, entry, entry_date (the buy day) and the 0-5 score (scored
     on the last 25 completed bars, same as the backtest), or None if
-    there are not enough completed bars or ATR(14) is 0. Risk $20/trade
+    there are not enough completed bars or ATR(14) is 0. The
+    chandelier/init_chand keys are diagnostic only — the Chandelier
+    exit was removed Dec 7, 2026 (issue #30) — and are no longer
+    printed as live levels (issue #38). Risk $20/trade
     = 1% of $2,000. The $300 cap is a SKIP, never a shrink; under $100
     is a skip. One computation of the shell — trade.py buy-shell uses
     this, so the live buy and this printout can never disagree.
@@ -201,8 +204,7 @@ def shell(symbol, entry=None):
         note = 'within $100-$300'
     print(f"{lv['symbol']:9} last ${lv['last']:>10.2f}  "
           f"ATR14 ${lv['atr14']:>6.2f}  ATR22 ${lv['atr22']:>6.2f}  "
-          f"stop ${lv['stop']:>7.2f}  chandelier ${lv['chandelier']:>7.2f} "
-          f"(init ${lv['init_chand']:>7.2f})  "
+          f"stop ${lv['stop']:>7.2f}  "
           f"risk $20 -> {lv['qty']:>6.1f} sh, ${lv['notional']:>7.2f} "
           f"notional ({note})")
 
