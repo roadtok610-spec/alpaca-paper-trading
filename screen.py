@@ -22,7 +22,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
-from analyze import score_bars
+from analyze import score_symbol_bars
 
 BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
 BATCH = 100
@@ -91,11 +91,6 @@ def main():
     today = datetime.date.today()
     for s in stocks:
         blist = bars.get(s) or []
-        # Score exactly the last 25 bars, like analyze.py and the
-        # backtest — RSI is Wilder-smoothed from the window start, so a
-        # longer window scores the same symbol differently (Dec 5, 2026
-        # review, B5).
-        blist = blist[-25:]
         if blist:
             last_date = datetime.date.fromisoformat(blist[-1]['t'][:10])
             # Stale if the last bar is more than 4 calendar days old
@@ -105,26 +100,30 @@ def main():
             if (today - last_date).days > 4:
                 stale.append(s)
                 continue
-        sc = score_bars(blist)
+        # Score the last 25 COMPLETED bars (issue #36): the in-progress
+        # bar's partial close is not a close, and the backtest scored on
+        # completed closes — same window the buy-shell uses, so the
+        # screen score and the recorded score are the same number.
+        sc = score_symbol_bars(blist, s)
         if sc is None:
             missing.append(s)
         else:
             rows.append((s, sc))
     for c in cryptos:
-        blist = trade.bars(c, 25)
+        blist = trade.bars(c, 26)
         if blist:
             last_date = datetime.date.fromisoformat(blist[-1]['t'][:10])
             if (today - last_date).days > 4:
                 stale.append(c)
                 continue
-        sc = score_bars(blist)
+        sc = score_symbol_bars(blist, c)
         if sc is None:
             missing.append(c)
         else:
             rows.append((c, sc))
 
-    spy_bars = trade.bars('SPY', 25)
-    spy = score_bars(spy_bars)
+    spy_bars = trade.bars('SPY', 26)
+    spy = score_symbol_bars(spy_bars, 'SPY')
     counts = {n: sum(1 for _, s in rows if s['score'] == n) for n in range(6)}
     print(f'Universe: {len(syms)} symbols ({len(stocks)} stocks + '
           f'{len(cryptos)} crypto); screened {len(rows)}; '

@@ -8,7 +8,12 @@ Keys come from ~/TOOLS.md via trade.py; nothing secret is printed.
 
 score_bars(bars) is shared with screen.py, which scores the whole
 universe in batches. Keep the scoring identical in both places — one
-function, one definition of the score.
+function, one definition of the score: the last 25 COMPLETED daily
+bars (score_symbol_bars, issue #36). The in-progress bar's partial
+close is not a close, and the backtest scored on completed closes, so
+scoring it would let the screen and the shell disagree about the same
+symbol (Dec 7, 2026: the screen scored BIIB 4 on the in-progress
+Monday bar while buy-shell recorded 2 from completed bars).
 
 Usage: python3 analyze.py SYMBOL [SYMBOL ...]
 """
@@ -78,6 +83,29 @@ def score_bars(b):
     return {'last': last, 'ma5': ma5, 'ma20': ma20, 'ret5': ret5, 'rsi': r,
             'vol': vol_ratio, 'range': rng, 'score': score, 'flags': flags,
             'read': read}
+
+
+def score_symbol_bars(bars, symbol, now=None):
+    """Score one symbol on its last 25 COMPLETED daily bars (issue #36).
+
+    The screen used to score the last 25 bars as returned, including
+    the in-progress bar — so its score could differ from the
+    buy-shell's, which scores completed bars only (issue #6,
+    completed-bar policy). On Dec 7, 2026 the screen scored BIIB 4 on
+    the strength of the in-progress Monday bar while buy-shell recorded
+    2 from completed bars, so the decision score and the recorded score
+    disagreed and any later analysis filtering on recorded score would
+    misclassify the trade. The score is a close-based statistic and the
+    backtest scored on completed closes, so the screen scores the same
+    completed-bar window the shell does: one score definition, and the
+    score recorded on a buy is the score the buy was decided on. Exactly
+    25 bars: RSI is Wilder-smoothed from the window start, so a longer
+    window scores the same symbol differently (Dec 5, 2026 review, B5).
+    `now` (aware UTC datetime) pins "today" for the in-progress test; it
+    defaults to the current time.
+    """
+    completed, _live = trade.split_completed_bars(bars, symbol, now)
+    return score_bars(completed[-25:])
 
 
 def atr(bars, period=14):
@@ -179,9 +207,14 @@ def shell(symbol, entry=None):
           f"notional ({note})")
 
 
-def analyze(symbol):
-    b = trade.bars(symbol, 25)
-    s = score_bars(b)
+def analyze(symbol, now=None):
+    b = trade.bars(symbol, 26)
+    # The score is on completed bars only (issue #36) — same window the
+    # screen and the shell use. The day change and below-MA5 below still
+    # use the latest (possibly in-progress) close: they are today's-move
+    # readouts, not close-based statistics. `now` pins "today" for the
+    # in-progress test; it defaults to the current time.
+    s = score_symbol_bars(b, symbol, now)
     if s is None:
         print(f'{symbol}: not enough bars ({len(b)})')
         return

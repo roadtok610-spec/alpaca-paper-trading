@@ -51,7 +51,7 @@ class BuyShellTestCase(unittest.TestCase):
             mock.patch.object(trade, 'load_state', self.fake_state.load),
             mock.patch.object(trade, 'save_state', self.fake_state.save),
             mock.patch.object(analyze, 'shell_levels',
-                              lambda symbol: self.levels),
+                              lambda symbol, now=None: self.levels),
             mock.patch.object(trade, 'check_budget', fake_budget),
             mock.patch.object(trade, 'place_order', fake_place),
         ]
