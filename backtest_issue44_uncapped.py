@@ -61,6 +61,24 @@ ADOPT_PF_SLACK = 0.05
 ADOPT_DD_SLACK = 0.03           # 3 points of max drawdown
 
 
+def compute_verdict(s_va, s_unc):
+    """Pre-registered ADOPT rule (issue #44). Returns
+    (adopt, d_real, d_pf, d_dd). max_dd is negative (a loss), so a
+    WORSE drawdown is a MORE NEGATIVE number and d_dd =
+    capped − uncapped is positive when worse. (Helper review of
+    PR #45, Dec 7: the original d_dd = uncapped − capped had the
+    sign backwards, so a 13.69pt-worse drawdown read as −13.69pts
+    and passed the +3pts band — only two of three bands failed as
+    written.)"""
+    d_real = s_unc['realized'] - s_va['realized']
+    d_pf = s_unc['pf'] - s_va['pf']
+    d_dd = s_va['max_dd'] - s_unc['max_dd']  # > 0 means worse drawdown
+    adopt = (d_real >= -ADOPT_REALIZED_SLACK
+             and d_pf >= -ADOPT_PF_SLACK
+             and d_dd <= ADOPT_DD_SLACK)
+    return adopt, d_real, d_pf, d_dd
+
+
 def check_reproduction(label, s, end, realized, buys, tp5):
     assert abs(s['end_val'] - end) < 0.05, \
         f"{label} end value {s['end_val']} != published {end}"
@@ -136,12 +154,7 @@ def main():
 
     # Verdict per the pre-registered rule (issue #44).
     s_unc = variants['V-A-uncapped'][1]
-    d_real = s_unc['realized'] - s_va['realized']
-    d_pf = s_unc['pf'] - s_va['pf']
-    d_dd = s_unc['max_dd'] - s_va['max_dd']  # > 0 means worse drawdown
-    adopt = (d_real >= -ADOPT_REALIZED_SLACK
-             and d_pf >= -ADOPT_PF_SLACK
-             and d_dd <= ADOPT_DD_SLACK)
+    adopt, d_real, d_pf, d_dd = compute_verdict(s_va, s_unc)
     verdict = 'ADOPT — remove the cap' if adopt else 'REJECT — keep the cap'
 
     rows = [('D1-capped', s_d1), ('D1-cap4', variants['D1-cap4'][1]),

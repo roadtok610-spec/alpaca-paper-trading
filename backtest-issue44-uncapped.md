@@ -48,7 +48,7 @@ system is V-A, so the V-A comparison decides.
 
 ### Verdict (pre-registered rule, issue #44)
 
-V-A-uncapped vs V-A-capped: realized Δ $-482.32 (band −$100), PF Δ -0.06 (band −0.05), max-DD Δ -13.69pts (band +3pts).
+V-A-uncapped vs V-A-capped: realized Δ $-482.32 (band −$100), PF Δ -0.06 (band −0.05), max-DD Δ +13.69pts (band +3pts).
 
 **Verdict: REJECT — keep the cap.**
 

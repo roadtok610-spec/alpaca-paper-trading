@@ -19,6 +19,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from backtest_issue44_uncapped import compute_verdict
 from backtest_walkforward_combined import (
     _atr_map, _chand_map, _ma_map, simulate)
 
@@ -95,6 +96,31 @@ class TestMaxBuysPerDay(unittest.TestCase):
         buys = run(max_buys_per_day=1)
         self.assertEqual(len(buys), 1)
         self.assertIn(buys[0], ('S5A', 'S5B'))
+
+
+class TestVerdictDrawdownBand(unittest.TestCase):
+    """The drawdown band in compute_verdict: max_dd is negative, so a
+    worse drawdown is a MORE NEGATIVE number and d_dd must be
+    capped − uncapped (positive when worse). The original code had it
+    backwards (uncapped − capped), so a 13.69pt-worse drawdown read as
+    −13.69pts and passed the +3pts band (helper review of PR #45,
+    Dec 7). These tests pin the direction."""
+
+    def test_worse_drawdown_fails_the_band(self):
+        # V-A numbers from the Dec 7 run: capped −25.07%, uncapped
+        # −38.76% — 13.69pts worse, outside the 3pt band.
+        s_va = {'realized': 1322.04, 'pf': 1.17, 'max_dd': -0.2507}
+        s_unc = {'realized': 1322.04, 'pf': 1.17, 'max_dd': -0.3876}
+        adopt, d_real, d_pf, d_dd = compute_verdict(s_va, s_unc)
+        self.assertFalse(adopt)
+        self.assertAlmostEqual(d_dd, 0.1369, places=4)
+
+    def test_drawdown_within_band_passes(self):
+        s_va = {'realized': 1322.04, 'pf': 1.17, 'max_dd': -0.2507}
+        s_unc = {'realized': 1322.04, 'pf': 1.17, 'max_dd': -0.2707}
+        adopt, d_real, d_pf, d_dd = compute_verdict(s_va, s_unc)
+        self.assertTrue(adopt)
+        self.assertAlmostEqual(d_dd, 0.02, places=4)
 
 
 if __name__ == '__main__':
