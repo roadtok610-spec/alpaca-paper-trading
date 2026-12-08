@@ -1,5 +1,6 @@
 bars_cache_*.json
 news_cache_*.json
+bars.db
 __pycache__/
 state.json
 *.log

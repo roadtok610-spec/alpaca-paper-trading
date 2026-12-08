@@ -58,6 +58,7 @@ from analyze import score_bars
 from backtest_walkforward_quickprofit import build_gate_table
 from cache_freshness import verify_or_exit
 from cost_model import side_cost_dollars, trailing_adv_shares
+from sqlite_cache import load_cache
 from verdict import compute_verdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1472,11 +1473,18 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cache', default=CACHE)
+    ap.add_argument('--db', default=None,
+                    help='SQLite bars DB (default: bars.db next to '
+                         '--cache); used when present, JSON otherwise '
+                         '(issue #46)')
     args = ap.parse_args()
-    # Refuse to simulate on a stale adjusted cache (issue #5).
+    # Refuse to simulate on a stale adjusted cache (issue #5). The JSON
+    # cache stays the freshness authority even when bars.db is used:
+    # the DB is built from this JSON, so a stale JSON means a stale DB.
     verify_or_exit(args.cache)
-    with open(args.cache) as f:
-        cache = json.load(f)
+    cache, cache_source = load_cache(args.cache, args.db)
+    log(f'bars loaded from {cache_source} '
+        f'({len(cache["symbols"])} symbols)')
     log('precomputing (scores + ATR maps, full window) ...')
     pre = precompute(cache)
     pre['feed'] = cache.get('feed', 'unknown')
