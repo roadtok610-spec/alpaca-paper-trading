@@ -243,7 +243,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
              stop_atr=None, use_chand=True, extension_veto=False,
              tp_mode='full5', risk_scale=None, rank_by='score',
-             costs=None):
+             costs=None, max_buys_per_day=MAX_BUYS_PER_DAY):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -282,9 +282,10 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       the buy bar is mom > 0, and the candidate's decision-day close
       must be above its own 200-day MA. The SPY-weak score bar does
       not apply (it gates the 0-5 score, which is not used here).
-      Everything else — risk shell, exits, max 2 buys/day, loser
-      bench, sizing, crypto rules — is identical. The position and
-      event 'score' fields carry the mom value in this mode.
+      Everything else — risk shell, exits, max buys/day (see
+      max_buys_per_day), loser bench, sizing, crypto rules — is
+      identical. The position and event 'score' fields carry the mom
+      value in this mode.
     costs: transaction-cost model (issue #32 diagnostic, a
       cost_model.CostModel) or None (default). When given, the buy-side
       and sell-side cost of every fill is computed from fill-time data
@@ -295,6 +296,11 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       realized P&L, so a cost run reproduces its control run exactly
       and the re-score (net = gross - cost) isolates the cost effect.
       None leaves the old behaviour exactly unchanged.
+    max_buys_per_day: issue #44 diagnostic — cap on buys per day
+      (default MAX_BUYS_PER_DAY = 2, the D1-tested value). None =
+      uncapped: buy every candidate that passes the filters until cash
+      (or max_pos) stops it. An int caps the day's buys at that number.
+      The live bot's own cap lives in trade.py, not here.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -560,7 +566,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
         if max_pos is not None and cands and len(positions) >= max_pos:
             n_cap_blocked += 1
         for sym, sc, ret5 in cands:
-            if buys >= MAX_BUYS_PER_DAY:
+            if max_buys_per_day is not None and buys >= max_buys_per_day:
                 break
             if max_pos is not None and len(positions) >= max_pos:
                 break

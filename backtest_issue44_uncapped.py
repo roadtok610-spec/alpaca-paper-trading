@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Issue #44 diagnostic: test removing the max-2-buys/day cap.
+
+Ben directed Dec 7, 2026 that the buy cap should go ("buy slots should
+not be maxed at 2"; "let's remove the buy cap number entirely. If the
+model runs optimally, I feel it would constrain the potential of the
+model") and, as project lead, left the final decision to the evidence.
+The cap was never varied in testing — it was inherited from the early
+sim design — so there is no evidence 2 is the right number, and the
+budget ($2,000), per-position cap ($300), $150 cash floor, score bar,
+and fresh-catalyst gate still bound risk if it goes.
+
+Pre-registered design (issue #44, written before this script ran):
+harness `simulate()` takes an optional `max_buys_per_day` parameter
+(default = MAX_BUYS_PER_DAY = 2, so existing drivers are unchanged);
+uncapped = None. Six variants, same window (Jan 2024–Dec 2026), same
+adjusted cache, everything else = the published systems: D1-capped
+(reproduction), D1-cap4, D1-uncapped, V-A-capped (reproduction),
+V-A-cap4, V-A-uncapped. V-A = use_chand=False, skip_over_cap=True.
+
+Pre-registered decision rule (issue #44, written before the run):
+ADOPT (remove the cap from trade.py + STRATEGY.md, live via the daily
+release) iff V-A-uncapped is not materially worse than V-A-capped —
+realized >= capped realized − $100, PF >= capped PF − 0.05, max
+drawdown no worse than 3pts. D1-uncapped is reported for context.
+REJECT (keep the cap) iff V-A-uncapped fails any of those bands.
+Cap-4 variants are a dose-response, not decision-driving.
+
+The run first re-runs D1 and V-A capped and asserts both reproduce the
+published numbers; if either does not, nothing is trusted and the script
+exits non-zero before trusting any variant result.
+
+Pure simulation: places NO orders, reads only the local split-adjusted
+bars cache. Writes V-A trade logs + appends results to the report.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import backtest_walkforward_combined as bw
+from cache_freshness import verify_or_exit
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPORT = os.path.join(HERE, 'backtest-issue44-uncapped.md')
+
+# Published numbers — reproduction targets.
+D1_END = 2613.04
+D1_REALIZED = 613.91
+D1_BUYS = 1078
+D1_TP5 = 491
+VA_END = 3298.14
+VA_REALIZED = 1322.04
+VA_BUYS = 1029
+VA_TP5 = 536
+
+# Pre-registered ADOPT bands (issue #44): uncapped must not be
+# materially worse than capped on any of these.
+ADOPT_REALIZED_SLACK = 100.0   # $ of realized P&L
+ADOPT_PF_SLACK = 0.05
+ADOPT_DD_SLACK = 0.03           # 3 points of max drawdown
+
+
+def compute_verdict(s_va, s_unc):
+    """Pre-registered ADOPT rule (issue #44). Returns
+    (adopt, d_real, d_pf, d_dd). max_dd is negative (a loss), so a
+    WORSE drawdown is a MORE NEGATIVE number and d_dd =
+    capped − uncapped is positive when worse. (Helper review of
+    PR #45, Dec 7: the original d_dd = uncapped − capped had the
+    sign backwards, so a 13.69pt-worse drawdown read as −13.69pts
+    and passed the +3pts band — only two of three bands failed as
+    written.)"""
+    d_real = s_unc['realized'] - s_va['realized']
+    d_pf = s_unc['pf'] - s_va['pf']
+    d_dd = s_va['max_dd'] - s_unc['max_dd']  # > 0 means worse drawdown
+    adopt = (d_real >= -ADOPT_REALIZED_SLACK
+             and d_pf >= -ADOPT_PF_SLACK
+             and d_dd <= ADOPT_DD_SLACK)
+    return adopt, d_real, d_pf, d_dd
+
+
+def check_reproduction(label, s, end, realized, buys, tp5):
+    assert abs(s['end_val'] - end) < 0.05, \
+        f"{label} end value {s['end_val']} != published {end}"
+    assert abs(s['realized'] - realized) < 1.0, \
+        f"{label} realized {s['realized']} != published {realized}"
+    assert s['n_buys'] == buys, \
+        f"{label} buys {s['n_buys']} != published {buys}"
+    assert s['by_reason'].get('TP5', 0) == tp5, \
+        f"{label} TP5 {s['by_reason'].get('TP5')} != published {tp5}"
+    bw.log('%s reproduced: end $%.2f, realized $%.2f, %d buys — OK'
+           % (label, s['end_val'], s['realized'], s['n_buys']))
+
+
+def max_buys_in_a_day(res):
+    counts = {}
+    for e in res['events']:
+        if e[2] == 'BUY':
+            counts[e[0]] = counts.get(e[0], 0) + 1
+    return max(counts.values()) if counts else 0
+
+
+def main():
+    verify_or_exit(bw.CACHE)
+    with open(bw.CACHE) as f:
+        cache = json.load(f)
+    bw.log('precomputing (scores, ATR maps) ...')
+    pre = bw.precompute(cache)
+
+    bw.log('D1 capped (reproduction check) ...')
+    d1 = bw.simulate(pre, bw.SIM_START, bw.SIM_END, skip_over_cap=True,
+                     label='D1')
+    s_d1 = bw.summarize(d1)
+    check_reproduction('D1', s_d1, D1_END, D1_REALIZED, D1_BUYS, D1_TP5)
+
+    bw.log('V-A capped (reproduction check) ...')
+    va = bw.simulate(pre, bw.SIM_START, bw.SIM_END, skip_over_cap=True,
+                     label='V-A no-chand', use_chand=False)
+    s_va = bw.summarize(va)
+    check_reproduction('V-A', s_va, VA_END, VA_REALIZED, VA_BUYS, VA_TP5)
+    assert s_va['by_reason'].get('CHAND', 0) == 0, 'V-A has CHAND exits'
+
+    variants = {}
+    for label, kwargs in (
+            ('D1-cap4', {'skip_over_cap': True, 'max_buys_per_day': 4}),
+            ('D1-uncapped', {'skip_over_cap': True,
+                             'max_buys_per_day': None}),
+            ('V-A-cap4', {'skip_over_cap': True, 'use_chand': False,
+                          'max_buys_per_day': 4}),
+            ('V-A-uncapped', {'skip_over_cap': True, 'use_chand': False,
+                              'max_buys_per_day': None})):
+        bw.log('%s ...' % label)
+        res = bw.simulate(pre, bw.SIM_START, bw.SIM_END,
+                          label=label, **kwargs)
+        variants[label] = (res, bw.summarize(res))
+
+    # Knob checks: the cap must demonstrably bind when set and lift
+    # when removed — otherwise the comparison is vacuous.
+    assert max_buys_in_a_day(variants['V-A-uncapped'][0]) > \
+        max_buys_in_a_day(va), \
+        'uncapped V-A never bought more per day than capped V-A'
+    assert max_buys_in_a_day(va) == 2, \
+        'capped V-A max buys/day is not 2 — the cap never bound'
+    bw.log('knob checks OK: capped V-A max %d buys/day, uncapped max %d'
+           % (max_buys_in_a_day(va),
+              max_buys_in_a_day(variants['V-A-uncapped'][0])))
+
+    bw.write_tradelog(
+        os.path.join(HERE, 'backtest-issue44-va-capped-trades.csv'),
+        va['events'])
+    bw.write_tradelog(
+        os.path.join(HERE, 'backtest-issue44-va-uncapped-trades.csv'),
+        variants['V-A-uncapped'][0]['events'])
+
+    # Verdict per the pre-registered rule (issue #44).
+    s_unc = variants['V-A-uncapped'][1]
+    adopt, d_real, d_pf, d_dd = compute_verdict(s_va, s_unc)
+    verdict = 'ADOPT — remove the cap' if adopt else 'REJECT — keep the cap'
+
+    rows = [('D1-capped', s_d1), ('D1-cap4', variants['D1-cap4'][1]),
+            ('D1-uncapped', variants['D1-uncapped'][1]),
+            ('V-A-capped', s_va), ('V-A-cap4', variants['V-A-cap4'][1]),
+            ('V-A-uncapped', s_unc)]
+    lines = []
+    lines.append('## Results')
+    lines.append('')
+    lines.append('<!-- appended by backtest_issue44_uncapped.py -->')
+    lines.append('### Headline (full window Jan 2024 – Dec 2026; the only '
+                 'difference within each family is max buys/day)')
+    lines.append('')
+    lines.append('| Variant | End | Realized | PF | Max DD | Buys | Win rate |')
+    lines.append('|---|---:|---:|---:|---:|---:|---:|')
+    for label, s in rows:
+        lines.append('| %s | $%.2f | $%+.2f | %.2f | %.2f%% | %d | %.1f%% |'
+                     % (label, s['end_val'], s['realized'], s['pf'],
+                        s['max_dd'] * 100, s['n_buys'],
+                        s['win_rate'] * 100))
+    lines.append('')
+    lines.append('### Verdict (pre-registered rule, issue #44)')
+    lines.append('')
+    lines.append('V-A-uncapped vs V-A-capped: realized Δ $%+.2f (band '
+                 '−$%.0f), PF Δ %+.2f (band −%.2f), max-DD Δ %+.2fpts '
+                 '(band +%.0fpts).' % (d_real, ADOPT_REALIZED_SLACK,
+                                       d_pf, ADOPT_PF_SLACK,
+                                       d_dd * 100, ADOPT_DD_SLACK * 100))
+    lines.append('')
+    lines.append('**Verdict: %s.**' % verdict)
+    lines.append('')
+    lines.append('Trade logs: `backtest-issue44-va-capped-trades.csv`, '
+                 '`backtest-issue44-va-uncapped-trades.csv`. Unit tests: '
+                 '`tests/test_issue44_uncapped.py`.')
+    lines.append('')
+    with open(REPORT, 'a') as f:
+        f.write('\n'.join(lines) + '\n')
+    bw.log('report appended to %s' % REPORT)
+
+    for label, s in rows:
+        print('%s end $%.2f realized $%.2f pf %.2f dd %.2f%% buys %d'
+              % (label, s['end_val'], s['realized'], s['pf'],
+                 s['max_dd'] * 100, s['n_buys']))
+    print('VERDICT: %s' % verdict)
+
+
+if __name__ == '__main__':
+    main()
