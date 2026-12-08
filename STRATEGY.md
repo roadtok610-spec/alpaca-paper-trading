@@ -233,3 +233,14 @@ what the strategy will do differently tomorrow. Keep it short.
 `~/workspace/alpaca/journal/YYYY-MM-DD.md`. One file per day, append-only.
 Each hourly entry: time, market open/closed, research, decision, orders,
 virtual cash + positions + P&L after the run.
+
+## Major releases (Ben, Dec 7, 2026)
+
+A major release happens once per day: the full backtest regression is rerun
+on all code merged to `main` since the last release, and only if it is
+satisfactory does the live bot get the new code. Changes merged during the
+day never reach the live checkout the same day — the earliest they go live
+is the next day's release. The daily release cron (`daily-major-release`,
+~13:30 PT, 30 minutes after market close) is the ONLY way the live checkout
+(`~/workspace/alpaca`) is updated. Never pull it by hand after a merge.
+Full procedure, regression set, and gate: `RELEASES.md`.
