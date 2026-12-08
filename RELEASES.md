@@ -27,14 +27,16 @@ Run everything in a scratch worktree of `main` — NEVER in
 in, and the live dir must not be disturbed). Copy the caches into the
 worktree first: the live dir's `bars_cache_2024_2026.json` (raw),
 `bars_cache_2024_2026_adj.json`,
-`bars_cache_2024_2026_adj.manifest.json`, and `splits_detected.json` (the
-drivers refuse to simulate without a verified adjusted cache — issues
-#24/#29). Delete the worktree when done.
+`bars_cache_2024_2026_adj.manifest.json`, `splits_detected.json`, and
+`news_cache_2024_2026.json` (the combined driver loads it for the V2
+news-gated variant — without it the D1 driver crashes; helper review of
+PR #43, Dec 7). The drivers refuse to simulate without a verified
+adjusted cache — issues #24/#29. Delete the worktree when done.
 
 | Check | Command (in worktree, on main) | Pass condition |
 |---|---|---|
 | Unit suite | `python3 -m unittest discover -s tests -q` | exit 0 (215 tests at Dec 7; the count grows with PRs — the gate is exit 0, not the count) |
-| D1 walk-forward | `python3 backtest_walkforward.py --simulate` | generated report headline: end **$2,613.04**, realized **+$613.91**, **1,078** buys; generated trades CSV byte-identical to committed `backtest-walkforward-2024-2026-trades.csv` |
+| D1 walk-forward | `python3 backtest_walkforward_combined.py` | generated report headline: D1 end **$2,613.04**, realized **+$613.91**, **1,078** buys; generated `backtest-walkforward-2026-12-05-combined-d1-trades.csv` byte-identical to the committed one (helper review of PR #43, Dec 7: `backtest_walkforward.py --simulate` is the LEGACY sim — realized −$72.87, 26 buys — and `backtest-walkforward-2024-2026-trades.csv` is its 57-line log, not D1's) |
 | V-A / V-AB | `python3 backtest_issue28.py` | exit 0 — the script asserts D1 reproduction (end ±0.05, realized ±1.0, buys exact, TP5 = 491 exact) and V-A: end **$3,298.14**, realized **+$1,322.04**, **1,029** buys |
 | 13612W diagnostic | `python3 backtest_issue31_13612w.py` | exit 0 — asserts D1 reproduction plus knob checks (treatment bought, all mom > 0, all closes > MA200, buy set differs from D1); printed line: 13612W end **$3,511.78**, realized **+$1,510.60**, **1,018** buys |
 | Transaction costs | `python3 backtest_issue32_costs.py` | exit 0 — asserts D1 + V-A reproduction, overlay (cost runs reproduce controls exactly), 2x stress (stress cost == 2x base), V-A has zero CHAND exits; printed: D1 net **+$357.12** (2x **+$100.34**), V-A net **+$1,078.46** (2x **+$834.88**) |
