@@ -23,6 +23,24 @@ Costs are a diagnostic overlay: a cost run must reproduce its
 cost-free control exactly (same fills, same gross realized), and the
 2x-stress model must record exactly twice the base-case total cost.
 
+The trim case (issue #42, nit 3) reuses the same setup with a
+rising-then-falling ABC: flat $100 through the buy, +2/+2/+1 to a
+$105 close (trim half at +5%), then a fall to a $90 STOP-ATR exit:
+
+  buy:  decision day index 25, executed at the next open ($100),
+        qty = $20 risk / $10 stop = 2 shares, notional $200.
+        Same hand-computed buy cost as above (EXP_BUY).
+  trim: close $105 on index 29, trim 1 share at $105, books +$5.
+        Prior-day ATR(14) is 5, so sigma = 5/105; ADV is 1000.
+        cost_trim = 105 * (0.0005 + 0.75 * (5/105) * sqrt(1/1000)).
+  sell: first bar whose low touches $90 is index 36 (low $90.00),
+        exit at the $90 stop, qty 1, notional $90. Prior-day ATR(14)
+        is 5, so sigma = 5/90.
+        cost_sell = 90 * (0.0005 + 0.75 * (5/90) * sqrt(1/1000)).
+  realized: +$5 (trim) - $10 (exit) = -$5; total cost is the sum of
+        the three sides. Daily closes move at most $2.50, so every
+        true range is 5 and ATR(14) stays 5 throughout.
+
 Run: python3 -m unittest tests.test_issue32_costs -v
 """
 import datetime
@@ -206,6 +224,121 @@ class TestCostOverlay(unittest.TestCase):
         self.assertEqual(stress['end_val'], base['end_val'])
         self.assertEqual([c['realized'] for c in stress['closed']],
                          [c['realized'] for c in base['closed']])
+
+
+# --- Trim path (issue #42, nit 3) ---------------------------------------
+# The cost_trim recording in simulate() only fires under tp_mode='trim5';
+# D1 and V-A run full5, so no trim occurred in either cost run and the
+# path had zero coverage. These tests pin it with a synthetic trim.
+
+def build_pre_trim():
+    """Same shape as build_pre, ABC rising to a $105 trim then falling
+    to a $90 STOP-ATR exit. Closes move at most $2.50/day, so every
+    true range is 5 and ATR(14) stays 5 throughout."""
+    dates = _dates()
+    spy_bars = [_bar(d, 100.0, 100.0, 100.0, 100.0) for d in dates]
+    closes = [100.0] * N_BARS
+    closes[27] = 102.0
+    closes[28] = 104.0
+    closes[29] = 105.0   # trim half at +5% (close)
+    closes[30] = 103.0
+    closes[31] = 101.0
+    closes[32] = 99.0
+    closes[33] = 97.0
+    closes[34] = 95.0
+    closes[35] = 93.0
+    closes[36] = 92.5    # low $90.00 -> STOP-ATR at $90
+    closes[37] = 90.0
+    closes[38] = 89.0
+    closes[39] = 88.0
+    abc_bars = [_bar(d, closes[i], closes[i] + 2.5, closes[i] - 2.5,
+                     closes[i]) for i, d in enumerate(dates)]
+    syms = {'SPY': spy_bars, 'ABC': abc_bars}
+    spy_close = {b[0]: b[4] for b in spy_bars}
+    spy_open = {b[0]: b[1] for b in spy_bars}
+    _closes = [b[4] for b in spy_bars]
+    spy_ma5 = {dates[k]: sum(_closes[k - 4:k + 1]) / 5
+               for k in range(4, len(spy_bars))}
+    bar_of = {s: {b[0]: (b[1], b[2], b[3], b[4]) for b in bars}
+              for s, bars in syms.items()}
+    dates_of = {s: [b[0] for b in bars] for s, bars in syms.items()}
+    atr14_map = {s: _atr_map(bars, 14) for s, bars in syms.items()}
+    atr22_map = {s: _atr_map(bars, 22) for s, bars in syms.items()}
+    chand_map = {s: _chand_map(bars, atr22_map[s])
+                 for s, bars in syms.items()}
+    scores = {dates[DECISION_IDX]: [('ABC', 5, 0.10)]}
+    return {'symbols': syms, 'spy_close': spy_close,
+            'spy_open': spy_open, 'spy_ma5': spy_ma5,
+            'bar_of': bar_of, 'dates_of': dates_of,
+            'atr14_map': atr14_map, 'atr22_map': atr22_map,
+            'chand_map': chand_map, 'scores_by_date': scores}
+
+
+def run_trim(**kw):
+    pre = build_pre_trim()
+    base = {'skip_over_cap': True, 'label': 'test-issue32-trim',
+            'use_chand': False, 'tp_mode': 'trim5'}
+    base.update(kw)
+    return simulate(pre, '2024-01-01', '2024-02-09', **base)
+
+
+# Hand-computed expected trim/sell costs (independent arithmetic).
+EXP_TRIM = 105.0 * (0.0005 + 0.75 * (5.0 / 105.0)
+                    * math.sqrt(1.0 / 1000.0))
+EXP_SELL_TRIM = 90.0 * (0.0005 + 0.75 * (5.0 / 90.0)
+                        * math.sqrt(1.0 / 1000.0))
+
+
+class TestCostTrim(unittest.TestCase):
+    def test_trim5_control_trims_then_stops_with_zero_cost(self):
+        res = run_trim()
+        self.assertEqual(len(res['closed']), 1)
+        c = res['closed'][0]
+        self.assertEqual(c['reason'], 'STOP-ATR')
+        self.assertAlmostEqual(c['exit'], 90.0)
+        self.assertTrue(c['trimmed'])
+        # +$5 booked at the trim, -$10 at the stop.
+        self.assertAlmostEqual(c['realized'], -5.0)
+        self.assertEqual(c['cost_buy'], 0.0)
+        self.assertEqual(c['cost_trim'], 0.0)
+        self.assertEqual(c['cost_sell'], 0.0)
+        self.assertEqual(c['cost'], 0.0)
+        self.assertEqual(res['total_cost'], 0.0)
+        trims = [e for e in res['events'] if e[2] == 'TRIM5']
+        self.assertEqual(len(trims), 1)
+        self.assertAlmostEqual(trims[0][3], 1.0)    # qty
+        self.assertAlmostEqual(trims[0][4], 105.0)  # price
+        self.assertAlmostEqual(trims[0][6], 5.0)    # booked P&L
+
+    def test_trim5_cost_run_records_hand_computed_costs(self):
+        res = run_trim(costs=BASE_MODEL)
+        self.assertEqual(len(res['closed']), 1)
+        c = res['closed'][0]
+        self.assertEqual(c['reason'], 'STOP-ATR')
+        self.assertTrue(c['trimmed'])
+        self.assertAlmostEqual(c['realized'], -5.0)
+        self.assertAlmostEqual(c['cost_buy'], EXP_BUY, places=4)
+        self.assertAlmostEqual(c['cost_trim'], EXP_TRIM, places=4)
+        self.assertAlmostEqual(c['cost_sell'], EXP_SELL_TRIM, places=4)
+        self.assertAlmostEqual(c['cost'],
+                               EXP_BUY + EXP_TRIM + EXP_SELL_TRIM,
+                               places=4)
+        self.assertAlmostEqual(res['total_cost'],
+                               EXP_BUY + EXP_TRIM + EXP_SELL_TRIM,
+                               places=4)
+        self.assertEqual(res['n_cost_fallbacks'], 0)
+
+    def test_trim5_cost_run_reproduces_control_gross_exactly(self):
+        ctrl = run_trim()
+        cost = run_trim(costs=BASE_MODEL)
+        self.assertEqual(cost['end_val'], ctrl['end_val'])
+        self.assertEqual(cost['events'], ctrl['events'])
+        self.assertEqual([c['realized'] for c in cost['closed']],
+                         [c['realized'] for c in ctrl['closed']])
+        stress = run_trim(costs=BASE_MODEL.with_multiplier(2.0))
+        self.assertAlmostEqual(stress['total_cost'],
+                               2.0 * cost['total_cost'], places=6)
+        self.assertEqual(stress['end_val'], cost['end_val'])
 
 
 if __name__ == '__main__':

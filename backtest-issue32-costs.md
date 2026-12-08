@@ -175,7 +175,7 @@ Cost model (pre-registered): half-spread 5bp/side, impact c=0.75 × ATR(14)% × 
 ### Reading the numbers
 
 - The issue's back-of-envelope estimate (~$267 at a flat 10bp round
-  trip) lands within $10 of the computed D1 total ($256.78): the
+  trip) lands within $11 of the computed D1 total ($256.78): the
   model-implied cost is what the estimate said it would be, and it
   eats 41.8% of D1's gross realized P&L. V-A pays slightly less in
   total ($243.58) on fewer trades, which is only 18.4% of its much
@@ -190,11 +190,11 @@ Cost model (pre-registered): half-spread 5bp/side, impact c=0.75 × ATR(14)% × 
   not viable.
 - The ranking does not change net of costs: V-A still dominates D1
   (+$1,078.46 vs +$357.12 net realized, +52.65% vs +17.75% net
-  return). Costs narrow the gap in relative terms (V-A was 2.15x D1
+  return). Costs widen the gap in relative terms (V-A was 2.15x D1
   gross, 3.02x net) but do not reorder anything.
 - D1's survival is thin where it matters. At 2x stress D1 keeps
   only +$100.34 with profit factor 1.01 — one bad fill away from
-  zero. Its break-even is 26.3bp per round trip, which sits INSIDE
+  zero. Its break-even is 26.3bp per round trip, which sits well below
   the cited small-cap range (50–300bp): had this book traded
   less-liquid names at small-cap spreads, the D1 edge would not
   survive. V-A's break-even (59.9bp) clears the large-cap range
