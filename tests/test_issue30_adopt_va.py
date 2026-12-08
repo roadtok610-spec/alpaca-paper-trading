@@ -114,7 +114,7 @@ class TestBuyShellRecordsNoChandelier(unittest.TestCase):
                 mock.patch.object(trade, 'save_state',
                                   fake_state.save), \
                 mock.patch.object(analyze, 'shell_levels',
-                                  lambda symbol: levels), \
+                                  lambda symbol, now=None: levels), \
                 mock.patch.object(trade, 'check_budget',
                                   lambda *a, **k: None), \
                 mock.patch.object(trade, 'place_order', fake_place):

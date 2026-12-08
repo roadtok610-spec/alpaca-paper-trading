@@ -331,7 +331,7 @@ def record_atr_stop(symbol, date):
     return rec
 
 
-def buy_shell(symbol):
+def buy_shell(symbol, now=None):
     """Buy one D1 shell position, enforcing the tested rules in code.
 
     Refuses: banned symbols, crypto (fixed rules, not the shell), symbols
@@ -341,7 +341,11 @@ def buy_shell(symbol):
     buys. On a fill, records the D1 position fields in state.json:
     entry, entry_date, stop (fixed at entry), hold_days, kind, score.
     (No Chandelier is recorded — issue #30 adopted V-A, which removed
-    the Chandelier exit from the live shell.)
+    the Chandelier exit from the live shell.) The recorded score is the
+    screen's score: shell_levels scores the last 25 completed bars, the
+    same window screen.py scores (issue #36), so the decision score and
+    the recorded score are one number. `now` (aware UTC datetime) pins
+    "today" for the in-progress test; it defaults to the current time.
     """
     from analyze import shell_levels
     if symbol in BANNED:
@@ -351,7 +355,7 @@ def buy_shell(symbol):
     state = load_state()
     if symbol in state.get('positions', {}):
         raise SystemExit(f'{symbol} already held — no adding to holdings')
-    lv = shell_levels(symbol)
+    lv = shell_levels(symbol, now=now)
     if lv is None:
         raise SystemExit(f'{symbol}: shell levels unavailable')
     if lv['notional'] > 300:
