@@ -177,9 +177,15 @@ def main():
                  f'history required); D1 traded from Jan 2024. The '
                  f'headline gap therefore includes the warm-up cost.')
     lines.append(f'- Treatment candidate days: {tr["cand_days"]} days with '
-                 f'a mom > 0, close > MA200 candidate '
-                 f'({tr["cand_total"]} candidate evaluations); D1: '
-                 f'{d1["cand_days"]} days, {d1["cand_total"]} evaluations.')
+                 f'a 13612W signal ({tr["cand_total"]} candidates passing '
+                 f'mom > 0 and close > MA200, counted before the '
+                 f'position/BANNED filter); D1: {d1["cand_days"]} days, '
+                 f'{d1["cand_total"]} evaluations (same definition: days '
+                 f'with any scored candidate; evaluations with score >= '
+                 f'buy bar, before the position/BANNED filter — issue '
+                 f'#40). The remaining day gap is the disclosed warm-up '
+                 f'cost (first 13612W signal {first_mom_date}), not a '
+                 f'definition mismatch.')
     lines.append('')
     lines.append('### 13612W — exits by reason')
     lines.append('')
