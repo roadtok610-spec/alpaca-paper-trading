@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for fetch_tiingo.py (Tiingo pre-2020 bars, normalized to
+"""Unit tests for fetch_tiingo.py (Tiingo pre-2016 bars, normalized to
 the Alpaca cache format).
 
 Offline: the Tiingo HTTP call is replaced by a fake opener returning
@@ -24,6 +24,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import adjust_splits  # noqa: E402
@@ -235,6 +236,29 @@ class TestBatch(unittest.TestCase):
             self.assertEqual(raw['feed'], 'tiingo')
             with open(prog) as f:
                 self.assertIn('TEST', json.load(f)['done'])
+
+
+class TestWindow(unittest.TestCase):
+    def test_pre2016_window(self):
+        # Issue #64: Tiingo is pre-2016 only now that the Alpaca floor
+        # is 2016-01-04 (corrected Dec 8); Phase 2 must not duplicate
+        # Alpaca's 2016-2020 slice.
+        self.assertEqual(ft.START_DATE, '2010-01-01')
+        self.assertEqual(ft.END_DATE, '2015-12-31')
+        self.assertEqual(ft.OVERLAP_START, '2016-01-04')
+        self.assertIn('2010_2015', ft.RAW_CACHE)
+        self.assertIn('2010_2015', ft.ADJ_CACHE)
+
+
+class TestMain(unittest.TestCase):
+    def test_bare_invocation_needs_no_token(self):
+        # Issue #64: a bare `python3 fetch_tiingo.py` used to raise
+        # when no token was configured, instead of printing help.
+        with mock.patch.object(
+                ft, 'read_tiingo_token',
+                side_effect=AssertionError('must not read token')):
+            with mock.patch.object(sys, 'argv', ['fetch_tiingo.py']):
+                self.assertEqual(ft.main(), 2)
 
 
 if __name__ == '__main__':

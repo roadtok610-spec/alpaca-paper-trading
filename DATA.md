@@ -10,6 +10,10 @@ Issue #46 added the SQLite cache; issue #47 fills it with a larger window.
 | `bars_cache_2024_2026.json` | Raw Alpaca bars (IEX feed), as fetched | No (gitignored) |
 | `bars_cache_2024_2026_adj.json` | Split-adjusted bars — **the source of truth** | No (gitignored) |
 | `bars_cache_2024_2026_adj.manifest.json` | sha256 provenance for the adjusted cache (issue #5) | No (gitignored) |
+| `bars_cache_2016_2026.json` | Raw Alpaca bars, Jan 2016–Dec 2026 (issue #47) | No — on the `data/caches` branch |
+| `bars_cache_2016_2026_adj.json` | Split-adjusted bars, Jan 2016–Dec 2026 (issue #47) | No — on the `data/caches` branch |
+| `bars_cache_2016_2026_adj.manifest.json` | sha256 provenance for the 2016 adjusted cache | No — on the `data/caches` branch |
+| `splits_detected_2016_2026.json` | Splits found in the 2016 fetch | No — on the `data/caches` branch |
 | `bars.db` | SQLite copy of the adjusted bars (issue #46) | No (gitignored) |
 | `splits_detected.json` | Splits found by `adjust_splits.py` | No (gitignored) |
 | `news_cache_2024_2026.json` | Cached news for the news gate | No (gitignored) |
@@ -125,3 +129,10 @@ still runs `cache_freshness.verify_or_exit` on the JSON cache (manifest
 check, issue #5) before loading bars from either source — a stale JSON
 means a stale DB, since the DB is built from that JSON. Rebuild the DB
 after regenerating the adjusted cache.
+
+## Tiingo slice storage (issue #47 Phase 2, undecided)
+
+The Tiingo pre-2016 slice is costly to re-fetch (500 unique
+symbols/month), so its home must be settled before the fetch runs —
+Git LFS or a GitHub Release asset. The choice is made in the Phase 2
+PR, not here: no Tiingo data exists yet (issue #64 nit 6).

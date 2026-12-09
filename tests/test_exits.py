@@ -3,9 +3,12 @@
 Fixture: flat bars (o=100, h=110, l=90, c=100) so ATR(14) = ATR(22) =
 $20. The position entered 2026-12-01 at $100 with stop $60. Bars run
 2026-11-12..12-09 unless a test says otherwise, so hold_days = 8 on
-the last bar. Positions may still carry a legacy `chand` field from
+the last bar. `now` is pinned to the day after the last bar in every
+decide() helper (issue #64), so the fixtures stay complete whatever
+day the suite runs. Positions may still carry a legacy `chand` field from
 before issue #30 removed the Chandelier exit; the shell ignores it.
 """
+import datetime
 import os
 import sys
 import unittest
@@ -15,6 +18,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import trade
 from helpers import bar, date_range, flat_bars, stock_position
+
+
+def _now_after(bars):
+    """A `now` one day after the last fixture bar (12:00 UTC).
+
+    evaluate_exits() treats a bar dated today as in-progress, so a
+    fixture whose last bar is dated today loses its close-based exits.
+    Pinning `now` to the day after the last bar keeps every fixture
+    bar complete no matter which day the suite runs — the 2026-12-09
+    fixtures failed on Dec 9 UTC before this (issue #64).
+    """
+    last = bars[-1]['t'][:10]
+    d = datetime.date.fromisoformat(last) + datetime.timedelta(days=1)
+    return datetime.datetime(d.year, d.month, d.day, 12, 0,
+                             tzinfo=datetime.timezone.utc)
 
 
 def bars_with_last(last):
@@ -28,7 +46,8 @@ class TestStockExits(unittest.TestCase):
     def decide(self, pos=None, bars=None):
         pos = pos if pos is not None else stock_position()
         bars = bars if bars is not None else bars_with_last({})
-        return trade.evaluate_exits({'AAA': pos}, {'AAA': bars})
+        return trade.evaluate_exits({'AAA': pos}, {'AAA': bars},
+                                    now=_now_after(bars))
 
     def test_hold_updates_hold_days_only(self):
         decisions, updates = self.decide(bars=bars_with_last({'c': 101.0}))
@@ -162,8 +181,10 @@ class TestCryptoExits(unittest.TestCase):
     def decide(self, pos=None, last=None):
         pos = pos if pos is not None else crypto_pos()
         last = last if last is not None else {}
+        bars = crypto_bars(last)
         return trade.evaluate_exits({'BTC/USD': pos},
-                                    {'BTC/USD': crypto_bars(last)})
+                                    {'BTC/USD': bars},
+                                    now=_now_after(bars))
 
     def test_stop_gap(self):
         # No explicit stop recorded: default stop is entry * 0.95.
@@ -190,6 +211,21 @@ class TestCryptoExits(unittest.TestCase):
         d = decisions[0]
         self.assertEqual((d['action'], d['reason'], d['exit_px']),
                          ('EXIT', 'TP5', 106.0))
+
+    def test_take_profit_decision_is_date_robust(self):
+        # Issue #64: this fixture failed on Dec 9 UTC because the last
+        # bar was in-progress that day. The decision must not depend
+        # on the wall clock — same exit for a `now` just after the
+        # fixture and a year later.
+        pos, bars = crypto_pos(), crypto_bars({'c': 106.0})
+        for day in ('2026-12-10', '2027-12-10'):
+            n = datetime.datetime.fromisoformat(day).replace(
+                hour=12, tzinfo=datetime.timezone.utc)
+            decisions, _ = trade.evaluate_exits(
+                {'BTC/USD': pos}, {'BTC/USD': bars}, now=n)
+            d = decisions[0]
+            self.assertEqual((d['action'], d['reason'], d['exit_px']),
+                             ('EXIT', 'TP5', 106.0))
 
     def test_hold(self):
         decisions, _ = self.decide()

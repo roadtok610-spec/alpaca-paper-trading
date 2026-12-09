@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fetch pre-2020 daily bars from Tiingo and normalize them to the Alpaca
+"""Fetch pre-2016 daily bars from Tiingo and normalize them to the Alpaca
 cache format, so the existing backtesting pipeline can use them.
 
 Tiingo is the second data source (issue #47): Alpaca's free IEX feed only
-goes back to 2020-07-27, so pre-2020 history comes from Tiingo's free
+goes back to 2016-01-04, so pre-2016 history comes from Tiingo's free
 Starter plan (30+ years of EOD data).
 
 Endpoint: GET https://api.tiingo.com/tiingo/daily/{ticker}/prices
@@ -27,7 +27,7 @@ backtest_walkforward_combined.precompute() can read it unchanged.
   verify_overlap().
 - adjClose/adjOpen/etc. are NEVER used: they are split- AND dividend-
   adjusted, and mixing dividend-adjusted Tiingo bars with Alpaca's
-  split-only-adjusted bars would break the seam at Jul 2020.
+  split-only-adjusted bars would break the seam at Jan 2016.
 
 Rate limits (free Starter): 50 requests/hour, 1,000/day, 500 unique
 symbols/month, 1 GB/month. The fetch loop enforces 50/hour (one request
@@ -57,8 +57,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.expanduser('~/TOOLS.md')
 UNIVERSE = os.path.join(HERE, 'universe.txt')
-RAW_CACHE = os.path.join(HERE, 'bars_cache_2010_2020_tiingo.json')
-ADJ_CACHE = os.path.join(HERE, 'bars_cache_2010_2020_tiingo_adj.json')
+RAW_CACHE = os.path.join(HERE, 'bars_cache_2010_2015_tiingo.json')
+ADJ_CACHE = os.path.join(HERE, 'bars_cache_2010_2015_tiingo_adj.json')
 PROGRESS = os.path.join(HERE, 'tiingo_fetch_progress.json')
 ALPACA_RAW = os.path.join(HERE, 'bars_cache_2024_2026.json')
 ALPACA_ADJ = os.path.join(HERE, 'bars_cache_2024_2026_adj.json')
@@ -68,11 +68,11 @@ TIINGO_BASE = 'https://api.tiingo.com/tiingo/daily'
 MIN_INTERVAL_S = 75.0
 # Free Starter: 500 unique symbols/month.
 SYMBOLS_PER_MONTH = 500
-# Pre-2020 window: from 2010-01-01 up to the Alpaca floor (2020-07-27).
+# Pre-2016 window: from 2010-01-01 up to the Alpaca floor (2016-01-04).
 START_DATE = '2010-01-01'
-END_DATE = '2020-07-26'
+END_DATE = '2015-12-31'
 # Overlap window for verification (Alpaca floor to the end of its cache).
-OVERLAP_START = '2020-07-27'
+OVERLAP_START = '2016-01-04'
 OVERLAP_END = '2026-12-04'
 
 
@@ -204,7 +204,7 @@ def symbols_to_fetch(universe_path=UNIVERSE, progress=None):
     """Symbols not yet fetched this month, in universe order. The
     universe file lists one symbol per line (BTC/USD and ETH/USD are
     crypto — Tiingo's EOD endpoint is equities only, so they are
-    skipped here; crypto has no pre-2020 Tiingo history in this
+    skipped here; crypto has no pre-2016 Tiingo history in this
     pipeline)."""
     done = set((progress or {}).get('done', []))
     out = []
@@ -280,7 +280,7 @@ def fetch_batch(token, limit=40, progress_path=PROGRESS,
 
 def verify_overlap(token, symbols=('AAPL', 'MSFT', 'SPY'), opener=None):
     """Live verification that the normalization is correct, on the
-    overlap window where Alpaca also has data (2020-07-27 to
+    overlap window where Alpaca also has data (2016-01-04 to
     2026-12-04). For each symbol: Tiingo raw closes must equal Alpaca
     raw closes, and Tiingo split-adjusted closes must equal Alpaca's
     split-adjusted closes. Prints the max abs difference for each and
@@ -324,14 +324,17 @@ def main():
     ap.add_argument('--limit', type=int, default=40,
                     help='symbols per fetch run (default 40)')
     args = ap.parse_args()
-    token = read_tiingo_token()
+    # The token is read only on the paths that need it (issue #64): a
+    # bare invocation prints help instead of raising when no token is
+    # configured.
     if args.verify:
-        ok = verify_overlap(token)
+        ok = verify_overlap(read_tiingo_token())
         print('OVERLAP %s' % ('OK' if ok else 'MISMATCH — do not trust '
                                             'the normalization'))
         return 0 if ok else 1
     if args.fetch:
-        fetched, capped = fetch_batch(token, limit=args.limit)
+        fetched, capped = fetch_batch(read_tiingo_token(),
+                                      limit=args.limit)
         print('fetched %d symbols this run%s' % (
             fetched, ' (monthly cap reached)' if capped else ''))
         return 0

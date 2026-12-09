@@ -100,7 +100,15 @@ class TestCryptoEntryDayGuard(unittest.TestCase):
     def decide(self, pos, last_bar):
         b = [bar(last_bar[0], o=last_bar[1], h=110.0, l=last_bar[2],
                  c=last_bar[3])]
-        return trade.evaluate_exits({'BTC/USD': pos}, {'BTC/USD': b})
+        # Issue #64: pin `now` to the day after the fixture bar so the
+        # bar is complete no matter which day the suite runs — the
+        # 2026-12-09 fixtures failed on Dec 9 UTC before this.
+        d = (datetime.date.fromisoformat(last_bar[0])
+             + datetime.timedelta(days=1))
+        now = datetime.datetime(d.year, d.month, d.day, 12, 0,
+                                tzinfo=datetime.timezone.utc)
+        return trade.evaluate_exits({'BTC/USD': pos}, {'BTC/USD': b},
+                                    now=now)
 
     def test_acceptance_entry_day_holds_then_exits(self):
         # End to end through the real fill path: buy today, +6% close
@@ -148,6 +156,22 @@ class TestCryptoEntryDayGuard(unittest.TestCase):
         d = decisions[0]
         self.assertEqual((d['action'], d['reason'], d['exit_px']),
                          ('EXIT', 'TP5', 106.0))
+
+    def test_legacy_decision_is_date_robust(self):
+        # Issue #64: same wall-clock independence as the TP5 test in
+        # test_exits.py — a legacy position (no entry_date) must exit
+        # TP5 whether `now` is just after the fixture or a year later.
+        pos = crypto_position()
+        del pos['entry_date']
+        b = [bar('2026-12-09', o=100.0, h=110.0, l=96.0, c=106.0)]
+        for day in ('2026-12-10', '2027-12-10'):
+            n = datetime.datetime.fromisoformat(day).replace(
+                hour=12, tzinfo=datetime.timezone.utc)
+            decisions, _ = trade.evaluate_exits(
+                {'BTC/USD': pos}, {'BTC/USD': b}, now=n)
+            d = decisions[0]
+            self.assertEqual((d['action'], d['reason'], d['exit_px']),
+                             ('EXIT', 'TP5', 106.0))
 
     def test_bar_older_than_entry_date_holds(self):
         # Fill landed just after UTC midnight, before the new daily bar
