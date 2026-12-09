@@ -5,8 +5,13 @@ sim's exit order (gap -> touch -> TP5 -> TIME-21 -> TIME-10), and a
 fresh buy-shell must record no `chand` field. A legacy position that
 still carries a `chand` value is managed normally — the field is
 ignored, not treated as missing shell state.
+
+Bars run 2026-11-12..12-09, so hold_days = 8 on the last bar. `now`
+is pinned to the day after the last bar in decide() (issue #70), so
+the fixtures stay complete whatever day the suite runs.
 """
 import contextlib
+import datetime
 import io
 import os
 import sys
@@ -21,6 +26,22 @@ import trade
 from helpers import FakeState, bar, flat_bars, stock_position
 
 
+def _now_after(bars):
+    """A `now` one day after the last fixture bar (12:00 UTC).
+
+    evaluate_exits() treats a bar dated today as in-progress, so a
+    fixture whose last bar is dated today loses its close-based exits.
+    Pinning `now` to the day after the last bar keeps every fixture
+    bar complete no matter which day the suite runs — the 2026-12-09
+    fixtures failed on Dec 9 (hold_days 7, not 8) before this
+    (issue #70).
+    """
+    last = bars[-1]['t'][:10]
+    d = datetime.date.fromisoformat(last) + datetime.timedelta(days=1)
+    return datetime.datetime(d.year, d.month, d.day, 12, 0,
+                             tzinfo=datetime.timezone.utc)
+
+
 def bars_with_last(last):
     """28 flat bars 2026-11-12..12-09 with the last bar replaced."""
     b = flat_bars('2026-11-12', 28)
@@ -32,7 +53,8 @@ class TestNoChandelierExits(unittest.TestCase):
     def decide(self, pos=None, bars=None):
         pos = pos if pos is not None else stock_position()
         bars = bars if bars is not None else bars_with_last({})
-        return trade.evaluate_exits({'AAA': pos}, {'AAA': bars})
+        return trade.evaluate_exits({'AAA': pos}, {'AAA': bars},
+                                    now=_now_after(bars))
 
     def test_gap_through_old_chandelier_level_holds(self):
         # Was CHAND-GAP: open $65 is below the old ratcheted
@@ -75,6 +97,19 @@ class TestNoChandelierExits(unittest.TestCase):
     def test_updates_carry_hold_days_only(self):
         _, updates = self.decide(bars=bars_with_last({'c': 101.0}))
         self.assertEqual(updates, [('AAA', {'hold_days': 8})])
+
+    def test_hold_days_stable_across_now(self):
+        # Issue #70: the Dec-9 fixture failed on Dec 9 (hold_days 7)
+        # because the last bar counted as in-progress once its date
+        # became today. The pinned `now` keeps the count at 8 whatever
+        # day the suite runs.
+        bars = bars_with_last({})
+        for n in (_now_after(bars),
+                  datetime.datetime(2027, 12, 10, 12, 0,
+                                    tzinfo=datetime.timezone.utc)):
+            _, updates = trade.evaluate_exits(
+                {'AAA': stock_position()}, {'AAA': bars}, now=n)
+            self.assertEqual(updates, [('AAA', {'hold_days': 8})])
 
     def test_no_chandelier_reason_across_bar_sweep(self):
         # Sweep opens/lows/closes across the old Chandelier band:
