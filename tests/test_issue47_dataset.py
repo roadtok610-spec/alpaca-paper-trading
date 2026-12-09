@@ -3,7 +3,7 @@
 
 Offline, no network, no orders: the helpers are pure functions over
 synthetic data, and the constants pin the design (Alpaca floor
-2020-07-27, fetch from Jul 1 for warm-up, 2020 cache filenames, and
+2016-01-04, fetch from Jan 1 2016 for warm-up, 2016 cache filenames, and
 the published D1/V-A numbers the 2024-2026 slice must reproduce).
 The live fetch/simulate path is exercised by running the script
 itself, not by these tests.
