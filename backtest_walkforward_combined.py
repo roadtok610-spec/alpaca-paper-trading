@@ -291,8 +291,9 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       cost_model.CostModel) or None (default). When given, the buy-side
       and sell-side cost of every fill is computed from fill-time data
       — ATR(14)/price as sigma, trailing-60-day ADV, filled notional
-      and shares — and recorded on the closed position ('cost_buy',
-      'cost_trim', 'cost_sell', 'cost'). Costs are a DIAGNOSTIC
+      and shares, with the spread by position kind (issue #54: crypto
+      fills at the crypto half-spread) — and recorded on the closed
+      position ('cost_buy', 'cost_trim', 'cost_sell', 'cost'). Costs are a DIAGNOSTIC
       OVERLAY: they change no fill, no cash balance and no gross
       realized P&L, so a cost run reproduces its control run exactly
       and the re-score (net = gross - cost) isolates the cost effect.
@@ -351,15 +352,17 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
     n_cost_fallbacks = 0  # issue #32 only: fills that fell back to
                          # entry-ATR sigma or spread-only (missing ATR/ADV)
 
-    def _fill_cost(notional_, shares_, atr_pct_, adv_):
+    def _fill_cost(notional_, shares_, atr_pct_, adv_, kind='stock'):
         """One side's cost in dollars (issue #32). Counts a fallback
         when sigma or ADV is missing, so the impact term is dropped
-        rather than invented (see cost_model.side_cost_dollars)."""
+        rather than invented (see cost_model.side_cost_dollars).
+        `kind` is the position kind ('stock'/'crypto', issue #54):
+        crypto fills are charged the crypto half-spread."""
         nonlocal n_cost_fallbacks
         if atr_pct_ <= 0 or adv_ <= 0:
             n_cost_fallbacks += 1
         return side_cost_dollars(notional_, shares_, atr_pct_, adv_,
-                                 costs)
+                                 costs, kind=kind)
     gate_days = gate_checks = gate_passes = 0
     gate_vetoes = gate_unknowns = 0
     gate_log = []
@@ -430,7 +433,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                         pos['cost_trim'] = (pos.get('cost_trim', 0.0)
                                             + _fill_cost(trim_qty * c,
                                                          trim_qty,
-                                                         atr_pct_t, adv_t))
+                                                         atr_pct_t, adv_t,
+                                                         pos['kind']))
                     pos['qty'] -= trim_qty
                     pos['trimmed'] = True
                     events.append([d, sym, 'TRIM5', trim_qty, c,
@@ -473,7 +477,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                     atr_pct_exit = pos.get('atr_pct', 0.0)
                 adv_exit = trailing_adv_shares(syms[sym], dl, d)
                 cost_sell = _fill_cost(pos['qty'] * exit_px, pos['qty'],
-                                       atr_pct_exit, adv_exit)
+                                       atr_pct_exit, adv_exit, pos['kind'])
             else:
                 cost_sell = 0.0
             cost_total = (pos.get('cost_buy', 0.0)
@@ -604,7 +608,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                                and atr_d > 0 else 0.0)
                     adv = trailing_adv_shares(syms[sym], dates_of[sym],
                                               exec_date)
-                    cost_buy = _fill_cost(notional, qty, atr_pct, adv)
+                    cost_buy = _fill_cost(notional, qty, atr_pct, adv,
+                                          'crypto')
                 else:
                     atr_pct, cost_buy = 0.0, 0.0
                 positions[sym] = {'kind': 'crypto', 'qty': qty,
@@ -685,7 +690,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                 adv = trailing_adv_shares(syms[sym], dates_of[sym],
                                           exec_date)
                 positions[sym]['cost_buy'] = _fill_cost(notional, qty,
-                                                        atr_pct, adv)
+                                                        atr_pct, adv,
+                                                        'stock')
                 positions[sym]['atr_pct'] = atr_pct
             events.append([exec_date, sym, 'BUY', qty, open_px, notional,
                            0.0, exec_date, open_px, sc, 0.0, shrunk, sized])
