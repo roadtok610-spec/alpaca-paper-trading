@@ -24,18 +24,27 @@ a merge, and never merge straight to live.
 
 Run everything in a scratch worktree of `main` — NEVER in
 `~/workspace/alpaca` (the drivers write reports/CSVs into the tree they run
-in, and the live dir must not be disturbed). Copy the caches into the
-worktree first: the live dir's `bars_cache_2024_2026.json` (raw),
+in, and the live dir must not be disturbed). Before the gate, fetch
+`origin main` and record main HEAD — that is the gated HEAD. Create the
+worktree FROM that HEAD (`git worktree add <dir> <gated-HEAD>`) and record
+the worktree HEAD (`git -C <dir> rev-parse HEAD`); it must equal the gated
+HEAD — if it does not, stop, the worktree is not the HEAD that was
+recorded. Copy the caches into the worktree first: the live dir's
+`bars_cache_2024_2026.json` (raw),
 `bars_cache_2024_2026_adj.json`,
 `bars_cache_2024_2026_adj.manifest.json`, `splits_detected.json`, and
 `news_cache_2024_2026.json` (the combined driver loads it for the V2
 news-gated variant — without it the D1 driver crashes; helper review of
-PR #43, Dec 7). The drivers refuse to simulate without a verified
-adjusted cache — issues #24/#29. Delete the worktree when done.
+PR #43, Dec 7). The gate drivers refuse to simulate without a verified
+adjusted cache (`verify_or_exit`, issues #24/#29) — except
+`backtest_issue28.py`, which opens the adjusted cache file directly and
+never calls it. Its V-A run is covered only because the D1 row runs first
+in the same gate and verifies the same cache file; never run issue28
+standalone on an unverified cache. Delete the worktree when done.
 
 | Check | Command (in worktree, on main) | Pass condition |
 |---|---|---|
-| Unit suite | `python3 -m unittest discover -s tests -q` | exit 0 (215 tests at Dec 7; the count grows with PRs — the gate is exit 0, not the count) |
+| Unit suite | `python3 -m unittest discover -s tests -q` | exit 0 (274 tests at Dec 8; the count grows with PRs — the gate is exit 0, not the count) |
 | D1 walk-forward | `python3 backtest_walkforward_combined.py` | generated report headline: D1 end **$2,613.04**, realized **+$613.91**, **1,078** buys; generated `backtest-walkforward-2026-12-05-combined-d1-trades.csv` byte-identical to the committed one (helper review of PR #43, Dec 7: `backtest_walkforward.py --simulate` is the LEGACY sim — realized −$72.87, 26 buys — and `backtest-walkforward-2024-2026-trades.csv` is its 57-line log, not D1's) |
 | V-A / V-AB | `python3 backtest_issue28.py` | exit 0 — the script asserts D1 reproduction (end ±0.05, realized ±1.0, buys exact, TP5 = 491 exact) and V-A: end **$3,298.14**, realized **+$1,322.04**, **1,029** buys |
 | 13612W diagnostic | `python3 backtest_issue31_13612w.py` | exit 0 — asserts D1 reproduction plus knob checks (treatment bought, all mom > 0, all closes > MA200, buy set differs from D1); printed line: 13612W end **$3,511.78**, realized **+$1,510.60**, **1,018** buys |
@@ -55,15 +64,27 @@ PR review covers it; the daily gate covers the live system.
 
 ## Release steps (only when the gate passes)
 
-1. Fetch `origin main` and record main HEAD.
-2. If main HEAD moved DURING the regression run, do NOT pull — log "main
-   moved during regression, deferred to tomorrow's release" and stop. A
-   release covers exactly the HEAD that was gated, nothing newer.
-3. If live HEAD already equals main HEAD, there is nothing new to release:
-   log "no new changes since last release" and stop.
-4. Pull the live checkout: `git fetch origin main`, then
-   `git merge --ff-only origin/main` in `~/workspace/alpaca`. Verify it is
-   still on `main` and record the new HEAD.
+1. Re-fetch `origin main` after the gate. If origin/main HEAD differs from
+   the gated HEAD recorded before the gate, main moved during the
+   regression: do NOT pull — log "main moved during regression, deferred to
+   tomorrow's release" and stop. A release covers exactly the HEAD that was
+   gated, nothing newer.
+2. If live HEAD already equals the gated HEAD, there is nothing new to
+   release: log "no new changes since last release" and stop.
+3. Check the live checkout is clean enough to pull: run
+   `git status --porcelain` in `~/workspace/alpaca`. The only acceptable
+   entries are the hourly cron's own writes — modified or untracked files
+   under `journal/`, and the untracked `splits_detected.json` the cache
+   build leaves behind. (Gitignored runtime files — `state.json`, caches —
+   do not show in `git status` at all.) Any staged change, or any modified
+   tracked file outside `journal/`, means the live checkout has local
+   edits: STOP, do not pull, report as a block. If the pull itself then
+   refuses, the same applies — never force it.
+4. Pull the live checkout to exactly the gated HEAD: `git fetch origin
+   main`, then `git merge --ff-only <gated-HEAD>` in `~/workspace/alpaca`
+   — merge the recorded HEAD, not bare `origin/main`, so a merge that
+   landed after the gate cannot slip in. Verify it is still on `main` and
+   record the new HEAD.
 5. Run the live suite in `~/workspace/alpaca`:
    `python3 -m unittest discover -s tests -q` — must exit 0.
 6. Verify `state.json` is untouched by the pull: snapshot positions, cash,
