@@ -34,7 +34,7 @@ Cap-4 variants are a dose-response, not decision-driving. The live
 system is V-A, so the V-A comparison decides.
 ## Results
 
-<!-- appended by backtest_issue44_uncapped.py -->
+<!-- written by backtest_issue44_uncapped.py; re-running replaces this section -->
 ### Headline (full window Jan 2024 – Dec 2026; the only difference within each family is max buys/day)
 
 | Variant | End | Realized | PF | Max DD | Buys | Win rate |
@@ -52,5 +52,5 @@ V-A-uncapped vs V-A-capped: realized Δ $-482.32 (band −$100), PF Δ -0.06 (ba
 
 **Verdict: REJECT — keep the cap.**
 
-Trade logs: `backtest-issue44-va-capped-trades.csv`, `backtest-issue44-va-uncapped-trades.csv`. Unit tests: `tests/test_issue44_uncapped.py`.
+Trade logs: `backtest-issue44-d1-capped-trades.csv`, `backtest-issue44-d1-cap4-trades.csv`, `backtest-issue44-d1-uncapped-trades.csv`, `backtest-issue44-va-capped-trades.csv`, `backtest-issue44-va-uncapped-trades.csv`. Unit tests: `tests/test_issue44_uncapped.py`.
 

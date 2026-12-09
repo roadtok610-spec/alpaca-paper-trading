@@ -31,7 +31,9 @@ published numbers; if either does not, nothing is trusted and the script
 exits non-zero before trusting any variant result.
 
 Pure simulation: places NO orders, reads only the local split-adjusted
-bars cache. Writes V-A trade logs + appends results to the report.
+bars cache. Writes V-A + D1 trade logs and rewrites the report's
+Results section — re-running replaces the section, never appends a
+duplicate (helper re-review of PR #45, nit 1).
 """
 import json
 import os
@@ -100,6 +102,87 @@ def max_buys_in_a_day(res):
     return max(counts.values()) if counts else 0
 
 
+# Trade logs shipped with the report, in the order they are listed
+# there. D1 logs were missing from PR #45 (only the two V-A logs
+# shipped); helper re-review of PR #45, nit 2.
+TRADE_LOG_NAMES = (
+    'backtest-issue44-d1-capped-trades.csv',
+    'backtest-issue44-d1-cap4-trades.csv',
+    'backtest-issue44-d1-uncapped-trades.csv',
+    'backtest-issue44-va-capped-trades.csv',
+    'backtest-issue44-va-uncapped-trades.csv',
+)
+
+
+def write_trade_logs(here, logs):
+    """Write [(filename, events)] trade logs via bw.write_tradelog."""
+    for filename, events in logs:
+        bw.write_tradelog(os.path.join(here, filename), events)
+
+
+def render_results(rows, d_real, d_pf, d_dd, verdict):
+    """Render the report's Results section text (ends with a blank
+    line, matching the section the original driver appended)."""
+    lines = []
+    lines.append('## Results')
+    lines.append('')
+    lines.append('<!-- written by backtest_issue44_uncapped.py; re-running '
+                 'replaces this section -->')
+    lines.append('### Headline (full window Jan 2024 – Dec 2026; the only '
+                 'difference within each family is max buys/day)')
+    lines.append('')
+    lines.append('| Variant | End | Realized | PF | Max DD | Buys | Win rate |')
+    lines.append('|---|---:|---:|---:|---:|---:|---:|')
+    for label, s in rows:
+        lines.append('| %s | $%.2f | $%+.2f | %.2f | %.2f%% | %d | %.1f%% |'
+                     % (label, s['end_val'], s['realized'], s['pf'],
+                        s['max_dd'] * 100, s['n_buys'],
+                        s['win_rate'] * 100))
+    lines.append('')
+    lines.append('### Verdict (pre-registered rule, issue #44)')
+    lines.append('')
+    lines.append('V-A-uncapped vs V-A-capped: realized Δ $%+.2f (band '
+                 '−$%.0f), PF Δ %+.2f (band −%.2f), max-DD Δ %+.2fpts '
+                 '(band +%.0fpts).' % (d_real, ADOPT_REALIZED_SLACK,
+                                       d_pf, ADOPT_PF_SLACK,
+                                       d_dd * 100, ADOPT_DD_SLACK * 100))
+    lines.append('')
+    lines.append('**Verdict: %s.**' % verdict)
+    lines.append('')
+    lines.append('Trade logs: ' + ', '.join('`%s`' % name
+                                            for name in TRADE_LOG_NAMES)
+                 + '. Unit tests: `tests/test_issue44_uncapped.py`.')
+    lines.append('')
+    return '\n'.join(lines) + '\n'
+
+
+def write_report(path, section):
+    """Write the Results section into the report, replacing any
+    previous Results section instead of appending a fresh one on
+    every run (helper re-review of PR #45, nit 1: the old driver
+    appended, so a re-run left two Results sections and the reviewer
+    had to strip one before comparing). The preamble before the
+    first '## Results' heading is kept byte-for-byte; if the report
+    has no Results section yet, the section is appended after a
+    blank line."""
+    existing = ''
+    if os.path.exists(path):
+        with open(path) as f:
+            existing = f.read()
+    idx = existing.find('## Results')
+    if idx == -1:
+        head = existing
+        if head and not head.endswith('\n'):
+            head += '\n'
+        if head:
+            head += '\n'
+        text = head + section
+    else:
+        text = existing[:idx] + section
+    with open(path, 'w') as f:
+        f.write(text)
+
+
 def main():
     verify_or_exit(bw.CACHE)
     with open(bw.CACHE) as f:
@@ -145,12 +228,16 @@ def main():
            % (max_buys_in_a_day(va),
               max_buys_in_a_day(variants['V-A-uncapped'][0])))
 
-    bw.write_tradelog(
-        os.path.join(HERE, 'backtest-issue44-va-capped-trades.csv'),
-        va['events'])
-    bw.write_tradelog(
-        os.path.join(HERE, 'backtest-issue44-va-uncapped-trades.csv'),
-        variants['V-A-uncapped'][0]['events'])
+    write_trade_logs(HERE, [
+        ('backtest-issue44-d1-capped-trades.csv', d1['events']),
+        ('backtest-issue44-d1-cap4-trades.csv',
+         variants['D1-cap4'][0]['events']),
+        ('backtest-issue44-d1-uncapped-trades.csv',
+         variants['D1-uncapped'][0]['events']),
+        ('backtest-issue44-va-capped-trades.csv', va['events']),
+        ('backtest-issue44-va-uncapped-trades.csv',
+         variants['V-A-uncapped'][0]['events']),
+    ])
 
     # Verdict per the pre-registered rule (issue #44).
     s_unc = variants['V-A-uncapped'][1]
@@ -161,38 +248,8 @@ def main():
             ('D1-uncapped', variants['D1-uncapped'][1]),
             ('V-A-capped', s_va), ('V-A-cap4', variants['V-A-cap4'][1]),
             ('V-A-uncapped', s_unc)]
-    lines = []
-    lines.append('## Results')
-    lines.append('')
-    lines.append('<!-- appended by backtest_issue44_uncapped.py -->')
-    lines.append('### Headline (full window Jan 2024 – Dec 2026; the only '
-                 'difference within each family is max buys/day)')
-    lines.append('')
-    lines.append('| Variant | End | Realized | PF | Max DD | Buys | Win rate |')
-    lines.append('|---|---:|---:|---:|---:|---:|---:|')
-    for label, s in rows:
-        lines.append('| %s | $%.2f | $%+.2f | %.2f | %.2f%% | %d | %.1f%% |'
-                     % (label, s['end_val'], s['realized'], s['pf'],
-                        s['max_dd'] * 100, s['n_buys'],
-                        s['win_rate'] * 100))
-    lines.append('')
-    lines.append('### Verdict (pre-registered rule, issue #44)')
-    lines.append('')
-    lines.append('V-A-uncapped vs V-A-capped: realized Δ $%+.2f (band '
-                 '−$%.0f), PF Δ %+.2f (band −%.2f), max-DD Δ %+.2fpts '
-                 '(band +%.0fpts).' % (d_real, ADOPT_REALIZED_SLACK,
-                                       d_pf, ADOPT_PF_SLACK,
-                                       d_dd * 100, ADOPT_DD_SLACK * 100))
-    lines.append('')
-    lines.append('**Verdict: %s.**' % verdict)
-    lines.append('')
-    lines.append('Trade logs: `backtest-issue44-va-capped-trades.csv`, '
-                 '`backtest-issue44-va-uncapped-trades.csv`. Unit tests: '
-                 '`tests/test_issue44_uncapped.py`.')
-    lines.append('')
-    with open(REPORT, 'a') as f:
-        f.write('\n'.join(lines) + '\n')
-    bw.log('report appended to %s' % REPORT)
+    write_report(REPORT, render_results(rows, d_real, d_pf, d_dd, verdict))
+    bw.log('report written to %s' % REPORT)
 
     for label, s in rows:
         print('%s end $%.2f realized $%.2f pf %.2f dd %.2f%% buys %d'

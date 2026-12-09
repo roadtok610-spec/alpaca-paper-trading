@@ -16,10 +16,13 @@ Run: python3 -m unittest tests.test_issue44_uncapped -v
 import datetime
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from backtest_issue44_uncapped import compute_verdict
+from backtest_issue44_uncapped import (
+    TRADE_LOG_NAMES, compute_verdict, render_results, write_report,
+    write_trade_logs)
 from backtest_walkforward_combined import (
     _atr_map, _chand_map, _ma_map, simulate)
 
@@ -121,6 +124,87 @@ class TestVerdictDrawdownBand(unittest.TestCase):
         adopt, d_real, d_pf, d_dd = compute_verdict(s_va, s_unc)
         self.assertTrue(adopt)
         self.assertAlmostEqual(d_dd, 0.02, places=4)
+
+
+def _fake_rows():
+    s = {'end_val': 3000.0, 'realized': 1000.0, 'pf': 1.10,
+         'max_dd': -0.25, 'n_buys': 100, 'win_rate': 0.5}
+    return [('D1-capped', s), ('V-A-uncapped', s)]
+
+
+class TestReportWrite(unittest.TestCase):
+    """write_report must replace the Results section on a re-run,
+    never append a duplicate (helper re-review of PR #45, nit 1:
+    the old driver appended, so a re-run left two Results sections
+    and the reviewer had to strip one before comparing)."""
+
+    def test_rerun_replaces_results_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\nSome design text.\n## Results\n\n'
+                        'STALE MARKER — old section.\n')
+            section = render_results(_fake_rows(), -482.32, -0.06, 0.1369,
+                                     'REJECT — keep the cap')
+            write_report(path, section)
+            write_report(path, section)  # second run: must not duplicate
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('STALE MARKER', text)
+            self.assertIn('# Preamble\n\nSome design text.\n', text)
+            self.assertIn('**Verdict: REJECT — keep the cap.**', text)
+            self.assertIn('realized Δ $-482.32', text)
+
+    def test_appends_when_no_results_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\nSome design text.\n')
+            write_report(path, render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap'))
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertTrue(text.startswith('# Preamble\n\nSome design text.\n'))
+
+
+def _fake_events():
+    return [('2024-01-02', 'AAA', 'BUY', 2.0, 100.0, 200.0, 0.0,
+             '2024-01-02', 100.0, 5, 0.0, False, 200.0),
+            ('2024-01-05', 'AAA', 'SELL', 2.0, 105.0, 210.0, 10.0,
+             '2024-01-02', 100.0, 5, 0.5, False, 200.0)]
+
+
+class TestTradeLogWriting(unittest.TestCase):
+    """write_trade_logs must ship every log in TRADE_LOG_NAMES,
+    including the three D1 logs that PR #45 omitted (helper
+    re-review of PR #45, nit 2)."""
+
+    def test_d1_logs_are_in_the_shipped_list(self):
+        self.assertIn('backtest-issue44-d1-capped-trades.csv',
+                      TRADE_LOG_NAMES)
+        self.assertIn('backtest-issue44-d1-cap4-trades.csv',
+                      TRADE_LOG_NAMES)
+        self.assertIn('backtest-issue44-d1-uncapped-trades.csv',
+                      TRADE_LOG_NAMES)
+        self.assertEqual(len(TRADE_LOG_NAMES), 5)
+
+    def test_writes_all_five_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            events = _fake_events()
+            write_trade_logs(d, [(name, events)
+                                 for name in TRADE_LOG_NAMES])
+            for name in TRADE_LOG_NAMES:
+                path = os.path.join(d, name)
+                self.assertTrue(os.path.exists(path), name)
+                with open(path) as f:
+                    lines = f.read().strip().split('\n')
+                self.assertEqual(len(lines), 3)  # header + 2 events
+                self.assertTrue(lines[0].startswith('date,symbol,action'))
+                self.assertIn('AAA', lines[1])
+                self.assertIn('SELL', lines[2])
 
 
 if __name__ == '__main__':
