@@ -702,7 +702,28 @@ def write_report(res, cache):
             f'The headline — {total_ret_pct:+.2f}% final value — is fully '
             f'realized: no positions remain open at the end of the window. ')
     record_word = ('negative' if vd['realized_closed'] < 0 else 'positive')
-    if vd['realized_closed'] < 0 and total_ret_pct > 0:
+    if not open_pos:
+        # Fully realized (issue #57): the headline IS the realized
+        # record and nothing is open, so the fallback's "diverge" and
+        # "capital sits in open positions" both contradict this
+        # paragraph. State the agreement instead, with the takeaway
+        # keyed to the sign of the realized record.
+        if vd['realized_closed'] < 0:
+            finding = (f'The headline and the realized record agree: every '
+                       f'position is closed, so the result is entirely the '
+                       f'trading record{quiet} — the rules as written lose '
+                       f'money by trading. That is the single most '
+                       f'important finding: the system needs a better '
+                       f'entry score and exit discipline, not a longer '
+                       f'holding period.')
+        else:
+            finding = (f'The headline and the realized record agree: every '
+                       f'position is closed, so the result is entirely the '
+                       f'trading record{quiet} — the rules as written make '
+                       f'money by trading. That is the single most '
+                       f'important finding: the gain was earned by '
+                       f'trading, not borrowed from open positions.')
+    elif vd['realized_closed'] < 0 and total_ret_pct > 0:
         finding = (f'In other words the rules as written do not make money '
                    f'by trading; that {total_ret_pct:+.2f}% gain comes from '
                    f'NOT selling — there is no time stop, so capital sits '
