@@ -117,6 +117,9 @@ STALE_STRINGS = ('+19.40%', '20 closed positions', '-$145.12', 'LLY',
 class Issue35TestCase(unittest.TestCase):
     def _report_text(self, with_open):
         res, cache = _fake_res(with_open)
+        return self._report_text_res(res, cache)
+
+    def _report_text_res(self, res, cache):
         with tempfile.TemporaryDirectory() as tmp:
             report = os.path.join(tmp, 'report.md')
             tradelog = os.path.join(tmp, 'trades.csv')
@@ -174,6 +177,40 @@ class Issue35TestCase(unittest.TestCase):
         self.assertIn('fully realized', section)
         self.assertIn('no positions remain open', section)
         self.assertNotIn('UNREALIZED', section)
+        # Issue #57: the old fallback branch contradicted the paragraph
+        # it sat in — the headline IS the realized record here, and no
+        # capital sits in open positions because none are open.
+        self.assertIn('agree', section)
+        self.assertIn('lose money by trading', section)
+        self.assertNotIn('diverge', section)
+        self.assertNotIn('capital sits in open positions', section)
+        for stale in STALE_STRINGS:
+            self.assertNotIn(stale, section)
+
+    def test_verdict_narrative_fully_realized_positive_branch(self):
+        res, cache = _fake_res(False)
+        # Flip the closed legs positive: realized +$300.00, end value
+        # $2,300.00 (+15.00%) — the positive fully-realized case.
+        for c, realized in zip(res['closed'], (50.0, 100.0, 150.0)):
+            c['realized'] = realized
+            c['R'] = abs(c['R'])
+        for e, realized in zip(
+                [e for e in res['events']
+                 if e[2] in ('STOP', 'STOP-GAP')],
+                (50.0, 100.0, 150.0)):
+            e[6] = realized
+        res['end_val'] = 2300.0
+        res['cash'] = 2300.0
+        res['equity_curve'] = [(d, 2300.0 if v == 1800.0 else v)
+                                for d, v in res['equity_curve']]
+        section = self._verdict_section(self._report_text_res(res, cache))
+        self.assertIn('fully realized', section)
+        self.assertIn('no positions remain open', section)
+        self.assertNotIn('UNREALIZED', section)
+        self.assertIn('agree', section)
+        self.assertIn('make money by trading', section)
+        self.assertNotIn('diverge', section)
+        self.assertNotIn('capital sits in open positions', section)
         for stale in STALE_STRINGS:
             self.assertNotIn(stale, section)
 
