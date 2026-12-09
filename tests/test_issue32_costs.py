@@ -42,6 +42,16 @@ $105 close (trim half at +5%), then a fall to a $90 STOP-ATR exit:
         true range is 5 and ATR(14) stays 5 throughout.
 
 Run: python3 -m unittest tests.test_issue32_costs -v
+
+Crypto spread (issue #54): BTC/USD and ETH/USD are charged a
+separate 1.5bp half-spread (Aleti & Mizrach 2021: BTC/USD spot
+spreads average 0.0298%, ~1.5bp half) instead of the 5bp equity
+half-spread. The unit tests pin the kind dispatch and that the
+default model still charges crypto at the equity spread — that is
+what keeps the issue #32 driver reproducing its published numbers.
+The harness test uses a synthetic BTC/USD that buys at $100 and
+exits TP5 at $105, with hand-computed buy/sell costs under both
+models.
 """
 import datetime
 import math
@@ -52,8 +62,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backtest_walkforward_combined import _atr_map, _chand_map, simulate
 from backtest_walkforward_combined import summarize
-from cost_model import (BASE_MODEL, CostModel, side_cost_dollars,
-                        trailing_adv_shares)
+from cost_model import (BASE_MODEL, CRYPTO_SPREAD_MODEL, CostModel,
+                        side_cost_dollars, trailing_adv_shares)
 
 N_BARS = 40
 START = datetime.date(2024, 1, 1)
@@ -343,3 +353,162 @@ class TestCostTrim(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+# --- Crypto spread (issue #54) ----------------------------------------
+# Synthetic BTC/USD: flat $100 with a 5-point daily range (ATR 5),
+# score 5 on the decision day, +2/+3 to a $105 close -> TP5 exit.
+#   buy:  decision day index 25, executed at the next open ($100),
+#         fixed $100 notional -> qty 1.0. ATR(14) at the decision day
+#         is 5, so sigma = 5/100 = 0.05; ADV is 1000.
+#         buy cost (crypto model) = 100 * (0.00015 + 0.75 * 0.05 *
+#         sqrt(1/1000)).
+#   sell: close $105 on index 28 -> TP5 at $105, qty 1.0, notional
+#         $105. Prior-day ATR(14) is 5, so sigma = 5/105; ADV 1000.
+#         sell cost = 105 * (0.00015 + 0.75 * (5/105) * sqrt(1/1000)).
+#   realized: +$5. Under BASE_MODEL the same fills cost the 5bp
+#   equity spread instead — that is the pre-#54 behaviour the
+#   default preserves for issue #32 reproducibility.
+
+# Hand-computed expected crypto costs (independent arithmetic).
+EXP_CRYPTO_BUY = 100.0 * (0.00015 + 0.75 * 0.05
+                          * math.sqrt(1.0 / 1000.0))
+EXP_CRYPTO_SELL = 105.0 * (0.00015 + 0.75 * (5.0 / 105.0)
+                           * math.sqrt(1.0 / 1000.0))
+# Same fills at the 5bp equity half-spread.
+EXP_EQUITY_BUY = 100.0 * (0.0005 + 0.75 * 0.05
+                          * math.sqrt(1.0 / 1000.0))
+EXP_EQUITY_SELL = 105.0 * (0.0005 + 0.75 * (5.0 / 105.0)
+                           * math.sqrt(1.0 / 1000.0))
+
+
+class TestCryptoSpread(unittest.TestCase):
+    def test_crypto_fill_uses_crypto_spread(self):
+        self.assertAlmostEqual(
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0,
+                              CRYPTO_SPREAD_MODEL, kind='crypto'),
+            EXP_CRYPTO_BUY, places=6)
+
+    def test_stock_fill_uses_equity_spread(self):
+        self.assertAlmostEqual(
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0,
+                              CRYPTO_SPREAD_MODEL, kind='stock'),
+            EXP_EQUITY_BUY, places=6)
+        # Default kind is stock.
+        self.assertAlmostEqual(
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0,
+                              CRYPTO_SPREAD_MODEL),
+            EXP_EQUITY_BUY, places=6)
+
+    def test_base_model_keeps_crypto_at_equity_spread(self):
+        # The default preserves issue #32 behaviour: crypto charged
+        # at the equity spread, so the #32 driver still reproduces
+        # its published numbers.
+        self.assertAlmostEqual(
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0, BASE_MODEL,
+                              kind='crypto'),
+            EXP_EQUITY_BUY, places=6)
+
+    def test_unknown_kind_raises(self):
+        with self.assertRaises(ValueError):
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0,
+                              CRYPTO_SPREAD_MODEL, kind='forex')
+
+    def test_multiplier_carries_crypto_spread(self):
+        model_2x = CRYPTO_SPREAD_MODEL.with_multiplier(2.0)
+        self.assertEqual(model_2x.crypto_half_spread_bps, 1.5)
+        self.assertAlmostEqual(
+            side_cost_dollars(100.0, 1.0, 0.05, 1000.0, model_2x,
+                              kind='crypto'),
+            2.0 * EXP_CRYPTO_BUY, places=6)
+        # Equity side of the same model is unchanged by the crypto
+        # spread: still 5bp.
+        self.assertEqual(model_2x.half_spread_bps, 5.0)
+
+
+def build_pre_crypto():
+    """Synthetic BTC/USD: flat $100, +2/+3 to a $105 close (TP5),
+    then flat. Every true range is 5, so ATR(14) stays 5."""
+    dates = _dates()
+    spy_bars = [_bar(d, 100.0, 100.0, 100.0, 100.0) for d in dates]
+    closes = [100.0] * N_BARS
+    closes[27] = 102.0
+    closes[28] = 105.0   # TP5 at the close
+    btc_bars = [_bar(d, closes[i], closes[i] + 2.5, closes[i] - 2.5,
+                     closes[i]) for i, d in enumerate(dates)]
+    syms = {'SPY': spy_bars, 'BTC/USD': btc_bars}
+    spy_close = {b[0]: b[4] for b in spy_bars}
+    spy_open = {b[0]: b[1] for b in spy_bars}
+    _closes = [b[4] for b in spy_bars]
+    spy_ma5 = {dates[k]: sum(_closes[k - 4:k + 1]) / 5
+               for k in range(4, len(spy_bars))}
+    bar_of = {s: {b[0]: (b[1], b[2], b[3], b[4]) for b in bars}
+              for s, bars in syms.items()}
+    dates_of = {s: [b[0] for b in bars] for s, bars in syms.items()}
+    atr14_map = {s: _atr_map(bars, 14) for s, bars in syms.items()}
+    atr22_map = {s: _atr_map(bars, 22) for s, bars in syms.items()}
+    chand_map = {s: _chand_map(bars, atr22_map[s])
+                 for s, bars in syms.items()}
+    scores = {dates[DECISION_IDX]: [('BTC/USD', 5, 0.10)]}
+    return {'symbols': syms, 'spy_close': spy_close,
+            'spy_open': spy_open, 'spy_ma5': spy_ma5,
+            'bar_of': bar_of, 'dates_of': dates_of,
+            'atr14_map': atr14_map, 'atr22_map': atr22_map,
+            'chand_map': chand_map, 'scores_by_date': scores}
+
+
+def run_crypto(**kw):
+    pre = build_pre_crypto()
+    base = {'skip_over_cap': True, 'label': 'test-issue54',
+            'use_chand': False}
+    base.update(kw)
+    return simulate(pre, '2024-01-01', '2024-02-09', **base)
+
+
+class TestCryptoHarness(unittest.TestCase):
+    def test_crypto_control_has_zero_cost(self):
+        res = run_crypto()
+        self.assertEqual(len(res['closed']), 1)
+        c = res['closed'][0]
+        self.assertEqual(c['kind'], 'crypto')
+        self.assertEqual(c['reason'], 'TP5')
+        self.assertAlmostEqual(c['exit'], 105.0)
+        self.assertAlmostEqual(c['realized'], 5.0)
+        self.assertEqual(c['cost'], 0.0)
+        self.assertEqual(res['total_cost'], 0.0)
+
+    def test_crypto_run_charges_crypto_spread(self):
+        res = run_crypto(costs=CRYPTO_SPREAD_MODEL)
+        self.assertEqual(len(res['closed']), 1)
+        c = res['closed'][0]
+        self.assertEqual(c['kind'], 'crypto')
+        self.assertAlmostEqual(c['cost_buy'], EXP_CRYPTO_BUY, places=4)
+        self.assertAlmostEqual(c['cost_sell'], EXP_CRYPTO_SELL, places=4)
+        self.assertAlmostEqual(c['cost'], EXP_CRYPTO_BUY + EXP_CRYPTO_SELL,
+                               places=4)
+        self.assertAlmostEqual(res['total_cost'],
+                               EXP_CRYPTO_BUY + EXP_CRYPTO_SELL, places=4)
+        self.assertEqual(res['n_cost_fallbacks'], 0)
+        # The crypto spread is tighter than equity: the crypto fill
+        # costs less than the same fill at the equity spread.
+        self.assertLess(c['cost'], EXP_EQUITY_BUY + EXP_EQUITY_SELL)
+
+    def test_crypto_run_under_base_model_charges_equity_spread(self):
+        res = run_crypto(costs=BASE_MODEL)
+        self.assertEqual(len(res['closed']), 1)
+        c = res['closed'][0]
+        self.assertAlmostEqual(c['cost_buy'], EXP_EQUITY_BUY, places=4)
+        self.assertAlmostEqual(c['cost_sell'], EXP_EQUITY_SELL, places=4)
+
+    def test_crypto_cost_run_reproduces_control_gross_exactly(self):
+        ctrl = run_crypto()
+        cost = run_crypto(costs=CRYPTO_SPREAD_MODEL)
+        self.assertEqual(cost['end_val'], ctrl['end_val'])
+        self.assertEqual(cost['events'], ctrl['events'])
+        self.assertEqual([c['realized'] for c in cost['closed']],
+                         [c['realized'] for c in ctrl['closed']])
+        stress = run_crypto(
+            costs=CRYPTO_SPREAD_MODEL.with_multiplier(2.0))
+        self.assertAlmostEqual(stress['total_cost'],
+                               2.0 * cost['total_cost'], places=6)
+        self.assertEqual(stress['end_val'], cost['end_val'])

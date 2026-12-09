@@ -17,6 +17,11 @@ Pure functions, offline, no network, no orders. The harness calls
 side_cost_dollars() at each fill and records the result; it does not
 change fills, cash or gross realized P&L (diagnostic overlay — see
 backtest_walkforward_combined.simulate's `costs` parameter).
+
+Crypto fills (kind='crypto') are charged a separate half-spread
+(issue #54): BTC/USD and ETH/USD — the only crypto pairs in the book
+— trade far tighter than the 5bp equity half-spread, so the crypto
+value is sourced, not assumed (see BASE_CRYPTO_HALF_SPREAD_BPS).
 """
 import bisect
 import math
@@ -29,12 +34,35 @@ BASE_IMPACT_C = 0.75
 BASE_COMMISSION_PER_SIDE = 0.0
 ADV_WINDOW_BARS = 60  # trailing trading days for average daily volume
 
+# Crypto half-spread (issue #54, pre-registered on the issue before
+# any run): 1.5bp per side for BTC/USD and ETH/USD. Source: Aleti &
+# Mizrach (2021), "Bitcoin spot and futures market microstructure",
+# Journal of Futures Markets — BTC/USD spot bid-ask spreads average
+# 0.0298% (2.98bp full spread, ~1.5bp half) across Coinbase and
+# three other settlement spot exchanges, averaged over a multi-year
+# window including volatile periods.
+# https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163
+# Cross-checks sit below it (Kaiko Feb 2024: BTC-USD spreads on
+# Coinbase/Kraken/Bitstamp below 1bp full after the spot-ETF
+# approval; 30-day ETH/USD on Coinbase 0.52bp full), so 1.5bp half
+# is conservative, not a calm-day quote. It is NOT the CostModel
+# default: the default keeps crypto at the equity spread so the
+# issue #32 driver still reproduces its published numbers; the
+# issue #54 driver opts in with CRYPTO_SPREAD_MODEL.
+BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
+
 
 @dataclass(frozen=True)
 class CostModel:
     """One cost assumption. `multiplier` scales the whole per-side
-    cost: 1.0 is the base case, 2.0 is the 2x stress variant."""
+    cost: 1.0 is the base case, 2.0 is the 2x stress variant.
+    `crypto_half_spread_bps` is the half-spread charged on crypto
+    fills (kind='crypto'); it defaults to the equity half-spread,
+    which is the pre-#54 behaviour — issue #32's published numbers
+    were computed with crypto at equity spreads, and the default
+    keeps that driver reproducible."""
     half_spread_bps: float = BASE_HALF_SPREAD_BPS
+    crypto_half_spread_bps: float = BASE_HALF_SPREAD_BPS
     impact_c: float = BASE_IMPACT_C
     commission_per_side: float = BASE_COMMISSION_PER_SIDE
     multiplier: float = 1.0
@@ -43,12 +71,18 @@ class CostModel:
         """Same model with costs scaled by `multiplier` (stress test)."""
         return CostModel(
             half_spread_bps=self.half_spread_bps,
+            crypto_half_spread_bps=self.crypto_half_spread_bps,
             impact_c=self.impact_c,
             commission_per_side=self.commission_per_side,
             multiplier=multiplier)
 
 
 BASE_MODEL = CostModel()
+
+# Issue #54 model: equity fills at the 5bp half-spread, crypto fills
+# at the sourced 1.5bp half-spread.
+CRYPTO_SPREAD_MODEL = CostModel(
+    crypto_half_spread_bps=BASE_CRYPTO_HALF_SPREAD_BPS)
 
 
 def trailing_adv_shares(bars, dates, fill_date, window=ADV_WINDOW_BARS):
@@ -63,7 +97,8 @@ def trailing_adv_shares(bars, dates, fill_date, window=ADV_WINDOW_BARS):
     return sum(vols) / len(vols)
 
 
-def side_cost_dollars(notional, shares, atr_pct, adv_shares, model):
+def side_cost_dollars(notional, shares, atr_pct, adv_shares, model,
+                      kind='stock'):
     """Cost in dollars of one side (one fill) of a trade.
 
     notional: dollars filled; shares: shares filled; atr_pct: ATR(14)
@@ -72,10 +107,20 @@ def side_cost_dollars(notional, shares, atr_pct, adv_shares, model):
     ADV (or non-positive shares / sigma) charges spread only — the
     impact term needs a volume to be defined, so it is dropped rather
     than invented.
+    kind: 'stock' or 'crypto' — crypto fills are charged the model's
+    crypto half-spread (issue #54), equity fills the equity
+    half-spread. Any other kind raises ValueError rather than
+    silently mispricing the fill.
     """
     if notional <= 0 or shares <= 0:
         return 0.0
-    spread = notional * (model.half_spread_bps / 10000.0)
+    if kind == 'crypto':
+        half_spread_bps = model.crypto_half_spread_bps
+    elif kind == 'stock':
+        half_spread_bps = model.half_spread_bps
+    else:
+        raise ValueError(f"unknown position kind {kind!r}")
+    spread = notional * (half_spread_bps / 10000.0)
     impact = 0.0
     if atr_pct > 0 and adv_shares > 0:
         impact_frac = (model.impact_c * atr_pct
