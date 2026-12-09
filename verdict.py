@@ -252,3 +252,31 @@ def rescore_trades_csv(path, start_cash, end_val, trading_days):
         'days_in_market_frac': days_in_market / n_days if n_days else 0.0,
         'residual': 0.0,
     }
+
+
+def classify_cost_verdict(d1_base, d1_2x, va_base, va_2x):
+    """SURVIVES / MARGINAL / DOES NOT SURVIVE for a cost re-score.
+
+    The issue #32 verdict rules, verbatim from
+    `backtest-issue32-costs.md:82-86` — the report the driver appends
+    results to. Issue #32 itself never stated these thresholds (the
+    gap issue #60 corrects: PR #55's body claimed they had been
+    pre-registered in issue #32 itself). This function is their
+    canonical home, so a later report cannot restate them from memory:
+    call it instead of copying the thresholds into a driver.
+
+    - SURVIVES if net realized P&L > 0 for both D1 and V-A at the
+      base case AND at the 2x stress.
+    - MARGINAL if net realized P&L > 0 at the base case but <= 0 at
+      the 2x stress for either variant.
+    - DOES NOT SURVIVE if net realized P&L <= 0 at the base case
+      for either variant.
+
+    Arguments are net realized P&L in dollars: D1 base, D1 2x stress,
+    V-A base, V-A 2x stress. Exactly 0 counts as <= 0.
+    """
+    if d1_base <= 0 or va_base <= 0:
+        return 'DOES NOT SURVIVE'
+    if d1_2x <= 0 or va_2x <= 0:
+        return 'MARGINAL'
+    return 'SURVIVES'

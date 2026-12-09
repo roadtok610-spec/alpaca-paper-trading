@@ -10,7 +10,13 @@ Diagnostic re-score of D1 and V-A, full window Jan 1, 2024 – Dec 4, 2026, same
 - **Scope:** BTC/USD and ETH/USD only — the only two crypto pairs in the book (80 D1 / 82 V-A closed crypto positions).
 - **Caveat:** this is the quoted top-of-book spread. Alpaca routes crypto orders to market makers and publishes no spread figure, so a routed retail fill may pay more than top-of-book; spreads also widen to 5–10bp full in volatile periods. The 2x stress variant (3bp crypto half) partially covers that.
 
-## Verdict (against the issue #32 pre-registered rules)
+## Verdict (issue #32 rules, as stated in backtest-issue32-costs.md:82-86)
+
+The rules were written in that report before any cost run; issue #32 itself never stated them (see issue #60). Applied here:
+
+- **SURVIVES** if net realized P&L > 0 for both D1 and V-A at the base case AND at the 2x stress.
+- **MARGINAL** if net realized P&L > 0 at the base case but ≤ 0 at the 2x stress for either variant.
+- **DOES NOT SURVIVE** if net realized P&L ≤ 0 at the base case for either variant.
 
 **SURVIVES.** Net realized P&L at the base case: D1 $+362.72, V-A $+1,084.21; at the 2x stress: D1 $+111.54, V-A $+846.39.
 
