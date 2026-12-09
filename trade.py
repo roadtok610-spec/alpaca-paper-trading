@@ -602,9 +602,10 @@ def exits_cmd(execute=False):
 
     Prints one line per position (HOLD/EXIT + reason), updates the stored
     hold_days in state.json (and prunes any legacy `chand` key left from
-    before the Chandelier exit was removed, issue #30), and — with
-    --execute — places the exit sells (and records ATR-stop exits for
-    the loser bench). Without --execute nothing is sold.
+    before the Chandelier exit was removed, issue #30, from every
+    position on every run — issue #59), and — with --execute — places
+    the exit sells (and records ATR-stop exits for the loser bench).
+    Without --execute nothing is sold.
     """
     state = load_state()
     positions = state.get('positions', {})
@@ -618,10 +619,13 @@ def exits_cmd(execute=False):
         if pos.get('hold_days') != upd['hold_days']:
             pos.update(upd)
             changed = True
+    for pos in state['positions'].values():
         if 'chand' in pos:
-            # Legacy key (issue #38): the stored level is inert since
-            # the Chandelier exit was removed, so drop it when the
-            # position record is touched.
+            # Legacy key (issues #38, #59): the stored level is inert
+            # since the Chandelier exit was removed, so drop it from
+            # every position on every run. Pruning only inside the
+            # update loop left entry-day positions — which get no
+            # update — carrying the key one extra run.
             del pos['chand']
             changed = True
     if changed:
