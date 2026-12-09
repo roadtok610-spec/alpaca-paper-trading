@@ -136,6 +136,11 @@ def main():
         spy_closes = [x['c'] for x in spy_bars]
         day_chg = (spy_closes[-1] / spy_closes[-2] - 1) * 100 \
             if len(spy_closes) >= 2 else 0.0
+        # Weak-gate semantic (issue #58, nit 1): the LIVE close — the
+        # in-progress bar's partial close — against the MA5 of the last
+        # 25 COMPLETED bars. A today's-move readout, not a close-based
+        # statistic: it can flip intraday, and it is deliberately not
+        # the raw-window MA5 (which would include the partial bar).
         below_ma5 = spy_closes[-1] < spy['ma5']
         weak = day_chg < -1.0 or below_ma5
         print(f'SPY: ${spy["last"]:.2f}  day {day_chg:+.1f}%  '

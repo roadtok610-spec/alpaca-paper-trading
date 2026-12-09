@@ -101,10 +101,19 @@ def score_symbol_bars(bars, symbol, now=None):
     score recorded on a buy is the score the buy was decided on. Exactly
     25 bars: RSI is Wilder-smoothed from the window start, so a longer
     window scores the same symbol differently (Dec 5, 2026 review, B5).
+    Returns None below 23 completed bars (issue #58) — the shell's
+    floor, so the screen never scores a symbol the shell cannot size.
     `now` (aware UTC datetime) pins "today" for the in-progress test; it
     defaults to the current time.
     """
     completed, _live = trade.split_completed_bars(bars, symbol, now)
+    # Floor (issue #58): 23 completed bars, the shell's floor — the
+    # shell needs 23 for ATR(22), so a screen score on 21-22 completed
+    # bars would be a dead candidate the shell refuses. The floor lives
+    # here, not in score_bars: the backtests call score_bars directly,
+    # so their headlines are unaffected by construction.
+    if len(completed) < 23:
+        return None
     return score_bars(completed[-25:])
 
 
