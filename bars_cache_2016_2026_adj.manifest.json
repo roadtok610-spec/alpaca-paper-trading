@@ -1,0 +1,13 @@
+{
+  "raw_cache": {
+    "path": "bars_cache_2016_2026.json",
+    "fetched_at": "2026-12-08T22:12:21.955509+00:00",
+    "sha256": "c3a6ffc6f669a21c3c74dcb5384fa77387f3ae0a763b3ccb83b45401e7d3ed0b"
+  },
+  "adjusted_cache": {
+    "path": "bars_cache_2016_2026_adj.json",
+    "generated_at": "2026-12-08T22:18:03.316586+00:00",
+    "sha256": "3697c02a52ac0375d19952ea3f489f56b54221abdf9740ff7b2fa5c1cf764551"
+  },
+  "splits_adjusted": 101
+}
