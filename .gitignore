@@ -1,5 +1,7 @@
 bars_cache_*.json
 news_cache_*.json
+news_store.json
+news_digest.md
 bars.db
 tiingo_fetch_progress.json
 __pycache__/

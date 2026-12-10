@@ -1,0 +1,209 @@
+"""Tests for news_ingest.py (issue #90): live news ingestion pipeline.
+
+Offline: the Alpaca News fetch and the EDGAR cache are injected, so no
+test touches the network or ~/TOOLS.md. The store/digest live in a temp
+dir per test.
+
+Red/green (issue #58 convention): this file was run before news_ingest.py
+existed — it failed at import (ModuleNotFoundError), which is the red
+run for a new module. The coverage checks against the live feed (Dec 9
+META ruling, Dec 1 Wells Fargo SNAP note) cannot run offline; they were
+done as a live verification run and the outcome is recorded in DATA.md.
+"""
+import datetime
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import news_ingest  # noqa: E402
+
+NOW = datetime.datetime(2026, 12, 9, 21, 0, 0,
+                        tzinfo=datetime.timezone.utc)
+
+
+def _iso(dt):
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def article(aid, sym, headline, age_h, source='reuters',
+            summary='Summary text.', url=None):
+    """One Alpaca News article dict, published age_h hours before NOW."""
+    return {
+        'id': aid,
+        'headline': headline,
+        'summary': summary,
+        'url': url or f'https://example.com/{aid}',
+        'source': source,
+        'created_at': _iso(NOW - datetime.timedelta(hours=age_h)),
+        'symbols': [sym],
+    }
+
+
+class IngestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.tmp.name, 'news_store.json')
+        self.digest = os.path.join(self.tmp.name, 'news_digest.md')
+        self.fetched = []  # (symbols, start, end) per fake fetch call
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake_fetcher(self, articles):
+        def fetch(symbols, start, end):
+            self.fetched.append((list(symbols), start, end))
+            return list(articles), 1
+        return fetch
+
+    def run_ingest(self, symbols, fetcher, edgar_cache=None,
+                   edgar_fetcher=None, **kw):
+        return news_ingest.ingest(
+            symbols, store_path=self.store, digest_path=self.digest,
+            now=NOW, news_fetcher=fetcher,
+            edgar_cache={} if edgar_cache is None else edgar_cache,
+            edgar_fetcher=(lambda *a: []) if edgar_fetcher is None
+            else edgar_fetcher, **kw)
+
+    def read_digest(self):
+        with open(self.digest) as f:
+            return f.read()
+
+    def read_store(self):
+        with open(self.store) as f:
+            return json.load(f)
+
+    def test_digest_lists_fresh_items_with_published_timestamps(self):
+        arts = [
+            article(1, 'META', 'EU court backs ad curbs in Meta case', 2),
+            article(2, 'META', 'Meta launches Muse in Europe', 30),
+            article(3, 'META', 'Old Meta headline', 72),
+        ]
+        stats = self.run_ingest(['META'], self.fake_fetcher(arts))
+        text = self.read_digest()
+        self.assertIn('EU court backs ad curbs in Meta case', text)
+        self.assertIn('Meta launches Muse in Europe', text)
+        self.assertNotIn('Old Meta headline', text)
+        # Published timestamps and ages are on the digest, so a reader
+        # can tell fresh from stale without re-fetching.
+        self.assertIn('2026-12-09T19:00:00Z', text)  # 2h before NOW
+        self.assertIn('2026-12-08T15:00:00Z', text)  # 30h before NOW
+        self.assertIn('2.0h ago', text)
+        self.assertIn('30.0h ago', text)
+        self.assertEqual(stats['fresh_items'], 2)
+        self.assertEqual(stats['new_items'], 3)
+
+    def test_dedup_across_runs(self):
+        arts = [article(1, 'META', 'EU court backs ad curbs', 2)]
+        fetch = self.fake_fetcher(arts)
+        self.run_ingest(['META'], fetch)
+        stats = self.run_ingest(['META'], fetch)
+        store = self.read_store()
+        self.assertEqual(len(store['items']), 1)
+        self.assertEqual(stats['new_items'], 0)
+        self.assertEqual(stats['fresh_items'], 1)
+
+    def test_edgar_filing_appears_when_news_empty(self):
+        edgar = {'SNAP': {
+            'cik': 1564408,
+            'fetched_at': _iso(NOW),
+            'filings': [{'date': '2026-12-08',
+                         'accession': '0001564408-26-000001',
+                         'doc': 'snap-8k.htm'}]}}
+        stats = self.run_ingest(['SNAP'], self.fake_fetcher([]),
+                                edgar_cache=edgar,
+                                edgar_fetcher=news_ingest.edgar_filings
+                                .fresh_filings)
+        text = self.read_digest()
+        self.assertIn('8-K', text)
+        self.assertIn('2026-12-08', text)
+        self.assertIn('sec.gov/Archives/edgar/data/1564408/'
+                      '000156440826000001/snap-8k.htm', text)
+        self.assertNotIn('No fresh items', text)
+        self.assertEqual(stats['fresh_filings'], 1)
+
+    def test_crypto_skips_edgar(self):
+        asked = []
+
+        def edgar_spy(sym, start, close, cache):
+            asked.append(sym)
+            return []
+
+        arts = [article(9, 'BTC/USD', 'Bitcoin bounces', 3)]
+        self.run_ingest(['BTC/USD'], self.fake_fetcher(arts),
+                        edgar_fetcher=edgar_spy)
+        self.assertEqual(asked, [])
+        self.assertIn('Bitcoin bounces', self.read_digest())
+
+    def test_store_round_trip_and_prune(self):
+        arts = [article(1, 'META', 'Fresh headline', 2)]
+        self.run_ingest(['META'], self.fake_fetcher(arts))
+        store = self.read_store()
+        # An 8-day-old item sneaks into the store (e.g. a backfill);
+        # the next ingest prunes anything older than 7 days.
+        store['items']['news:old'] = {
+            'id': 'news:old', 'kind': 'news', 'headline': 'Ancient',
+            'summary': '', 'url': 'https://example.com/old',
+            'source': 'reuters',
+            'published_at': _iso(NOW - datetime.timedelta(days=8)),
+            'symbols': ['META'], 'fetched_at': _iso(NOW)}
+        with open(self.store, 'w') as f:
+            json.dump(store, f)
+        self.run_ingest(['META'], self.fake_fetcher([]))
+        store = self.read_store()
+        self.assertNotIn('news:old', store['items'])
+        self.assertIn('news:1', store['items'])
+
+    def test_digest_only_regenerates_without_fetching(self):
+        arts = [article(1, 'META', 'EU court backs ad curbs', 2)]
+        self.run_ingest(['META'], self.fake_fetcher(arts))
+
+        def boom(symbols, start, end):
+            raise AssertionError('fetcher must not be called in '
+                                 'digest-only mode')
+
+        stats = self.run_ingest(['META'], boom, digest_only=True)
+        self.assertEqual(stats['api_calls'], 0)
+        self.assertIn('EU court backs ad curbs', self.read_digest())
+
+    def test_empty_result_writes_coverage_lines(self):
+        self.run_ingest(['META', 'DLTR'], self.fake_fetcher([]))
+        text = self.read_digest()
+        self.assertIn('## META', text)
+        self.assertIn('## DLTR', text)
+        # A symbol with no fresh items says so explicitly — the reader
+        # must be able to tell "checked, nothing fresh" from "not
+        # checked".
+        self.assertEqual(text.count('No fresh items in the last 48 hours'), 2)
+
+    def test_holdings_from_state(self):
+        state_path = os.path.join(self.tmp.name, 'state.json')
+        with open(state_path, 'w') as f:
+            json.dump({'cash': 959.68, 'positions': {
+                'BIIB': {'qty': 0.874}, 'META': {'qty': 0.377}}}, f)
+        self.assertEqual(news_ingest.holdings_from_state(state_path),
+                         ['BIIB', 'META'])
+        self.assertEqual(news_ingest.holdings_from_state(
+            os.path.join(self.tmp.name, 'missing.json')), [])
+
+    def test_window_override_uses_given_start_end(self):
+        arts = [article(1, 'SNAP', 'Wells Fargo note?', 2)]
+        start = NOW - datetime.timedelta(days=9)
+        end = NOW - datetime.timedelta(days=8)
+        self.run_ingest(['SNAP'], self.fake_fetcher(arts),
+                        start=start, end=end)
+        # The fetcher was asked for the override window, not last-48h.
+        _syms, got_start, got_end = self.fetched[0]
+        self.assertEqual(got_start, start)
+        self.assertEqual(got_end, end)
+        # The 2h-old article is outside the Dec 1 window, so the
+        # digest reports no fresh items for it.
+        self.assertIn('No fresh items', self.read_digest())
+
+
+if __name__ == '__main__':
+    unittest.main()
