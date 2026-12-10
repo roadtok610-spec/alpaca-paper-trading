@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Screen the whole trading universe (universe.txt, 500+ names) in batches.
+"""Screen the whole trading universe (universe.txt, 500+ names, plus the
+issue #92 small/mid-cap slice in universe_smallcap.txt) in batches.
 
 Fetches 25 daily bars per symbol via Alpaca's multi-symbol bars endpoint,
 scores each with analyze.score_bars (the same score as analyze.py), and
 prints a ranked table plus the top buy candidates. TSLA and NVDA are
 excluded from candidates (Ben's ban — never trade them). Crypto is scored
 separately via trade.bars (crypto endpoint).
+
+Slice names (universe_smallcap.txt) are admitted conditionally: a slice
+name must pass the liquidity floor (passes_liquidity_floor) on the bars
+just fetched, or it is listed as illiquid and is not a candidate that
+run. S&P 500 names keep their current treatment — index membership is
+their liquidity screen.
 
 This is only the numbers pass. The hourly run must then do real research
 on the top candidates (see STRATEGY.md): what the company does, why it
@@ -27,6 +34,19 @@ from analyze import score_symbol_bars
 BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
 BATCH = 100
 
+# Liquidity floor for the issue #92 small/mid-cap slice (stated on the
+# issue before any name was admitted): last close >= $5.00 and trailing
+# mean daily dollar volume >= $5M/day. The dollar-ADV window is 20 bars
+# here because the screen fetches ~25 bars per symbol; the admission
+# check in fetch_smallcap_slice.py uses the same function with a 60-bar
+# window, matching the cost model's ADV convention (issue #32). The $5M
+# floor is about tradeability and stop fills, not our own impact — a
+# $300 position is 0.006% of a $5M day.
+MIN_SLICE_PRICE = 5.0
+MIN_SLICE_DOLLAR_ADV = 5_000_000.0
+SLICE_ADV_WINDOW = 20
+SLICE_FILE = 'universe_smallcap.txt'
+
 
 def load_universe(path):
     syms = []
@@ -36,6 +56,31 @@ def load_universe(path):
             continue
         syms.append(line)
     return syms
+
+
+def load_slice(path):
+    """Small/mid-cap slice symbols (issue #92). [] when the file is
+    absent, so an older checkout without the slice still screens."""
+    if not os.path.exists(path):
+        return []
+    return load_universe(path)
+
+
+def passes_liquidity_floor(bars, min_price=MIN_SLICE_PRICE,
+                           min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
+                           window=SLICE_ADV_WINDOW):
+    """True when `bars` (Alpaca bar dicts, oldest first) clear the
+    slice liquidity floor: at least `window` bars, last close >=
+    `min_price`, and trailing-`window`-bar mean daily dollar volume
+    (volume x close per bar) >= `min_dollar_adv`. A name with too
+    little history fails rather than passing on a short window."""
+    if len(bars) < window:
+        return False
+    if bars[-1]['c'] < min_price:
+        return False
+    recent = bars[-window:]
+    dollar_adv = sum(b['v'] * b['c'] for b in recent) / len(recent)
+    return dollar_adv >= min_dollar_adv
 
 
 def fetch_stock_bars(symbols):
@@ -83,11 +128,14 @@ def main():
 
     here = os.path.dirname(os.path.abspath(__file__))
     syms = load_universe(os.path.join(here, 'universe.txt'))
+    slice_syms = load_slice(os.path.join(here, SLICE_FILE))
+    syms = syms + [s for s in slice_syms if s not in syms]
+    slice_set = set(slice_syms)
     stocks = [s for s in syms if '/' not in s and s not in BANNED]
     cryptos = [s for s in syms if '/' in s]
     bars = fetch_stock_bars(stocks)
 
-    rows, missing, stale = [], [], []
+    rows, missing, stale, illiquid = [], [], [], []
     today = datetime.date.today()
     for s in stocks:
         blist = bars.get(s) or []
@@ -100,6 +148,12 @@ def main():
             if (today - last_date).days > 4:
                 stale.append(s)
                 continue
+        # Slice names are admitted conditionally (issue #92): a name
+        # whose liquidity has decayed below the floor is not scored
+        # as a candidate this run. S&P 500 names are not floor-checked.
+        if s in slice_set and not passes_liquidity_floor(blist):
+            illiquid.append(s)
+            continue
         # Score the last 25 COMPLETED bars (issue #36): the in-progress
         # bar's partial close is not a close, and the backtest scored on
         # completed closes — same window the buy-shell uses, so the
@@ -126,12 +180,17 @@ def main():
     spy = score_symbol_bars(spy_bars, 'SPY')
     counts = {n: sum(1 for _, s in rows if s['score'] == n) for n in range(6)}
     print(f'Universe: {len(syms)} symbols ({len(stocks)} stocks + '
-          f'{len(cryptos)} crypto); screened {len(rows)}; '
+          f'{len(cryptos)} crypto, incl. {len(slice_set)} small/mid-cap '
+          f'slice); screened {len(rows)}; '
           f'no data: {len(missing)}'
           + (f' ({", ".join(missing[:10])}'
              + ('...' if len(missing) > 10 else '') + ')' if missing else '')
           + (f'; stale: {len(stale)} ({", ".join(stale[:10])}'
-             + ('...' if len(stale) > 10 else '') + ')' if stale else ''))
+             + ('...' if len(stale) > 10 else '') + ')' if stale else '')
+          + (f'; below liquidity floor: {len(illiquid)} '
+             f'({", ".join(illiquid[:10])}'
+             + ('...' if len(illiquid) > 10 else '') + ')'
+             if illiquid else ''))
     if spy:
         spy_closes = [x['c'] for x in spy_bars]
         day_chg = (spy_closes[-1] / spy_closes[-2] - 1) * 100 \

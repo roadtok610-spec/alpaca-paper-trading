@@ -244,7 +244,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              skip_over_cap=False, max_pos=None, label='',
              stop_atr=None, use_chand=True, extension_veto=False,
              tp_mode='full5', risk_scale=None, rank_by='score',
-             costs=None, max_buys_per_day=MAX_BUYS_PER_DAY):
+             costs=None, max_buys_per_day=MAX_BUYS_PER_DAY,
+             smallcap_symbols=None):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -303,6 +304,13 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       uncapped: buy every candidate that passes the filters until cash
       (or max_pos) stops it. An int caps the day's buys at that number.
       The live bot's own cap lives in trade.py, not here.
+    smallcap_symbols: issue #92 — an optional set of symbols in the
+      small/mid-cap slice. When given (and costs is not None), fills
+      for those symbols are charged the model's small-cap half-spread
+      instead of the equity half-spread; the position kind stays
+      'stock', so exits, the loser bench and the trade log are
+      untouched. None (default) leaves the old behaviour exactly
+      unchanged.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -363,6 +371,16 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
             n_cost_fallbacks += 1
         return side_cost_dollars(notional_, shares_, atr_pct_, adv_,
                                  costs, kind=kind)
+
+    def _cost_kind(sym, kind):
+        """Cost kind for a fill (issue #92): a stock in the
+        small/mid-cap slice is charged the small-cap half-spread.
+        The position kind stays 'stock' — only the cost dispatch
+        changes, so exits, the loser bench and the trade log are
+        untouched. Crypto is never a slice symbol."""
+        if kind == 'stock' and sym in (smallcap_symbols or ()):
+            return 'smallcap'
+        return kind
     gate_days = gate_checks = gate_passes = 0
     gate_vetoes = gate_unknowns = 0
     gate_log = []
@@ -434,7 +452,9 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                                             + _fill_cost(trim_qty * c,
                                                          trim_qty,
                                                          atr_pct_t, adv_t,
-                                                         pos['kind']))
+                                                         _cost_kind(
+                                                             sym,
+                                                             pos['kind'])))
                     pos['qty'] -= trim_qty
                     pos['trimmed'] = True
                     events.append([d, sym, 'TRIM5', trim_qty, c,
@@ -477,7 +497,8 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                     atr_pct_exit = pos.get('atr_pct', 0.0)
                 adv_exit = trailing_adv_shares(syms[sym], dl, d)
                 cost_sell = _fill_cost(pos['qty'] * exit_px, pos['qty'],
-                                       atr_pct_exit, adv_exit, pos['kind'])
+                                       atr_pct_exit, adv_exit,
+                                       _cost_kind(sym, pos['kind']))
             else:
                 cost_sell = 0.0
             cost_total = (pos.get('cost_buy', 0.0)
@@ -689,9 +710,9 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                 atr_pct = atr14 / open_px
                 adv = trailing_adv_shares(syms[sym], dates_of[sym],
                                           exec_date)
-                positions[sym]['cost_buy'] = _fill_cost(notional, qty,
-                                                        atr_pct, adv,
-                                                        'stock')
+                positions[sym]['cost_buy'] = _fill_cost(
+                    notional, qty, atr_pct, adv,
+                    _cost_kind(sym, 'stock'))
                 positions[sym]['atr_pct'] = atr_pct
             events.append([exec_date, sym, 'BUY', qty, open_px, notional,
                            0.0, exec_date, open_px, sc, 0.0, shrunk, sized])
