@@ -187,3 +187,63 @@ Coverage check (verified live Dec 9, 2026, against the Alpaca feed):
   window either. Analyst actions are not filings and the feed misses
   them; that gap is owned by issue #91 (news processing /
   analyst-action coverage), not by this pipeline.
+
+## News processing (issue #91)
+
+`news_catalyst.py` scores freshness and `fmp_grades.py` wires the
+second analyst-action source; `news_ingest.py` renders both into the
+digest (ranked "Freshest catalysts" section first, per-symbol sections
+in the same order, analyst items tagged **[analyst]**).
+
+- Stale-catalyst veto: default threshold 6h (news_catalyst.
+  STALE_CATALYST_HOURS), top of the Dec 4 report's 4-6h band.
+  Calibration: the META ruling was ~3.5h old at the Dec 9 07:04 PT
+  run (published 11:32:03Z, read 15:04 UTC) and counts as fresh; the
+  SNAP catalyst was ~26h old at the Dec 2 buy (Dec 4 report §0) and
+  counts as stale. Any threshold in (3.5h, 26h) separates them.
+  Date-only items (8-Ks, FMP grades) use the calendar rule instead:
+  same-day is fresh (intraday age unknowable), any earlier date is
+  stale — a Dec 1 grade read Dec 2 is stale, which is exactly the
+  SNAP case. `news_catalyst.py SYMBOL` prints the journal line
+  (always carrying news_age_hours) and exits 0 fresh / 1 stale-or-
+  none; STRATEGY.md makes the veto a procedure rule.
+- Walk-forward check (threshold is NOT a fitted edge): joining the
+  2024-2026 news-gate log to the news-sim trades (44 exits; gate row
+  = latest screen day before entry) gives avg realized P&L per exit
+  of -$7.10 (freshest 0-6h, n=23), -$2.85 (6-12h, n=15), +$31.29
+  (12-24h, n=1), -$3.75 (24-48h, n=5). The freshest bucket did
+  worst — the veto is a process control (a day-old headline is
+  already in the price), not evidence 6h is optimal. Re-test after
+  n>=5 vetoed trades accumulate (Dec 4 report §3c).
+- Analyst-action source: FMP Stock Grades (free Basic, $0, 250
+  calls/day), wired in `fmp_grades.py` and the ingest (one call per
+  equity symbol, date-filtered in code, degrades gracefully without
+  a key or on fetch failure). Live verification status, Dec 9-10,
+  2026: NOT verified against the live endpoint — the FMP demo key
+  returns 401 (retired) and a real key needs a free FMP account (no
+  card). To enable: create a free key and add `FMP API Key: <key>`
+  to ~/TOOLS.md. Two alternatives were checked live and ruled out:
+  Tiingo News returns 403 on the free Starter plan; the Alpaca feed
+  itself returns 0 SNAP articles over Nov 29-Dec 3. Open question:
+  free Basic covers only ~87 symbols (the largest names) and
+  Historical Stock Grades is capped at 10 responses/call — whether
+  the Wells Fargo note is captured can only be answered with a live
+  key, and SNAP may be outside the 87. Until then the gap is
+  documented, not closed.
+- Live nuance (Dec 10, 2026): the Alpaca feed DOES carry some
+  analyst actions after all — "Guggenheim Maintains Hold Rating on
+  Snap Inc." (Dec 9, fiscal.ai) is in the feed. The first version
+  of the classifier missed it (no 'maintain' pattern, no Guggenheim
+  in the firm list); the live check caught that and the classifier
+  was fixed (red/green: the new test fails on the old classifier).
+  The digest now tags it **[analyst]**. Lesson recorded: the feed's
+  analyst coverage is partial, not zero — FMP remains the second
+  source, and the classifier's firm/pattern lists grow from live
+  misses, not from guessing.
+- Live verification (Dec 10, 2026, temp store/digest, no live-state
+  writes): ingest for META/SNAP/BIIB fetched 14 fresh items + 1
+  8-K in 1 news API call; the ranked section ordered SNAP (12.1h)
+  first, all three STALE at 07:10 UTC (nothing fresh in 6h);
+  `news_catalyst.py` CLI exits 1 with the VETO line for SNAP/META
+  and prints the ranked table with --rank; the no-key FMP path
+  logs a plain note and the digest states analyst coverage is off.

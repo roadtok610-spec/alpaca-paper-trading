@@ -198,16 +198,24 @@ without asking whether the week's results earned one.
    definition). Then read `news_digest.md` — the hourly news ingest
    (issue #90) covers holdings + top candidates with published
    timestamps, so the digest is the first research source, not a web
-   search. If the digest is older than 90 minutes or does not cover a
-   candidate, run `python3 news_ingest.py --symbols <top candidates>`
-   once (holdings come from state.json automatically) and re-read it.
-   Then RESEARCH the top candidates — this is the real
-   decision step, not the score. For each of the top 5 buy candidates
-   (score ≥4, not CHASING), do real-world research (up to 5 news searches
-   per run, one per candidate, for depth beyond the digest): what the company does, why it is moving,
-   whether the catalyst is fresh (same-day news or demonstrated
-   follow-through — yesterday's headline that already moved the stock is
-   stale, per the SNAP post-mortem), the analyst's actual rating (not
+   search. The digest opens with a ranked "Freshest catalysts"
+   section (issue #91) — read that first; the per-symbol sections
+   follow the same order. If the digest is older than 90 minutes or
+   does not cover a candidate, run `python3 news_ingest.py --symbols
+   <top candidates>` once (holdings come from state.json
+   automatically) and re-read it. For each candidate, run
+   `python3 news_catalyst.py SYMBOL` and paste its line into the
+   journal — it logs news_age_hours at decision time. Stale-catalyst
+   veto (issue #91): a catalyst older than 6h is STALE — do not buy
+   on it, no matter the score; date-only items (8-K, FMP grade) count
+   as fresh only if dated today. Then RESEARCH the top candidates —
+   this is the real decision step, not the score. For each of the top
+   5 buy candidates (score ≥4, not CHASING), do real-world research
+   (up to 5 news searches per run, one per candidate, for depth beyond
+   the digest): what the company does, why it is moving, whether the
+   catalyst is fresh (a day-old headline that already moved the stock
+   is stale, per the SNAP post-mortem — the 6h veto above is the
+   mechanical form of that judgment), the analyst's actual rating (not
    just the price-target move), and any upcoming earnings. A candidate
    with no fresh, real catalyst is a PASS no matter its score. Buy only
    the best-researched candidate. If none has a catalyst, hold — never
