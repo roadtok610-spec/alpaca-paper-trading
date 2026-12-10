@@ -66,9 +66,13 @@ Jan 2024–Dec 2026 (bars from Nov 2023).
 | SQLite, normalized, no date index (Dec 7 estimate) | 23.5 MB |
 | SQLite, as built by `cache_to_sqlite.py` (verified Dec 8) | 25.5 MB |
 
-The as-built DB runs ~2 MB over the Dec 7 estimate; that is the per-row
-`source` value (`'alpaca'`, ~7 bytes × 402,514 rows) in the schema as
-specified. 10-year estimate at the same density: ~78 MB without a date
+The as-built DB runs ~2 MB over the Dec 7 estimate. The per-row `source`
+value (`'alpaca'`, ~7 bytes × 402,514 rows) accounts for ~3.1 MB of the
+as-built size — rebuilding the same DB without the column gives 22.4 MB
+against 25.5 MB as built — so the Dec 7 estimate must itself differ from
+the as-built in some other way (different page fill, meta content, or
+cache version): 23.5 + 3.1 = 26.6, not 25.5. The sizes are as measured;
+only the reconciliation was off. 10-year estimate at the same density: ~78 MB without a date
 index, ~94 MB with one. Repo storage for a committed DB is decided in
 issue #47 — no DB file is committed by the #46 PR.
 
@@ -79,6 +83,14 @@ Query speeds on the as-built DB (Dec 8 verification):
 | One symbol's closes (776 rows) | 1.1 ms |
 | One day's cross-section (517 rows, no date index) | ~25 ms |
 | Full `load_bars` (all 522 symbols) | 1.2 s |
+
+A full load is slower from SQLite than from JSON here: `load_cache`
+measures ~0.9 s from JSON vs ~1.5–2.0 s from SQLite on this cache, so
+for the harness's load-everything pattern SQLite is currently the slower
+path. The per-symbol fast path is real (one symbol's closes in ~1 ms)
+but no current reader uses it — the harness loads all 522 symbols either
+way. The SQLite value is queryability, and the home for issue #47's
+larger dataset, not faster full loads.
 
 ## Building the DB
 
@@ -115,7 +127,7 @@ tests — do not "simplify" them away:
   prices as ints (a 545 close) while a REAL column always returns
   floats, and Python's `sum()` adds ints exactly but floats with
   rounding — so the same five closes summed to values a ULP apart
-  depending on the source (4 of 776 SPY MA5 values differed this way
+  depending on the source (4 of 772 SPY MA5 values differed this way
   before the fix). `load_cache()` coerces every bar's OHLC to float on
   both paths. Volume stays int: the INTEGER column preserves it exactly.
 - **Symbol order is preserved.** `precompute()` builds its per-date
