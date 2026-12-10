@@ -23,6 +23,36 @@ Issue #46 added the SQLite cache; issue #47 fills it with a larger window.
 The raw cache stays JSON: it is `adjust_splits.py`'s input. Only the
 **split-adjusted** bars go into SQLite — that is what the backtests read.
 
+## Expanded universe (issue #92)
+
+`universe_smallcap.txt` holds the 200-name small/mid-cap slice added
+Dec 10, 2026 (S&P MidCap 400 + S&P SmallCap 600, Wikipedia lists,
+$5.00 / $5M liquidity floor, top 200 by trailing-60-bar dollar ADV —
+see `fetch_smallcap_slice.py` for the full rule). The slice file is
+committed; the bars for its names live in the caches, which are not.
+
+- Extended cache: **722 symbols, 556,695 rows** (adjusted JSON 30.7 MB,
+  SQLite 35.3 MB), bars 2023-11-01 → 2026-12-04. Slice bars
+  min/median/max: 373/776/776.
+- The slice bars were fetched with `adjustment=split`, so the raw and
+  adjusted caches carry IDENTICAL bars for these 200 names — the raw
+  copy is already adjusted, and `adjust_splits.py`'s ratio detector
+  must find nothing to change in them. Four ratio-near gaps exist in
+  the fetched bars (BILL 2025-02-07, CORT 2024-01-02, GME 2024-05-13,
+  HIMS 2026-03-09): real moves in already-adjusted data, left
+  untouched. If `adjust_splits.py` is ever re-run over the merged raw
+  cache, cross-check any newly detected "split" in a slice name
+  against a corporate-actions source before trusting it — the
+  detector cannot tell a real -50% crash from a 2:1 split.
+- Provenance: both caches carry a `universe_slice_added` top-level
+  key (issue, fetched_at, source, symbol list); the manifest was
+  refreshed and still records `splits_adjusted: 31`.
+- The live checkout's caches are NOT extended by this PR — the live
+  screen fetches bars live and needs only the names in
+  `universe_smallcap.txt`. The cache extension is reproducible with
+  `python3 fetch_smallcap_slice.py` (re-running it re-fetches and
+  re-merges the same 200 names).
+
 ## SQLite schema (issue #46, pre-registered)
 
 ```sql

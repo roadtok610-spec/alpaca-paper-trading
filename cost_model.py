@@ -22,6 +22,11 @@ Crypto fills (kind='crypto') are charged a separate half-spread
 (issue #54): BTC/USD and ETH/USD — the only crypto pairs in the book
 — trade far tighter than the 5bp equity half-spread, so the crypto
 value is sourced, not assumed (see BASE_CRYPTO_HALF_SPREAD_BPS).
+
+Small/mid-cap slice fills (kind='smallcap') are charged a separate
+half-spread (issue #92): the slice trades wider than the S&P 500, so
+the small-cap value is sourced, not assumed (see
+BASE_SMALLCAP_HALF_SPREAD_BPS).
 """
 import bisect
 import math
@@ -51,6 +56,23 @@ ADV_WINDOW_BARS = 60  # trailing trading days for average daily volume
 # issue #54 driver opts in with CRYPTO_SPREAD_MODEL.
 BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
 
+# Small-cap half-spread (issue #92, pre-registered on the issue before
+# any run): 15bp per side for the small/mid-cap slice. Source: Novy-Marx
+# (2019), effective bid-ask spreads 1975-2016 — small caps around 30bp
+# one-way costs vs ~20bp for large caps since 2000, i.e. a ~30bp
+# round-trip spread, half of it (15bp) per side; corroborated by
+# Frazzini et al. (2014), ~20bp realized one-way costs for small caps
+# vs ~10bp for large caps. The repo's large-cap base (5bp half = 10bp
+# round-trip) already sits below Novy-Marx's 20bp large-cap figure, so
+# 15bp half (30bp round-trip) for small caps is conservative on the
+# same source's terms, not a calm-day quote. Summarized at
+# https://mailchi.mp/verdadcap/accosting-transactions
+# It is NOT the CostModel default: the default keeps small-cap fills at
+# the equity spread so the issue #32 driver still reproduces its
+# published numbers; the issue #92 driver opts in with
+# SMALLCAP_SPREAD_MODEL, mirroring the issue #54 crypto pattern.
+BASE_SMALLCAP_HALF_SPREAD_BPS = 15.0
+
 
 @dataclass(frozen=True)
 class CostModel:
@@ -60,9 +82,15 @@ class CostModel:
     fills (kind='crypto'); it defaults to the equity half-spread,
     which is the pre-#54 behaviour — issue #32's published numbers
     were computed with crypto at equity spreads, and the default
-    keeps that driver reproducible."""
+    keeps that driver reproducible. `smallcap_half_spread_bps` is
+    the half-spread charged on small/mid-cap slice fills
+    (kind='smallcap', issue #92); it likewise defaults to the equity
+    half-spread, so the issue #32 driver still reproduces its
+    published numbers and the issue #92 driver opts in with
+    SMALLCAP_SPREAD_MODEL."""
     half_spread_bps: float = BASE_HALF_SPREAD_BPS
     crypto_half_spread_bps: float = BASE_HALF_SPREAD_BPS
+    smallcap_half_spread_bps: float = BASE_HALF_SPREAD_BPS
     impact_c: float = BASE_IMPACT_C
     commission_per_side: float = BASE_COMMISSION_PER_SIDE
     multiplier: float = 1.0
@@ -72,6 +100,7 @@ class CostModel:
         return CostModel(
             half_spread_bps=self.half_spread_bps,
             crypto_half_spread_bps=self.crypto_half_spread_bps,
+            smallcap_half_spread_bps=self.smallcap_half_spread_bps,
             impact_c=self.impact_c,
             commission_per_side=self.commission_per_side,
             multiplier=multiplier)
@@ -83,6 +112,13 @@ BASE_MODEL = CostModel()
 # at the sourced 1.5bp half-spread.
 CRYPTO_SPREAD_MODEL = CostModel(
     crypto_half_spread_bps=BASE_CRYPTO_HALF_SPREAD_BPS)
+
+# Issue #92 model: equity fills at the 5bp half-spread, crypto fills
+# at the sourced 1.5bp half-spread, small/mid-cap slice fills at the
+# sourced 15bp half-spread.
+SMALLCAP_SPREAD_MODEL = CostModel(
+    crypto_half_spread_bps=BASE_CRYPTO_HALF_SPREAD_BPS,
+    smallcap_half_spread_bps=BASE_SMALLCAP_HALF_SPREAD_BPS)
 
 
 def trailing_adv_shares(bars, dates, fill_date, window=ADV_WINDOW_BARS):
@@ -107,15 +143,18 @@ def side_cost_dollars(notional, shares, atr_pct, adv_shares, model,
     ADV (or non-positive shares / sigma) charges spread only — the
     impact term needs a volume to be defined, so it is dropped rather
     than invented.
-    kind: 'stock' or 'crypto' — crypto fills are charged the model's
-    crypto half-spread (issue #54), equity fills the equity
-    half-spread. Any other kind raises ValueError rather than
-    silently mispricing the fill.
+    kind: 'stock', 'crypto' or 'smallcap' — crypto fills are charged
+    the model's crypto half-spread (issue #54), small/mid-cap slice
+    fills the model's small-cap half-spread (issue #92), equity fills
+    the equity half-spread. Any other kind raises ValueError rather
+    than silently mispricing the fill.
     """
     if notional <= 0 or shares <= 0:
         return 0.0
     if kind == 'crypto':
         half_spread_bps = model.crypto_half_spread_bps
+    elif kind == 'smallcap':
+        half_spread_bps = model.smallcap_half_spread_bps
     elif kind == 'stock':
         half_spread_bps = model.half_spread_bps
     else:

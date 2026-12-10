@@ -15,11 +15,13 @@ total deployed under the $2,000 virtual budget at all times.
 
 ## Basket (prices = Dec 1, 2026 close, live-checked)
 
-## Universe (widened Dec 4, 2026, at Ben's direction — was 18, then 34)
+## Universe (widened Dec 4, 2026, at Ben's direction — was 18, then 34; expanded Dec 10, 2026, issue #92)
 
-The hourly run screens the whole universe in `universe.txt`: the S&P 500
+The hourly run screens the whole universe in `universe.txt` plus the
+small/mid-cap slice in `universe_smallcap.txt`: the S&P 500
 (503 names, Wikipedia Dec 17, 2025) + the basket extras below it + BTC/ETH
-— 521 symbols. `screen.py` fetches 25 daily bars per symbol in batches,
+— 521 symbols — plus 200 liquid S&P MidCap 400 / S&P SmallCap 600 names,
+721 symbols in total. `screen.py` fetches 25 daily bars per symbol in batches,
 scores each with `analyze.score_bars` (one score definition: the last 25
 completed bars — issue #36, see the completed-bar policy below), and prints
 the ranked table plus the top buy candidates. TSLA and NVDA are in the
@@ -29,6 +31,19 @@ old); the screener reports them and skips them, which is correct — stale
 bars would corrupt the score. First full screen (Dec 4): 508/521 screened,
 149 names at score ≥4 not CHASING — the score is loose across 500 names,
 so the research step below is the real filter, not the score.
+
+The slice (issue #92, `fetch_smallcap_slice.py`): S&P MidCap 400 +
+S&P SmallCap 600 constituents (Wikipedia, Dec 10, 2026), minus the 521
+already held, ranked by trailing-60-bar dollar ADV, top 200 kept. A
+slice name is admitted conditionally — it must pass the liquidity
+floor (last close ≥ $5.00, trailing mean daily dollar volume ≥ $5M)
+or the screen lists it as illiquid and it is not a candidate that
+run. Walk-forward comparison (`backtest-issue92-expanded-universe.md`):
+D1 net +$700.43 / PF(net) 1.08 on the expanded universe vs +$362.72 /
+1.05 on the baseline — verdict HOLD, slice-name trades net +$345.72.
+The slice is the liquid end of mid-caps (kept dollar-ADV $558.6M down
+to $109.3M/day), so the 15bp small-cap half-spread charged on its
+fills is conservative for these names.
 
 ## Basket (widened Dec 4, 2026, at Ben's direction — was 18 names)
 
@@ -194,7 +209,7 @@ without asking whether the week's results earned one.
 
 1. Read `state.json` and `trade.py positions` (paper truth) — reconcile;
    if they disagree, trust the paper positions and fix `state.json`.
-2. Screen first — run `screen.py` (whole 521-name universe, one score
+2. Screen first — run `screen.py` (whole 721-name universe, one score
    definition). Then read `news_digest.md` — the hourly news ingest
    (issue #90) covers holdings + top candidates with published
    timestamps, so the digest is the first research source, not a web
