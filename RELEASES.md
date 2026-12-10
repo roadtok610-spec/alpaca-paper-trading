@@ -32,15 +32,21 @@ HEAD — if it does not, stop, the worktree is not the HEAD that was
 recorded. Copy the caches into the worktree first: the live dir's
 `bars_cache_2024_2026.json` (raw),
 `bars_cache_2024_2026_adj.json`,
-`bars_cache_2024_2026_adj.manifest.json`, `splits_detected.json`, and
+`bars_cache_2024_2026_adj.manifest.json`, `bars.db`,
+`splits_detected.json`, and
 `news_cache_2024_2026.json` (the combined driver loads it for the V2
 news-gated variant — without it the D1 driver crashes; helper review of
-PR #43, Dec 7). The gate drivers refuse to simulate without a verified
-adjusted cache (`verify_or_exit`, issues #24/#29) — except
-`backtest_issue28.py`, which opens the adjusted cache file directly and
-never calls it. Its V-A run is covered only because the D1 row runs first
-in the same gate and verifies the same cache file; never run issue28
-standalone on an unverified cache. Delete the worktree when done.
+PR #43, Dec 7). Copy `bars.db` too: the combined driver reads bars from
+SQLite whenever `bars.db` sits next to the adjusted JSON (issue #46),
+so without it the gate would test the JSON path while the live bot runs
+on SQLite (issue #62). The JSON cache stays the freshness authority —
+the drivers still verify it first. The gate drivers refuse to simulate
+without a verified adjusted cache (`verify_or_exit`, issues #24/#29) —
+except `backtest_issue28.py`, which opens the adjusted cache file
+directly and never calls it. Its V-A run is covered only because the D1
+row runs first in the same gate and verifies the same cache file; never
+run issue28 standalone on an unverified cache. Delete the worktree when
+done.
 
 | Check | Command (in worktree, on main) | Pass condition |
 |---|---|---|
