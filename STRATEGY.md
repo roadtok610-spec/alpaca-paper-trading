@@ -195,10 +195,16 @@ without asking whether the week's results earned one.
 1. Read `state.json` and `trade.py positions` (paper truth) — reconcile;
    if they disagree, trust the paper positions and fix `state.json`.
 2. Screen first — run `screen.py` (whole 521-name universe, one score
-   definition). Then RESEARCH the top candidates — this is the real
+   definition). Then read `news_digest.md` — the hourly news ingest
+   (issue #90) covers holdings + top candidates with published
+   timestamps, so the digest is the first research source, not a web
+   search. If the digest is older than 90 minutes or does not cover a
+   candidate, run `python3 news_ingest.py --symbols <top candidates>`
+   once (holdings come from state.json automatically) and re-read it.
+   Then RESEARCH the top candidates — this is the real
    decision step, not the score. For each of the top 5 buy candidates
    (score ≥4, not CHASING), do real-world research (up to 5 news searches
-   per run, one per candidate): what the company does, why it is moving,
+   per run, one per candidate, for depth beyond the digest): what the company does, why it is moving,
    whether the catalyst is fresh (same-day news or demonstrated
    follow-through — yesterday's headline that already moved the stock is
    stale, per the SNAP post-mortem), the analyst's actual rating (not
@@ -207,8 +213,9 @@ without asking whether the week's results earned one.
    the best-researched candidate. If none has a catalyst, hold — never
    force a trade to "make something happen". Live news research is the
    operator's responsibility, not the code's — trade.py fetches no news;
-   the agent running the hourly check finds and reads it, every run,
-   before any buy.
+   the hourly `news_ingest.py` run does the fetching (issue #90) and the
+   agent running the hourly check reads its digest and searches only for
+   depth beyond it, every run, before any buy.
    Scoring (analyze.py / screen.py, standard techniques, 25 daily bars):
    - Trend: price vs MA5 and MA20 (above both = uptrend).
    - Momentum: 5-day return; RSI(14) — 45–70 is healthy momentum, >75
