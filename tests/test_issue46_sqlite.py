@@ -213,10 +213,13 @@ class PrecomputeEquivalenceTestCase(unittest.TestCase):
     the bars dict is the only input precompute() takes from the cache,
     so identical bars mean identical scores, ATR maps and sims.
 
-    Both sides go through load_cache(), exactly as the harness does:
-    that is where the OHLC float normalization lives, and the synthetic
-    cache carries an int-valued close plus non-alphabetical symbol order
-    so the test would fail without either fix."""
+    Both sides go through load_cache(), exactly as the harness does,
+    and the synthetic cache carries an int-valued close plus
+    non-alphabetical symbol order. The order half is what this test
+    pins: it fails without the id-ordered symbol load. The float
+    normalization is pinned separately by NormalizeTestCase — this
+    test's synthetic MA5 values never differ by a ULP, so it would
+    still pass with _normalize deleted."""
 
     def test_json_and_sqlite_precompute_are_identical(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -233,6 +236,44 @@ class PrecomputeEquivalenceTestCase(unittest.TestCase):
         pre_json = bw.precompute(from_json)
         pre_sqlite = bw.precompute(from_sqlite)
         self.assertEqual(pre_json, pre_sqlite)
+
+
+class NormalizeTestCase(unittest.TestCase):
+    """load_cache() must return float OHLC on both paths (issue #61).
+
+    The JSON cache stores whole-number prices as ints while a REAL
+    column returns floats; _normalize coerces both paths to float so
+    precompute() is bit-identical whichever source it read. The
+    precompute-equivalence test does not pin this — its synthetic MA5
+    values never differ by a ULP — so this test asserts the types
+    directly: the JSON half fails with _normalize deleted (the SQLite
+    half already returns floats from the REAL columns).
+    """
+
+    def test_ohlc_are_floats_on_both_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = os.path.join(tmp, 'adj.json')
+            with open(cache_path, 'w') as f:
+                json.dump(_tiny_cache(), f)
+            db_path = os.path.join(tmp, 'bars.db')
+            build_db(cache_path, db_path)
+            from_sqlite, src_sqlite = load_cache(cache_path)
+            self.assertEqual(src_sqlite, 'sqlite')
+            os.remove(db_path)
+            from_json, src_json = load_cache(cache_path)
+            self.assertEqual(src_json, 'json')
+        for label, cache in (('sqlite', from_sqlite), ('json', from_json)):
+            for sym, bars in cache['symbols'].items():
+                for b in bars:
+                    for value in b[1:5]:
+                        self.assertIsInstance(value, float, (label, sym, b))
+                    # Volume is the other half of the contract: it stays
+                    # int, the INTEGER column preserving it exactly.
+                    self.assertIsInstance(b[5], int, (label, sym, b))
+        # The int-valued close in the synthetic cache (SPY bar 0, exactly
+        # 400) is the case that actually exercises the coercion.
+        self.assertEqual(from_json['symbols']['SPY'][0][4], 400.0)
+        self.assertIsInstance(from_json['symbols']['SPY'][0][4], float)
 
 
 class ConverterCliTestCase(unittest.TestCase):
