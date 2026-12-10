@@ -26,6 +26,20 @@ Sources:
   cached to edgar_filings_cache.json — only symbols not yet cached cost
   a call. Crypto pairs have no 8-Ks and are skipped. Filing dates carry
   no intraday time, so the window is applied at date granularity.
+- FMP Stock Grades (fmp_grades.py, issue #91): the second source for
+  analyst actions, which Alpaca News misses (Dec 1 Wells Fargo SNAP
+  note). One call per symbol (free Basic caps at 10 responses/call);
+  needs a free FMP key in ~/TOOLS.md — without one the ingest logs
+  'no-key' and continues on Alpaca + EDGAR alone, and a fetch failure
+  degrades the same way (the supplement must never kill the digest).
+
+Freshness processing lives in news_catalyst.py (issue #91): the digest
+opens with a ranked "Freshest catalysts" section (freshest first, so
+a run reads it in minutes) and the per-symbol sections follow that
+order; analyst-action items carry a **[analyst]** tag. The stale
+catalyst veto (6h, same-day rule for date-only items) is a procedure
+rule in STRATEGY.md, surfaced per symbol by news_catalyst.py — the
+digest shows the verdict, the operator applies it.
 
 API-call / cost budget (per ingest run, hourly):
 - Alpaca News: 1 call per page, almost always 1 page for a slice of
@@ -34,6 +48,8 @@ API-call / cost budget (per ingest run, hourly):
 - EDGAR: at most 1 submissions call per uncached symbol (SEC asks for
   <= 10 req/s; edgar_filings sleeps 0.12s between calls). Cached
   symbols cost 0 calls.
+- FMP grades: 1 call per equity symbol (free Basic: 250 calls/day;
+  crypto pairs skipped). Only when a key is present.
 - No orders, no live-rule change — the digest informs the existing
   research step (STRATEGY.md). Keys come from ~/TOOLS.md via trade.py;
   nothing secret is printed or stored.
@@ -65,6 +81,8 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edgar_filings  # noqa: E402
+import fmp_grades  # noqa: E402
+import news_catalyst  # noqa: E402
 import trade  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -154,10 +172,14 @@ def fetch_news_live(symbols, start, end):
 # --- Normalization ------------------------------------------------------
 
 def normalize_article(a, now):
-    """An Alpaca News article -> a store item (stable id, published time)."""
+    """An Alpaca News article -> a store item (stable id, published time).
+    Analyst-action headlines are tagged (news_catalyst.py) so the
+    digest can flag them whatever source they came from."""
     return {
         'id': 'news:%s' % a.get('id'),
         'kind': 'news',
+        'analyst_action': news_catalyst.is_analyst_action(
+            a.get('headline') or '', a.get('summary') or ''),
         'headline': a.get('headline') or '(no headline)',
         'summary': a.get('summary') or '',
         'url': a.get('url') or '',
@@ -249,9 +271,13 @@ def _digest_line(item, now):
         when = '%s (date only — filings carry no intraday time)' \
             % item.get('filing_date')
         tag = '**[8-K]** '
+    elif item.get('kind') == 'analyst':
+        when = '%s (date only — grades carry no intraday time)' \
+            % item.get('filing_date')
+        tag = '**[analyst]** '
     else:
         when = '%s (%.1fh ago)' % (pub, age_hours(parse_ts(pub), now))
-        tag = ''
+        tag = '**[analyst]** ' if item.get('analyst_action') else ''
     line = '- %s**%s** — %s — %s' % (
         tag, item['headline'], when,
         item['source'] or 'unknown source')
@@ -265,12 +291,40 @@ def _digest_line(item, now):
     return line
 
 
+def _fmp_stats_line(stats):
+    status = stats.get('fmp_status', 'no-key')
+    if status == 'ok':
+        return ('- FMP grades: %d symbols checked, %d fresh actions'
+                % (stats.get('fmp_checked', 0),
+                   stats.get('fresh_grades', 0)))
+    if status == 'failed':
+        return ('- FMP grades: fetch failed — analyst coverage off '
+                'for this run')
+    if status == 'skipped':
+        return '- FMP grades: skipped (--no-fmp)'
+    return ('- FMP grades: no key — analyst coverage off (add an FMP '
+            'API key to ~/TOOLS.md; see DATA.md)')
+
+
 def write_digest(store, symbols, start, end, now, path, stats):
     """The hourly digest: per-symbol fresh items (newest first) with
     published timestamps and ages, or an explicit 'no fresh items' line
     — a symbol with nothing fresh must say so, so the reader can tell
-    'checked, nothing fresh' from 'not checked'."""
+    'checked, nothing fresh' from 'not checked'.
+
+    Opens with a ranked "Freshest catalysts" section (news_catalyst.py:
+    freshest first) and orders the per-symbol sections the same way,
+    so a run reads the digest in minutes instead of as a pile."""
     items = list(store.get('items', {}).values())
+    ranked = news_catalyst.rank_symbols(items, symbols, now)
+    if stats.get('fmp_status') == 'ok':
+        coverage = ('- Coverage note: analyst actions are covered by '
+                    'FMP grades this run.')
+    else:
+        coverage = ('- Coverage note: the Alpaca feed misses most '
+                    'analyst actions — FMP grades are OFF this run '
+                    '(see line above), so "no fresh items" means no '
+                    'fresh feed/8-K item, not "no analyst news".')
     lines = ['# News digest',
              '- Ingested: %s' % fmt_ts(now),
              '- Window: %s → %s (last %d hours)'
@@ -282,20 +336,33 @@ def write_digest(store, symbols, start, end, now, path, stats):
                 stats['new_items']),
              '- EDGAR 8-K: %d symbols checked, %d fresh filings'
              % (stats['edgar_checked'], stats['fresh_filings']),
+             _fmp_stats_line(stats),
              '- Store: %d items (pruned to last %d days)'
              % (stats['total_items'], STORE_PRUNE_DAYS),
-             '- Coverage note: the Alpaca feed misses most analyst '
-             'actions (issue #91) — "no fresh items" means no fresh '
-             'feed/8-K item, not "no analyst news".',
+             coverage,
+             '',
+             '## Freshest catalysts (ranked)',
              '']
-    for sym in symbols:
+    for n, (sym, item, age, status) in enumerate(ranked, 1):
+        if item is None:
+            lines.append('%d. %s — no catalyst' % (n, sym))
+        elif age is not None:
+            lines.append('%d. %s — "%s" (%s, %.1fh ago) — %s'
+                         % (n, sym, item['headline'],
+                            item['kind'], age, status))
+        else:
+            lines.append('%d. %s — "%s" (%s, date-only %s) — %s'
+                         % (n, sym, item['headline'], item['kind'],
+                            item.get('filing_date'), status))
+    lines.append('')
+    for sym, _item, _age, _status in ranked:
         fresh = [it for it in items
                  if sym in (it.get('symbols') or [])
                  and is_fresh(it, start, end)]
         fresh.sort(key=lambda it: it['published_at'], reverse=True)
         if fresh:
             news_ages = [age_hours(parse_ts(it['published_at']), now)
-                         for it in fresh if it.get('kind') != 'filing']
+                         for it in fresh if not it.get('filing_date')]
             age_note = (' (newest %.1fh ago)' % min(news_ages)) \
                 if news_ages else ''
             lines.append('## %s — %d fresh item%s%s'
@@ -306,7 +373,7 @@ def write_digest(store, symbols, start, end, now, path, stats):
         else:
             lines.append('## %s' % sym)
             lines.append('- No fresh items in the last %d hours '
-                         '(news + 8-K checked).'
+                         '(news + 8-K + grades checked).'
                          % round((end - start).total_seconds() / 3600))
         lines.append('')
     tmp = path + '.tmp'
@@ -333,15 +400,22 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
            now=None, news_fetcher=None, edgar_cache=None,
            edgar_fetcher=None, window_hours=NEWS_WINDOW_HOURS,
            start=None, end=None, digest_only=False,
-           prune_days=STORE_PRUNE_DAYS, skip_edgar=False):
+           prune_days=STORE_PRUNE_DAYS, skip_edgar=False,
+           grades_fetcher=None, fmp_key=None, skip_fmp=False):
     """Fetch, store, digest. Returns a stats dict.
 
     `news_fetcher(symbols, start, end)` -> (articles, n_calls); default
     is the live Alpaca News call. `edgar_fetcher(sym, start, end,
     cache)` -> fresh filings; default is edgar_filings.fresh_filings.
-    Both are injectable so tests run offline. A fetcher failure
-    propagates and nothing is written — a failed fetch must not clobber
-    a good digest.
+    `grades_fetcher(symbols, start, end)` -> (grade records, n_calls);
+    default is the live FMP call (fmp_grades.fetch_grades_live) when
+    `fmp_key` is given. All three are injectable so tests run offline.
+    An Alpaca/EDGAR fetcher failure propagates and nothing is written
+    — a failed fetch must not clobber a good digest. An FMP failure
+    instead degrades gracefully (stats fmp_status 'failed', digest
+    notes it): the second source is a supplement and must never kill
+    the digest. With no key and no injected fetcher, grades are off
+    (fmp_status 'no-key') and the digest says so.
     """
     now = now or datetime.datetime.now(datetime.timezone.utc)
     end = end or now
@@ -350,6 +424,8 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
     store = load_store(store_path)
     stats = {'symbols': symbols, 'api_calls': 0, 'edgar_checked': 0,
              'fresh_filings': 0, 'new_items': 0, 'fresh_items': 0,
+             'fmp_checked': 0, 'fresh_grades': 0,
+             'fmp_status': 'no-key',
              'total_items': len(store.get('items', {}))}
     if not digest_only:
         if news_fetcher is None:
@@ -378,6 +454,34 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
                         stats['new_items'] += 1
                     store['items'][item['id']] = item
                     stats['fresh_filings'] += 1
+        if not skip_fmp:
+            equity = [s for s in symbols if '/' not in s]
+            if grades_fetcher is None and fmp_key is not None:
+                key = fmp_key
+
+                def grades_fetcher(syms, s, e, _key=key):
+                    return fmp_grades.fetch_grades_live(_key, syms, s, e)
+            if grades_fetcher is not None:
+                try:
+                    records, _calls = grades_fetcher(
+                        equity, start, end)
+                    stats['fmp_checked'] = len(equity)
+                    for rec in records:
+                        sym = rec.get('symbol') or ''
+                        item = fmp_grades.normalize_grade(
+                            sym, rec, now)
+                        if item['id'] not in store['items']:
+                            stats['new_items'] += 1
+                        store['items'][item['id']] = item
+                    stats['fmp_status'] = 'ok'
+                except Exception as e:
+                    log('  note: FMP grades fetch failed, continuing '
+                        'without analyst coverage: %s' % e)
+                    stats['fmp_status'] = 'failed'
+            else:
+                stats['fmp_status'] = 'no-key'
+        else:
+            stats['fmp_status'] = 'skipped'
         prune_store(store, now, prune_days)
         save_store(store, store_path)
     stats['total_items'] = len(store.get('items', {}))
@@ -385,6 +489,19 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
         1 for it in store['items'].values()
         if any(s in (it.get('symbols') or []) for s in symbols)
         and is_fresh(it, start, end))
+    # Fresh analyst actions, counted from the store (not just this
+    # run's fetch): a grade fetched an hour ago is still fresh now.
+    stats['fresh_grades'] = sum(
+        1 for it in store['items'].values()
+        if it.get('kind') == 'analyst'
+        and any(s in (it.get('symbols') or []) for s in symbols)
+        and is_fresh(it, start, end))
+    if digest_only and stats['fmp_status'] == 'no-key' and any(
+            it.get('kind') == 'analyst'
+            for it in store['items'].values()):
+        # Regenerating from a store that already holds grades: the
+        # source was wired, even though this run fetched nothing.
+        stats['fmp_status'] = 'ok'
     write_digest(store, symbols, start, end, now, digest_path, stats)
     return stats
 
@@ -425,6 +542,8 @@ def main():
                     'fetch')
     ap.add_argument('--no-edgar', action='store_true',
                     help='skip the EDGAR 8-K supplement')
+    ap.add_argument('--no-fmp', action='store_true',
+                    help='skip the FMP grades supplement (issue #91)')
     args = ap.parse_args()
 
     symbols = set()
@@ -443,6 +562,12 @@ def main():
     edgar_cache = None
     if not args.no_edgar and not args.digest_only:
         edgar_cache = edgar_filings.load_cache()
+    fmp_key = None
+    if not args.no_fmp and not args.digest_only:
+        try:
+            fmp_key = fmp_grades.read_fmp_key()
+        except (OSError, RuntimeError) as e:
+            log(f'  note: FMP grades off: {e}')
     try:
         stats = ingest(
             sorted(symbols), store_path=args.store,
@@ -453,17 +578,20 @@ def main():
             start=_parse_dt(args.start) if args.start else None,
             end=_parse_dt(args.end) if args.end else None,
             digest_only=args.digest_only,
-            skip_edgar=args.no_edgar)
+            skip_edgar=args.no_edgar,
+            fmp_key=fmp_key, skip_fmp=args.no_fmp)
     except SystemExit as e:
         print(f'ERROR: news ingest failed: {e}', file=sys.stderr)
         raise SystemExit(1) from None
     if edgar_cache is not None:
         edgar_filings.save_cache(edgar_cache)
     print('ingest: %d symbols, %d news API calls, %d fresh items '
-          '(%d new), %d fresh 8-Ks, %d items in store -> %s'
+          '(%d new), %d fresh 8-Ks, %d fresh grades, %d items in store '
+          '-> %s'
           % (len(stats['symbols']), stats['api_calls'],
              stats['fresh_items'], stats['new_items'],
-             stats['fresh_filings'], stats['total_items'], args.digest))
+             stats['fresh_filings'], stats['fresh_grades'],
+             stats['total_items'], args.digest))
 
 
 if __name__ == '__main__':

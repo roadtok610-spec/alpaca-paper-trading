@@ -205,5 +205,122 @@ class IngestCase(unittest.TestCase):
         self.assertIn('No fresh items', self.read_digest())
 
 
+class GradesCase(unittest.TestCase):
+    """FMP grades as the second (analyst-action) source (issue #91)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.tmp.name, 'news_store.json')
+        self.digest = os.path.join(self.tmp.name, 'news_digest.md')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_ingest(self, symbols, arts=None, grades=None,
+                   grades_fetcher=None, now=NOW, **kw):
+        def news_fetch(symbols, start, end):
+            return list(arts or []), 1
+
+        if grades_fetcher is None:
+            def grades_fetch(symbols, start, end):
+                return list(grades or []), 1
+        else:
+            grades_fetch = grades_fetcher
+
+        return news_ingest.ingest(
+            symbols, store_path=self.store, digest_path=self.digest,
+            now=now, news_fetcher=news_fetch,
+            edgar_cache={}, edgar_fetcher=lambda *a: [],
+            grades_fetcher=grades_fetch, **kw)
+
+    def read_digest(self):
+        with open(self.digest) as f:
+            return f.read()
+
+    def read_store(self):
+        with open(self.store) as f:
+            return json.load(f)
+
+    def test_grades_land_in_store_and_digest_as_analyst_items(self):
+        recs = [{'symbol': 'SNAP', 'date': '2026-12-01',
+                 'gradingCompany': 'Wells Fargo',
+                 'previousGrade': 'Equal Weight',
+                 'newGrade': 'Equal Weight'}]
+        # The Dec 2 07:04 PT run (15:04 UTC) — the actual decision
+        # time of the SNAP buy. The Dec 1 grade is inside the 48h
+        # window (fresh_grades counts it) and inside the 7-day store
+        # prune; the calendar rule still marks it STALE.
+        dec2 = datetime.datetime(2026, 12, 2, 15, 4, 0,
+                                 tzinfo=datetime.timezone.utc)
+        stats = self.run_ingest(['SNAP'], grades=recs, now=dec2)
+        store = self.read_store()
+        self.assertIn('fmp:SNAP:2026-12-01:Wells Fargo',
+                      store['items'])
+        got = store['items']['fmp:SNAP:2026-12-01:Wells Fargo']
+        self.assertEqual(got['kind'], 'analyst')
+        self.assertTrue(got['analyst_action'])
+        text = self.read_digest()
+        self.assertIn('[analyst]', text)
+        self.assertIn('Wells Fargo', text)
+        self.assertEqual(stats['fresh_grades'], 1)
+        self.assertEqual(stats['fmp_status'], 'ok')
+        # And the ranked section marks the day-old grade STALE — the
+        # veto the Dec 2 run lacked.
+        ranked = text.split('## Freshest catalysts (ranked)')[1]
+        self.assertIn('STALE', ranked)
+
+    def test_digest_ranks_freshest_catalyst_first(self):
+        arts = [
+            article(1, 'STALE', 'Yesterday headline', 30),
+            article(2, 'FRESH', 'An hour ago', 1),
+        ]
+        self.run_ingest(['STALE', 'FRESH'], arts=arts)
+        text = self.read_digest()
+        self.assertIn('## Freshest catalysts (ranked)', text)
+        ranked = text.split('## Freshest catalysts (ranked)')[1]
+        ranked = ranked.split('## ')[0]
+        self.assertLess(ranked.index('FRESH'), ranked.index('STALE'))
+        # The per-symbol sections follow the same order.
+        self.assertLess(text.index('## FRESH —'),
+                        text.index('## STALE —'))
+
+    def test_no_key_degrades_gracefully(self):
+        stats = news_ingest.ingest(
+            ['META'], store_path=self.store, digest_path=self.digest,
+            now=NOW, news_fetcher=lambda *a: ([], 0),
+            edgar_cache={}, edgar_fetcher=lambda *a: [])
+        text = self.read_digest()
+        self.assertEqual(stats['fmp_status'], 'no-key')
+        self.assertIn('FMP grades: no key', text)
+        # The digest still renders without the second source.
+        self.assertIn('## META', text)
+
+    def test_grades_fetch_failure_degrades_gracefully(self):
+        def boom(symbols, start, end):
+            raise RuntimeError('FMP down')
+
+        arts = [article(1, 'META', 'EU court ruling', 2)]
+        stats = news_ingest.ingest(
+            ['META'], store_path=self.store, digest_path=self.digest,
+            now=NOW, news_fetcher=lambda *a: (list(arts), 1),
+            edgar_cache={}, edgar_fetcher=lambda *a: [],
+            grades_fetcher=boom)
+        text = self.read_digest()
+        self.assertEqual(stats['fmp_status'], 'failed')
+        self.assertIn('EU court ruling', text)
+
+    def test_skip_fmp_never_calls_the_fetcher(self):
+        called = []
+
+        def spy(symbols, start, end):
+            called.append(symbols)
+            return [], 0
+
+        stats = self.run_ingest(['META'], grades_fetcher=spy,
+                                skip_fmp=True)
+        self.assertEqual(called, [])
+        self.assertEqual(stats['fmp_status'], 'skipped')
+
+
 if __name__ == '__main__':
     unittest.main()
