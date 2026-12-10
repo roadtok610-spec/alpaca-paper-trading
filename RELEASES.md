@@ -25,7 +25,7 @@ a merge, and never merge straight to live.
 Run everything in a scratch worktree of `main` — NEVER in
 `~/workspace/alpaca` (the drivers write reports/CSVs into the tree they run
 in, and the live dir must not be disturbed). Before the gate, fetch
-`origin main` and record main HEAD — that is the gated HEAD. Create the
+`origin main` and record `origin/main` HEAD — that is the gated HEAD. Create the
 worktree FROM that HEAD (`git worktree add <dir> <gated-HEAD>`) and record
 the worktree HEAD (`git -C <dir> rev-parse HEAD`); it must equal the gated
 HEAD — if it does not, stop, the worktree is not the HEAD that was
