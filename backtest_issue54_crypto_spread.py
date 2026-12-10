@@ -16,8 +16,10 @@ conservative, not a calm-day quote.
 The run reuses the issue #32 cost driver machinery (reproduction
 checks, overlay checks, 2x doubling check) with CRYPTO_SPREAD_MODEL
 in place of BASE_MODEL, and reports D1/V-A net realized at base case
-and 2x stress against the same pre-registered SURVIVES / MARGINAL /
-DOES NOT SURVIVE rules from issue #32. Costs stay a diagnostic
+and 2x stress against the SURVIVES / MARGINAL / DOES NOT SURVIVE
+rules stated in backtest-issue32-costs.md:82-86. Issue #32 itself
+never stated those thresholds (see issue #60); the rule now lives in
+verdict.classify_cost_verdict, which this driver calls. Costs stay a
 overlay: same trades, same gross numbers; only the net changes. The
 issue #32 artifacts are untouched — this driver writes its own cost
 logs and report, so backtest_issue32_costs.py still reproduces its
@@ -39,6 +41,7 @@ from backtest_issue32_costs import (D1_BUYS, D1_END, D1_REALIZED, D1_TP5,
                                     variant_stats, write_costlog)
 from cache_freshness import verify_or_exit
 from cost_model import BASE_CRYPTO_HALF_SPREAD_BPS, CRYPTO_SPREAD_MODEL
+from verdict import classify_cost_verdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPORT = os.path.join(HERE, 'backtest-issue54-crypto-spread.md')
@@ -68,13 +71,13 @@ def crypto_breakdown(closed):
 
 
 def verdict(d1_net, d1_net_2x, va_net, va_net_2x):
-    """Issue #32 pre-registered verdict rules, applied to the
-    crypto-spread re-score."""
-    if (d1_net > 0 and va_net > 0 and d1_net_2x > 0 and va_net_2x > 0):
-        return 'SURVIVES'
-    if d1_net > 0 and va_net > 0:
-        return 'MARGINAL'
-    return 'DOES NOT SURVIVE'
+    """Issue #32 verdict rules, applied to the crypto-spread re-score.
+
+    Delegates to verdict.classify_cost_verdict, the canonical home
+    of the rules (backtest-issue32-costs.md:82-86). Kept as a thin
+    wrapper so the rest of this driver is untouched.
+    """
+    return classify_cost_verdict(d1_net, d1_net_2x, va_net, va_net_2x)
 
 
 def main():
@@ -178,7 +181,19 @@ def main():
                  '5–10bp full in volatile periods. The 2x stress variant '
                  '(3bp crypto half) partially covers that.')
     lines.append('')
-    lines.append('## Verdict (against the issue #32 pre-registered rules)')
+    lines.append('## Verdict (issue #32 rules, as stated in '
+                 'backtest-issue32-costs.md:82-86)')
+    lines.append('')
+    lines.append('The rules were written in that report before any cost '
+                 'run; issue #32 itself never stated them (see issue '
+                 '#60). Applied here:')
+    lines.append('')
+    lines.append('- **SURVIVES** if net realized P&L > 0 for both D1 '
+                 'and V-A at the base case AND at the 2x stress.')
+    lines.append('- **MARGINAL** if net realized P&L > 0 at the base '
+                 'case but ≤ 0 at the 2x stress for either variant.')
+    lines.append('- **DOES NOT SURVIVE** if net realized P&L ≤ 0 at '
+                 'the base case for either variant.')
     lines.append('')
     lines.append(f'**{verdict_label}.** Net realized P&L at the base case: '
                  f'D1 ${d1s["net"]:+,.2f}, V-A ${vas["net"]:+,.2f}; at '

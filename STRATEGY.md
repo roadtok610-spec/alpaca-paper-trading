@@ -176,7 +176,13 @@ without asking whether the week's results earned one.
   in the issue, so the verdict rule was not fully pre-registered where
   it counts. If a run's report needs a threshold the issue lacks, the
   run is not pre-registered: add the thresholds to the issue first,
-  then run.
+  then run. Issue #32 is a second instance of the same gap: its
+  SURVIVES / MARGINAL / DOES NOT SURVIVE thresholds lived only in
+  `backtest-issue32-costs.md:82-86`, and PR #55's body initially
+  claimed they had been pre-registered in issue #32 itself; corrected
+  per issue #60, which also moved the rule into
+  `verdict.classify_cost_verdict` so a later report calls the rule
+  instead of restating it from memory.
 - **Red/green test convention (issue #58, Dec 9, 2026):** a test that
   asserts a fix must be demonstrated failing against the old code, not
   just asserted inside the test — run the new test with the pre-fix code
