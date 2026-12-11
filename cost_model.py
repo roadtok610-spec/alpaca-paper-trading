@@ -47,13 +47,15 @@ ADV_WINDOW_BARS = 60  # trailing trading days for average daily volume
 # three other settlement spot exchanges, averaged over a multi-year
 # window including volatile periods.
 # https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163
-# Cross-checks sit below it (Kaiko Feb 2024: BTC-USD spreads on
-# Coinbase/Kraken/Bitstamp below 1bp full after the spot-ETF
-# approval; 30-day ETH/USD on Coinbase 0.52bp full), so 1.5bp half
-# is conservative, not a calm-day quote. It is NOT the CostModel
-# default: the default keeps crypto at the equity spread so the
-# issue #32 driver still reproduces its published numbers; the
-# issue #54 driver opts in with CRYPTO_SPREAD_MODEL.
+# Cross-checks sit below it (Kaiko, Jun 17, 2024: BTC-USD spreads
+# had fallen to 0.3bp full on Coinbase, 0.1bp on Kraken, 1.9bp on
+# Bitstamp after the spot-ETF approvals;
+# https://www.kaiko.com/resources/bitcoins-dwindling-volatility-signals-maturity),
+# so 1.5bp half is conservative, not a calm-day quote. Earlier
+# unverified sub-figures were removed per issue #79. It is NOT the
+# CostModel default: the default keeps crypto at the equity spread
+# so the issue #32 driver still reproduces its published numbers;
+# the issue #54 driver opts in with CRYPTO_SPREAD_MODEL.
 BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
 
 # Small-cap half-spread (issue #92, pre-registered on the issue before
