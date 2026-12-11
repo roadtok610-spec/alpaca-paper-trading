@@ -178,20 +178,23 @@ def _fake_events():
 
 
 class TestTradeLogWriting(unittest.TestCase):
-    """write_trade_logs must ship every log in TRADE_LOG_NAMES,
-    including the three D1 logs that PR #45 omitted (helper
-    re-review of PR #45, nit 2)."""
+    """write_trade_logs must ship every log in TRADE_LOG_NAMES —
+    one per variant in the results table — including the three D1
+    logs that PR #45 omitted (helper re-review of PR #45, nit 2)
+    and the V-A-cap4 log omitted until issue #74 (helper review of
+    PR #72, nit 1)."""
 
-    def test_d1_logs_are_in_the_shipped_list(self):
-        self.assertIn('backtest-issue44-d1-capped-trades.csv',
-                      TRADE_LOG_NAMES)
-        self.assertIn('backtest-issue44-d1-cap4-trades.csv',
-                      TRADE_LOG_NAMES)
-        self.assertIn('backtest-issue44-d1-uncapped-trades.csv',
-                      TRADE_LOG_NAMES)
-        self.assertEqual(len(TRADE_LOG_NAMES), 5)
+    def test_all_six_variant_logs_are_in_the_shipped_list(self):
+        self.assertEqual(TRADE_LOG_NAMES, (
+            'backtest-issue44-d1-capped-trades.csv',
+            'backtest-issue44-d1-cap4-trades.csv',
+            'backtest-issue44-d1-uncapped-trades.csv',
+            'backtest-issue44-va-capped-trades.csv',
+            'backtest-issue44-va-cap4-trades.csv',
+            'backtest-issue44-va-uncapped-trades.csv',
+        ))
 
-    def test_writes_all_five_logs(self):
+    def test_writes_all_six_logs(self):
         with tempfile.TemporaryDirectory() as d:
             events = _fake_events()
             write_trade_logs(d, [(name, events)
