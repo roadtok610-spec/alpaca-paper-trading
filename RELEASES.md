@@ -82,9 +82,9 @@ PR review covers it; the daily gate covers the live system.
    entries are the hourly cron's own writes — modified or untracked files
    under `journal/`, and the untracked `splits_detected.json` the cache
    build leaves behind. (Gitignored runtime files — `state.json`, caches —
-   do not show in `git status` at all.) Any staged change, or any modified
-   tracked file outside `journal/`, means the live checkout has local
-   edits: STOP, do not pull, report as a block. If the pull itself then
+   do not show in `git status` at all.) Any other entry — staged, modified,
+   or untracked — means the live checkout has local edits: STOP, do not
+   pull, report as a block. If the pull itself then
    refuses, the same applies — never force it.
 4. Pull the live checkout to exactly the gated HEAD: `git fetch origin
    main`, then `git merge --ff-only <gated-HEAD>` in `~/workspace/alpaca`
