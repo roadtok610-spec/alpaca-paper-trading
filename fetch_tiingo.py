@@ -38,9 +38,11 @@ pattern as the Alpaca keys) — never hardcode it, never print it.
 
 Usage:
   python3 fetch_tiingo.py --verify            # overlap check vs Alpaca
-  python3 fetch_tiingo.py --fetch [--limit N] # batch-fetch the universe
-  python3 fetch_tiingo.py --merge             # (after fetch) write the
-                                              # Tiingo cache files
+  python3 fetch_tiingo.py --fetch [--limit N] # batch-fetch the universe;
+                                              # writes the Tiingo cache
+                                              # files (no separate merge
+                                              # step — fetch_batch merges
+                                              # each run into the caches)
 """
 import argparse
 import datetime
@@ -315,7 +317,11 @@ def verify_overlap(token, symbols=('AAPL', 'MSFT', 'SPY'), opener=None):
     return ok
 
 
-def main():
+def build_parser():
+    """The CLI parser. Kept separate from main() so tests can check
+    that the flags documented in the module docstring are exactly the
+    flags argparse accepts (issue #71: the docstring documented a
+    --merge mode that argparse rejected)."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--verify', action='store_true',
                     help='overlap check vs Alpaca (needs the token)')
@@ -323,6 +329,11 @@ def main():
                     help='batch-fetch the next symbols')
     ap.add_argument('--limit', type=int, default=40,
                     help='symbols per fetch run (default 40)')
+    return ap
+
+
+def main():
+    ap = build_parser()
     args = ap.parse_args()
     # The token is read only on the paths that need it (issue #64): a
     # bare invocation prints help instead of raising when no token is
