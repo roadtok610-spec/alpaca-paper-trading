@@ -20,6 +20,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -248,6 +249,24 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(ft.OVERLAP_START, '2016-01-04')
         self.assertIn('2010_2015', ft.RAW_CACHE)
         self.assertIn('2010_2015', ft.ADJ_CACHE)
+
+
+class TestDocstringFlags(unittest.TestCase):
+    def test_usage_flags_all_exist_in_parser(self):
+        # Issue #71: the docstring documented --merge, which argparse
+        # rejected — the documented CLI and the real CLI had drifted
+        # apart. Every --flag in the Usage section must be a
+        # registered argument, so this cannot happen again.
+        usage = ft.__doc__.split('Usage:')[1]
+        documented = set(re.findall(r'--([a-z][a-z0-9-]*)', usage))
+        parser = ft.build_parser()
+        registered = set()
+        for action in parser._actions:
+            for opt in action.option_strings:
+                if opt.startswith('--'):
+                    registered.add(opt[2:])
+        registered.discard('help')
+        self.assertEqual(documented, registered)
 
 
 class TestMain(unittest.TestCase):
