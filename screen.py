@@ -143,7 +143,7 @@ def main():
             last_date = datetime.date.fromisoformat(blist[-1]['t'][:10])
             # Stale if the last bar is more than 4 calendar days old
             # (covers a Friday bar checked on Monday). A feed that
-            # stopped 3-5 trading days ago still has >=21 bars in-window
+            # stopped 3-5 trading days ago still has >=23 bars in-window
             # and would otherwise be scored (Dec 5, 2026 review, B6).
             if (today - last_date).days > 4:
                 stale.append(s)
