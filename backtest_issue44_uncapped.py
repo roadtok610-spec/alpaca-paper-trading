@@ -103,13 +103,16 @@ def max_buys_in_a_day(res):
 
 
 # Trade logs shipped with the report, in the order they are listed
-# there. D1 logs were missing from PR #45 (only the two V-A logs
-# shipped); helper re-review of PR #45, nit 2.
+# there — one per variant in the results table. D1 logs were missing
+# from PR #45 (only the two V-A logs shipped; helper re-review of
+# PR #45, nit 2) and the V-A-cap4 log was missing until issue #74
+# (helper review of PR #72, nit 1).
 TRADE_LOG_NAMES = (
     'backtest-issue44-d1-capped-trades.csv',
     'backtest-issue44-d1-cap4-trades.csv',
     'backtest-issue44-d1-uncapped-trades.csv',
     'backtest-issue44-va-capped-trades.csv',
+    'backtest-issue44-va-cap4-trades.csv',
     'backtest-issue44-va-uncapped-trades.csv',
 )
 
@@ -235,6 +238,8 @@ def main():
         ('backtest-issue44-d1-uncapped-trades.csv',
          variants['D1-uncapped'][0]['events']),
         ('backtest-issue44-va-capped-trades.csv', va['events']),
+        ('backtest-issue44-va-cap4-trades.csv',
+         variants['V-A-cap4'][0]['events']),
         ('backtest-issue44-va-uncapped-trades.csv',
          variants['V-A-uncapped'][0]['events']),
     ])

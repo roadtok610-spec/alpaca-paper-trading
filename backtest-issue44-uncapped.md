@@ -52,5 +52,5 @@ V-A-uncapped vs V-A-capped: realized Δ $-482.32 (band −$100), PF Δ -0.06 (ba
 
 **Verdict: REJECT — keep the cap.**
 
-Trade logs: `backtest-issue44-d1-capped-trades.csv`, `backtest-issue44-d1-cap4-trades.csv`, `backtest-issue44-d1-uncapped-trades.csv`, `backtest-issue44-va-capped-trades.csv`, `backtest-issue44-va-uncapped-trades.csv`. Unit tests: `tests/test_issue44_uncapped.py`.
+Trade logs: `backtest-issue44-d1-capped-trades.csv`, `backtest-issue44-d1-cap4-trades.csv`, `backtest-issue44-d1-uncapped-trades.csv`, `backtest-issue44-va-capped-trades.csv`, `backtest-issue44-va-cap4-trades.csv`, `backtest-issue44-va-uncapped-trades.csv`. Unit tests: `tests/test_issue44_uncapped.py`.
 
