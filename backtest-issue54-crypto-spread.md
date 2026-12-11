@@ -83,7 +83,10 @@ Cost model: equity half-spread 5bp/side, crypto half-spread 1.5bp/side, impact c
 - Why so small: the spread is a minority of crypto cost. Of D1's
   $15.98 crypto cost, only $2.40 is spread; $13.58 is the
   square-root impact term. Two drivers: BTC/ETH daily volatility
-  (median ATR ~3.1% / ~3.9% of price, vs ~1% for the equities) and
+  (median ATR(14)/close 3.49% (BTC) / 4.91% (ETH), vs a
+  median-of-per-symbol-medians of 2.40% for the equity universe;
+  sim window 2024-01-01..2026-12-04, ATR as in
+  `backtest_walkforward_combined._atr_map`) and
   the ADV the model is fed — Alpaca-venue volume, median 1.8
   BTC/day and 25.7 ETH/day — so a $100 fill is ~0.1% of daily venue
   volume and the impact term runs ~8bp per side. For equities the
