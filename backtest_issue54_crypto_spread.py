@@ -8,10 +8,12 @@ futures market microstructure", Journal of Futures Markets: BTC/USD
 spot bid-ask spreads average 0.0298% (2.98bp full, ~1.5bp half)
 across Coinbase and three other settlement spot exchanges.
 https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163
-Cross-checks sit below it (Kaiko Feb 2024: BTC-USD spreads on
-Coinbase/Kraken/Bitstamp below 1bp full after the spot-ETF approval;
-30-day ETH/USD on Coinbase 0.52bp full), so 1.5bp half is
-conservative, not a calm-day quote.
+Cross-checks sit below it (Kaiko, Jun 17, 2024: BTC-USD spreads
+had fallen to 0.3bp full on Coinbase, 0.1bp on Kraken, 1.9bp on
+Bitstamp after the spot-ETF approvals;
+https://www.kaiko.com/resources/bitcoins-dwindling-volatility-signals-maturity),
+so 1.5bp half is conservative, not a calm-day quote. Earlier
+unverified sub-figures were removed per issue #79.
 
 The run reuses the issue #32 cost driver machinery (reproduction
 checks, overlay checks, 2x doubling check) with CRYPTO_SPREAD_MODEL
@@ -162,15 +164,17 @@ def main():
                  'other settlement spot exchanges, averaged over a '
                  'multi-year window including volatile periods. '
                  'https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163')
-    lines.append('- **Cross-checks:** Kaiko (Feb 2024) found BTC-USD '
-                 'spreads on Coinbase/Kraken/Bitstamp below 1bp full '
-                 'after the spot-ETF approval, with brief spikes to 10bp '
-                 'on the most volatile day; Kaiko 2024 data puts the '
-                 'Coinbase BTC-USD average at ~0.09bp full; a 30-day '
-                 'measurement to Dec 2026 puts ETH/USD on Coinbase at '
-                 '0.52bp full. All post-ETF readings sit below the Aleti '
-                 'average, so 1.5bp half is conservative, not a '
-                 'calm-day quote.')
+    lines.append('- **Cross-checks:** Kaiko (Jun 17, 2024) reported '
+                 'BTC-USD bid-ask spreads had fallen to 0.3bp full on '
+                 'Coinbase and 0.1bp on Kraken (1.9bp on Bitstamp) '
+                 'following the spot-ETF approvals. '
+                 'https://www.kaiko.com/resources/'
+                 'bitcoins-dwindling-volatility-signals-maturity '
+                 'All three sit below the Aleti average (2.98bp '
+                 'full), so 1.5bp half is conservative, not a '
+                 'calm-day quote. (Earlier unverified sub-figures '
+                 'were removed per issue #79; the cross-check now '
+                 'rests only on the linked Kaiko reading.)')
     lines.append('- **Scope:** BTC/USD and ETH/USD only — the only two '
                  'crypto pairs in the book (80 D1 / 82 V-A closed '
                  'crypto positions).')
