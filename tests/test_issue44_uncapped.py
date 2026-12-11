@@ -156,6 +156,49 @@ class TestReportWrite(unittest.TestCase):
             self.assertIn('**Verdict: REJECT — keep the cap.**', text)
             self.assertIn('realized Δ $-482.32', text)
 
+    def test_appendix_after_results_is_preserved(self):
+        # Issue #75 (helper review of PR #72, nit 2): the replace
+        # path used to keep only existing[:idx], silently deleting
+        # anything after the Results section. An appendix added
+        # after Results must survive a re-run byte-for-byte.
+        appendix = ('## Appendix\n\nHand-written notes that must '
+                    'survive.\n')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\nSome design text.\n## Results\n\n'
+                        'STALE MARKER — old section.\n\n' + appendix)
+            section = render_results(_fake_rows(), -482.32, -0.06, 0.1369,
+                                     'REJECT — keep the cap')
+            write_report(path, section)
+            write_report(path, section)  # re-run: still preserved
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('STALE MARKER', text)
+            self.assertTrue(text.endswith(appendix))
+            self.assertIn('# Preamble\n\nSome design text.\n', text)
+
+    def test_stale_duplicate_results_before_appendix_is_dropped(self):
+        # A second '## Results' section (the old append bug) is not
+        # an appendix: it is dropped, while a real appendix after
+        # it is still preserved (issue #75).
+        appendix = '## Appendix\n\nKeep me.\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                        '## Results\n\nOLD TWO.\n\n' + appendix)
+            write_report(path, render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap'))
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('OLD ONE', text)
+            self.assertNotIn('OLD TWO', text)
+            self.assertTrue(text.endswith(appendix))
+
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'report.md')

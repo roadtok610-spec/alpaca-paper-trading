@@ -159,13 +159,34 @@ def render_results(rows, d_real, d_pf, d_dd, verdict):
     return '\n'.join(lines) + '\n'
 
 
+def _tail_after_results(existing, idx):
+    """Return the content after the Results section starting at idx:
+    everything from the next level-2 heading onward, byte-for-byte,
+    or '' if Results is the last section. A further '## Results'
+    heading is a stale duplicate from the old append behaviour, not
+    an appendix, so that section is skipped and the search resumes
+    after it."""
+    pos = idx
+    while True:
+        nxt = existing.find('\n## ', pos)
+        if nxt == -1:
+            return ''
+        tail = existing[nxt + 1:]
+        if tail.split('\n', 1)[0].strip() != '## Results':
+            return tail
+        pos = nxt + 1
+
+
 def write_report(path, section):
     """Write the Results section into the report, replacing any
     previous Results section instead of appending a fresh one on
     every run (helper re-review of PR #45, nit 1: the old driver
     appended, so a re-run left two Results sections and the reviewer
     had to strip one before comparing). The preamble before the
-    first '## Results' heading is kept byte-for-byte; if the report
+    first '## Results' heading is kept byte-for-byte, as is any
+    content after the Results section (e.g. an appendix under its
+    own level-2 heading — issue #75: the old replace path kept only
+    existing[:idx] and silently deleted the tail). If the report
     has no Results section yet, the section is appended after a
     blank line."""
     existing = ''
@@ -181,7 +202,14 @@ def write_report(path, section):
             head += '\n'
         text = head + section
     else:
+        tail = _tail_after_results(existing, idx)
         text = existing[:idx] + section
+        if tail:
+            if not text.endswith('\n'):
+                text += '\n'
+            if not text.endswith('\n\n'):
+                text += '\n'
+            text += tail
     with open(path, 'w') as f:
         f.write(text)
 
