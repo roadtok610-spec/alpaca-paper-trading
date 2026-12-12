@@ -619,7 +619,7 @@ def exits_cmd(execute=False):
         if pos.get('hold_days') != upd['hold_days']:
             pos.update(upd)
             changed = True
-    for pos in state['positions'].values():
+    for pos in positions.values():
         if 'chand' in pos:
             # Legacy key (issues #38, #59): the stored level is inert
             # since the Chandelier exit was removed, so drop it from
