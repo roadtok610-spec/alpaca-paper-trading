@@ -48,6 +48,7 @@ import argparse
 import bisect
 import csv
 import datetime
+import hashlib
 import json
 import os
 import sys
@@ -982,7 +983,35 @@ def write_gatelog(path, gate_log):
                         row[6]])
 
 
-def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cache_provenance_lines(news_day_keys, news_sha256, bars_sha256):
+    """Issue #84: record which cache state produced the V2 figures.
+
+    V2 is news-gated, so its numbers depend on the news cache state;
+    a regeneration from a different (or missing) news cache gives
+    different buys with no way to tell why. Pinning the day-key
+    count and SHA-256 of both caches in the generated report makes
+    any future divergence diagnosable from the report alone.
+    """
+    return [
+        f'- Cache provenance (issue #84): news cache '
+        f'{news_day_keys} day-keys, sha256 {news_sha256}; '
+        f'adjusted bars cache sha256 {bars_sha256}. V2 figures '
+        f'above reproduce only from this cache state — the '
+        f'data/caches branch carries no news_cache_2024_2026.json, '
+        f'so V2 cannot be regenerated from that branch alone.',
+    ]
+
+
+def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
+                 provenance=None):
     """s: dict label -> summarize(); tp5: dict label -> analyze_tp5()."""
     v1, v2 = s['V1'], s['V2']
     lines = []
@@ -1201,6 +1230,8 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre):
                  'would have bought more often, because some vetoes are '
                  'cache gaps, not missing news. The ungated V1 is the '
                  'clean read on the combination itself.')
+    if provenance:
+        lines.extend(cache_provenance_lines(*provenance))
     lines.append('')
     lines.append('## Diagnostics — isolating the two deviations from the '
                  'shell test (full window, score-only)')
@@ -1535,7 +1566,9 @@ def main():
     log('counterfactual: TP5 exits vs shell-only ...')
     tp5 = {'V1': analyze_tp5(v1, pre), 'V2': analyze_tp5(v2, pre)}
     s = {r['label']: summarize(r) for r in (v1, d1, d2, v2)}
-    write_report(s, tp5, s['D1'], s['D2'], v1, v2, cache, pre)
+    write_report(s, tp5, s['D1'], s['D2'], v1, v2, cache, pre,
+                 provenance=(len(news_cache), file_sha256(NEWS_CACHE),
+                             file_sha256(args.cache)))
     write_tradelog(os.path.join(
         HERE, 'backtest-walkforward-2026-12-05-combined-v1-trades.csv'),
         v1['events'])
