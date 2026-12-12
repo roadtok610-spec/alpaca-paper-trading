@@ -137,14 +137,22 @@ def _news_req(url, tries=3):
                 continue
             raise SystemExit(f'news API {url} -> {e.code}: '
                              f'{e.read().decode()[:300]}')
+        except urllib.error.URLError as e:
+            # DNS/connect failure (issue #96): same clean exit as an
+            # HTTP error, so main() reports 'ERROR: news ingest
+            # failed' instead of an uncaught traceback. HTTPError is
+            # a URLError subclass, so this handler must stay second.
+            raise SystemExit(f'news API {url} -> network error: '
+                             f'{e.reason}')
 
 
 def fetch_news_live(symbols, start, end):
     """Articles for `symbols` over [start, end]. Returns (articles, calls).
 
     One call covers all symbols; follows next_page_token, limit 50/page,
-    hard cap 500 articles. Raises SystemExit on HTTP failure (after
-    429 retries) — a failed fetch must not clobber a good digest.
+    hard cap 500 articles. Raises SystemExit on HTTP or network
+    failure (after 429 retries) — a failed fetch must not clobber a
+    good digest.
     """
     articles = []
     calls = 0

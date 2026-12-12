@@ -11,11 +11,14 @@ META ruling, Dec 1 Wells Fargo SNAP note) cannot run offline; they were
 done as a live verification run and the outcome is recorded in DATA.md.
 """
 import datetime
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -336,6 +339,44 @@ class GradesCase(unittest.TestCase):
                                 skip_fmp=True)
         self.assertEqual(called, [])
         self.assertEqual(stats['fmp_status'], 'skipped')
+
+
+class NewsReqCase(unittest.TestCase):
+    """_news_req error paths (issue #96).
+
+    Offline: trade.creds and urlopen are mocked, so no network and no
+    ~/TOOLS.md. A DNS/connect failure raises URLError, which must take
+    the same clean SystemExit path as an HTTP error (main() turns it
+    into 'ERROR: news ingest failed' + exit 1) instead of escaping as
+    an uncaught traceback.
+    """
+
+    URL = 'https://data.alpaca.markets/v1beta1/news?symbols=META'
+
+    def call_req(self, side_effect):
+        with mock.patch.object(news_ingest.trade, 'creds',
+                               return_value=('k', 's', None)), \
+                mock.patch.object(news_ingest.urllib.request,
+                                  'urlopen', side_effect=side_effect):
+            return news_ingest._news_req(self.URL)
+
+    def test_url_error_exits_cleanly(self):
+        err = urllib.error.URLError('Name or service not known')
+        with self.assertRaises(SystemExit) as cm:
+            self.call_req(err)
+        msg = str(cm.exception)
+        self.assertIn('news API', msg)
+        self.assertIn('Name or service not known', msg)
+
+    def test_http_error_still_exits_with_status_code(self):
+        # HTTPError is a URLError subclass: the HTTP handler (status
+        # code + body) must keep winning over the network handler.
+        err = urllib.error.HTTPError(self.URL, 403, 'Forbidden', {},
+                                     io.BytesIO(b'bad key'))
+        with self.assertRaises(SystemExit) as cm:
+            self.call_req(err)
+        self.assertIn('403', str(cm.exception))
+        self.assertIn('bad key', str(cm.exception))
 
 
 if __name__ == '__main__':
