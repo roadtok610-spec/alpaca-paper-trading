@@ -293,6 +293,9 @@ def _digest_line(item, now):
 
 def _fmp_stats_line(stats):
     status = stats.get('fmp_status', 'no-key')
+    if status == 'ok' and stats.get('digest_only'):
+        return ('- FMP grades: not checked this run — %d fresh '
+                'actions in store' % stats.get('fresh_grades', 0))
     if status == 'ok':
         return ('- FMP grades: %d symbols checked, %d fresh actions'
                 % (stats.get('fmp_checked', 0),
@@ -317,7 +320,11 @@ def write_digest(store, symbols, start, end, now, path, stats):
     so a run reads the digest in minutes instead of as a pile."""
     items = list(store.get('items', {}).values())
     ranked = news_catalyst.rank_symbols(items, symbols, now)
-    if stats.get('fmp_status') == 'ok':
+    if stats.get('fmp_status') == 'ok' and stats.get('digest_only'):
+        coverage = ('- Coverage note: analyst actions in the store '
+                    'came from FMP grades; nothing was fetched '
+                    'this run.')
+    elif stats.get('fmp_status') == 'ok':
         coverage = ('- Coverage note: analyst actions are covered by '
                     'FMP grades this run.')
     else:
@@ -325,17 +332,37 @@ def write_digest(store, symbols, start, end, now, path, stats):
                     'analyst actions — FMP grades are OFF this run '
                     '(see line above), so "no fresh items" means no '
                     'fresh feed/8-K item, not "no analyst news".')
-    lines = ['# News digest',
-             '- Ingested: %s' % fmt_ts(now),
+    digest_only = bool(stats.get('digest_only'))
+    if digest_only:
+        # Issue #95: label a re-render so the zero fetch counts
+        # below cannot be mistaken for a fresh check that found
+        # nothing.
+        news_line = ('- News API calls: 0 (not checked this run) '
+                     '— %d fresh items in store'
+                     % stats['fresh_items'])
+        edgar_line = ('- EDGAR 8-K: not checked this run — fresh '
+                      'filings shown are from the store')
+    else:
+        news_line = ('- News API calls: %d — %d fresh items, '
+                     '%d new to store'
+                     % (stats['api_calls'], stats['fresh_items'],
+                        stats['new_items']))
+        edgar_line = ('- EDGAR 8-K: %d symbols checked, %d fresh '
+                      'filings'
+                      % (stats['edgar_checked'],
+                         stats['fresh_filings']))
+    lines = ['# News digest']
+    if digest_only:
+        lines.append('- Mode: Regenerated from store — no fetch '
+                     'this run')
+    lines += ['- %s: %s' % ('Regenerated' if digest_only
+                             else 'Ingested', fmt_ts(now)),
              '- Window: %s → %s (last %d hours)'
              % (fmt_ts(start), fmt_ts(end),
                 round((end - start).total_seconds() / 3600)),
              '- Symbols: %s' % ', '.join(symbols),
-             '- News API calls: %d — %d fresh items, %d new to store'
-             % (stats['api_calls'], stats['fresh_items'],
-                stats['new_items']),
-             '- EDGAR 8-K: %d symbols checked, %d fresh filings'
-             % (stats['edgar_checked'], stats['fresh_filings']),
+             news_line,
+             edgar_line,
              _fmp_stats_line(stats),
              '- Store: %d items (pruned to last %d days)'
              % (stats['total_items'], STORE_PRUNE_DAYS),
@@ -372,9 +399,13 @@ def write_digest(store, symbols, start, end, now, path, stats):
                 lines.append(_digest_line(it, now))
         else:
             lines.append('## %s' % sym)
+            checked = ('from stored items; not re-checked this run'
+                       if digest_only
+                       else 'news + 8-K + grades checked')
             lines.append('- No fresh items in the last %d hours '
-                         '(news + 8-K + grades checked).'
-                         % round((end - start).total_seconds() / 3600))
+                         '(%s).'
+                         % (round((end - start).total_seconds()
+                                  / 3600), checked))
         lines.append('')
     tmp = path + '.tmp'
     with open(tmp, 'w') as f:
@@ -425,7 +456,7 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
     stats = {'symbols': symbols, 'api_calls': 0, 'edgar_checked': 0,
              'fresh_filings': 0, 'new_items': 0, 'fresh_items': 0,
              'fmp_checked': 0, 'fresh_grades': 0,
-             'fmp_status': 'no-key',
+             'fmp_status': 'no-key', 'digest_only': digest_only,
              'total_items': len(store.get('items', {}))}
     if not digest_only:
         if news_fetcher is None:

@@ -168,7 +168,23 @@ class IngestCase(unittest.TestCase):
 
         stats = self.run_ingest(['META'], boom, digest_only=True)
         self.assertEqual(stats['api_calls'], 0)
-        self.assertIn('EU court backs ad curbs', self.read_digest())
+        text = self.read_digest()
+        self.assertIn('EU court backs ad curbs', text)
+        # Issue #95: a regenerated digest must not read as a fresh
+        # check that found nothing — the header labels the mode and
+        # the zero-count lines say "not checked", not "checked: 0".
+        self.assertIn('Regenerated from store — no fetch this run',
+                      text)
+        self.assertIn('News API calls: 0 (not checked this run)',
+                      text)
+        self.assertIn('EDGAR 8-K: not checked this run', text)
+        self.assertNotIn('EDGAR 8-K: 0 symbols checked', text)
+
+    def test_normal_digest_has_no_regenerated_label(self):
+        self.run_ingest(['META'], self.fake_fetcher([]))
+        text = self.read_digest()
+        self.assertNotIn('Regenerated from store', text)
+        self.assertIn('EDGAR 8-K: 1 symbols checked', text)
 
     def test_empty_result_writes_coverage_lines(self):
         self.run_ingest(['META', 'DLTR'], self.fake_fetcher([]))
