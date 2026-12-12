@@ -117,7 +117,7 @@ Query speeds on the as-built DB (Dec 8 verification):
 | Full `load_bars` (all 522 symbols) | 1.2 s |
 
 A full load is slower from SQLite than from JSON here: `load_cache`
-measures ~0.9 s from JSON vs ~1.5–2.0 s from SQLite on this cache, so
+measures ~0.9 s from JSON vs ~1.1–2.0 s from SQLite on this cache, so
 for the harness's load-everything pattern SQLite is currently the slower
 path. The per-symbol fast path is real (one symbol's closes in ~1 ms)
 but no current reader uses it — the harness loads all 522 symbols either
