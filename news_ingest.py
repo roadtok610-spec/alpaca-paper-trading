@@ -60,6 +60,20 @@ by the Alpaca feed; the Dec 1 Wells Fargo SNAP note is NOT — analyst
 actions are the known gap, documented in DATA.md and owned by issue
 #91 (news processing / analyst-action coverage).
 
+Crypto coverage (issue #97, verified live Dec 12, 2026): the API
+accepts the slash form (BTC/USD — quote() leaves the slash, encodes
+the comma) without error, and a mixed equity+crypto query returns the
+same equity articles as equity-only, so crypto symbols cannot poison
+the call. But the feed carries no crypto news: BTC/USD, ETH/USD,
+BTCUSD and ETHUSD each returned 0 articles over 180 days (META: 476),
+and bare BTC/ETH in the feed are unrelated equities (Bluesky Digital
+Assets / Eurotech), so mapping BTC/USD -> BTC would import
+wrong-company news — never do it. Crypto holdings therefore always
+show "no fresh items" from this pipeline; the digest says so
+explicitly (coverage note) rather than letting it read as
+checked-and-empty. A crypto news source, if wanted, is a new source,
+not a symbol mapping.
+
 Usage:
   python3 news_ingest.py [--symbols A,B,C] [--watchlist FILE]
       [--state PATH | --no-state] [--start ISO] [--end ISO]
@@ -340,6 +354,18 @@ def write_digest(store, symbols, start, end, now, path, stats):
                     'analyst actions — FMP grades are OFF this run '
                     '(see line above), so "no fresh items" means no '
                     'fresh feed/8-K item, not "no analyst news".')
+    crypto = [s for s in symbols if '/' in s]
+    if crypto:
+        # Issue #97: verified live Dec 12, 2026 — the feed has no
+        # crypto coverage (0 articles in 180 days for BTC/USD and
+        # ETH/USD; bare BTC/ETH are unrelated equities). Say so, so
+        # a crypto holding's "no fresh items" is not read as a
+        # checked-and-empty result.
+        coverage += ('\n- Coverage note: the Alpaca feed has no '
+                     'crypto coverage — %s will always show no '
+                     'fresh items here (verified live Dec 12, '
+                     '2026; see DATA.md).'
+                     % ', '.join(crypto))
     digest_only = bool(stats.get('digest_only'))
     if digest_only:
         # Issue #95: label a re-render so the zero fetch counts

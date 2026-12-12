@@ -217,6 +217,16 @@ Coverage check (verified live Dec 9, 2026, against the Alpaca feed):
   window either. Analyst actions are not filings and the feed misses
   them; that gap is owned by issue #91 (news processing /
   analyst-action coverage), not by this pipeline.
+- Crypto (issue #97, verified live Dec 12, 2026): the API accepts the
+  slash form (`BTC/USD`) without error and a mixed equity+crypto query
+  returns the same equity articles as equity-only (META 7d: 22 either
+  way), but the feed has no crypto coverage — `BTC/USD`, `ETH/USD`,
+  `BTCUSD` and `ETHUSD` each returned 0 articles over 180 days (META:
+  476), and bare `BTC`/`ETH` in the feed are unrelated equities
+  (Bluesky Digital Assets / Eurotech), so `BTC/USD` must never be
+  mapped to `BTC`. Crypto holdings always show "no fresh items" in
+  the digest, which now carries an explicit no-crypto-coverage note
+  whenever a crypto symbol is in the slice.
 
 ## News processing (issue #91)
 

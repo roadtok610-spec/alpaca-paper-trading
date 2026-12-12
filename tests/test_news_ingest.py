@@ -379,5 +379,67 @@ class NewsReqCase(unittest.TestCase):
         self.assertIn('bad key', str(cm.exception))
 
 
+class CryptoNewsSymbolsCase(unittest.TestCase):
+    """Crypto symbols in the Alpaca News call (issue #97).
+
+    Verified live Dec 12, 2026: the API accepts the slash form
+    (BTC/USD) without error and a mixed equity+crypto query returns
+    the same equity articles as equity-only, but it returns ZERO
+    crypto articles over 180 days (BTC/USD, ETH/USD, BTCUSD, ETHUSD
+    all 0, while META returned 476). Bare BTC/ETH are unrelated
+    equities in the feed (Bluesky Digital Assets / Eurotech), so
+    mapping BTC/USD -> BTC would import wrong-company news. The
+    slash form therefore stays as-is, and the digest must say the
+    feed carries no crypto news instead of letting a crypto holding
+    read as silently checked-and-empty.
+    """
+
+    def test_fetch_passes_crypto_slash_form_through(self):
+        urls = []
+
+        def fake_req(url):
+            urls.append(url)
+            return {'news': [], 'next_page_token': None}
+
+        start = NOW - datetime.timedelta(hours=48)
+        with mock.patch.object(news_ingest, '_news_req', fake_req):
+            articles, calls = news_ingest.fetch_news_live(
+                ['META', 'BTC/USD'], start, NOW)
+        self.assertEqual((articles, calls), ([], 1))
+        self.assertEqual(len(urls), 1)
+        # Sorted symbols, comma percent-encoded by quote(), slash
+        # left as-is: the exact form verified live against the API.
+        self.assertIn('symbols=BTC/USD%2CMETA', urls[0])
+        self.assertNotIn('BTCUSD', urls[0].replace('BTC/USD', ''))
+
+    def test_digest_flags_no_crypto_coverage(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = os.path.join(tmp.name, 'news_store.json')
+        digest = os.path.join(tmp.name, 'news_digest.md')
+        news_ingest.ingest(
+            ['BTC/USD', 'META'], store_path=store,
+            digest_path=digest, now=NOW,
+            news_fetcher=lambda *a: ([], 1),
+            edgar_cache={}, edgar_fetcher=lambda *a: [])
+        with open(digest) as f:
+            text = f.read()
+        self.assertIn('no crypto coverage', text)
+        self.assertIn('BTC/USD', text)
+
+    def test_digest_no_crypto_note_for_equity_only(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = os.path.join(tmp.name, 'news_store.json')
+        digest = os.path.join(tmp.name, 'news_digest.md')
+        news_ingest.ingest(
+            ['META'], store_path=store, digest_path=digest, now=NOW,
+            news_fetcher=lambda *a: ([], 1),
+            edgar_cache={}, edgar_fetcher=lambda *a: [])
+        with open(digest) as f:
+            text = f.read()
+        self.assertNotIn('no crypto coverage', text)
+
+
 if __name__ == '__main__':
     unittest.main()
