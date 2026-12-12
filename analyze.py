@@ -227,7 +227,11 @@ def analyze(symbol, now=None):
     # in-progress test; it defaults to the current time.
     s = score_symbol_bars(b, symbol, now)
     if s is None:
-        print(f'{symbol}: not enough bars ({len(b)})')
+        # Print the completed count that fell short of the floor, not
+        # the fetched count (issue #83): with the last bar in-progress
+        # the fetched count can read as if the floor were met.
+        completed, _live = trade.split_completed_bars(b, symbol, now)
+        print(f'{symbol}: not enough bars ({len(completed)} completed)')
         return
     closes = [x['c'] for x in b]
     # Day change + below-MA5 are the SPY gate's two inputs (STRATEGY.md:
