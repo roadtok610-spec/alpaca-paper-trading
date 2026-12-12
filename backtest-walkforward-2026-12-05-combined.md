@@ -54,8 +54,8 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 - STOP: 28
 - STOP-GAP: 4
 - Buys shrunk to the $300 cap: 277 of 720 buys (sized notional before shrinking $117,697 in total; the other 443 buys were sized under $300). Verified from the trade log — an earlier draft of this report printed 93,057 here, which was a counter that fired per candidate evaluation, not per buy; corrected Dec 5.
-- Candidate evaluations skipped (the buy loop scans the ranked candidate list each day, so these count evaluations, not distinct buy attempts): sized notional < $100: 93; cash (would leave < $150): 109,072 — the cash figure is dominated by cash-constrained days when the loop scans the whole list. Same correction as the shrink count above.
-- Loser-bench triggers: 0; days with a buy-bar candidate: 735; total candidate signals >= buy bar: 157001
+- Candidate evaluations skipped (the buy loop scans the ranked candidate list each day, so these count evaluations, not distinct buy attempts): sized notional < $100: 93; cash (would leave < $150): 109,073 — the cash figure is dominated by cash-constrained days when the loop scans the whole list. Same correction as the shrink count above.
+- Loser-bench triggers: 0; days with a buy-bar candidate: 735; total candidate signals >= buy bar: 157002
 
 ## Variant 2 — coverage window (Jun 1 to Dec 4, 2026), news-gated entries
 
@@ -94,6 +94,7 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 - Gate days: 127; checks: 635 (118 passed, 75 vetoed on known data, 442 UNKNOWN — cache never queried that (date, symbol) and counted as a veto)
 - Unknown share of checks: 69.6%
 - As in the quick-profit runs, the gated variant is a lower bound on buying activity: the true gated system would have bought more often, because some vetoes are cache gaps, not missing news. The ungated V1 is the clean read on the combination itself.
+- Cache provenance (issue #84): news cache 634 day-keys, sha256 a33b4a3033db4b918d986f3cdc0a23fbef4c37352884d32acdf8ecd80329a5bc; adjusted bars cache sha256 5a6aa145157638cca111760a5b70ac4945727adebfd231ca3374399ad8683d41. V2 figures above reproduce only from this cache state — the data/caches branch carries no news_cache_2024_2026.json, so V2 cannot be regenerated from that branch alone.
 
 ## Diagnostics — isolating the two deviations from the shell test (full window, score-only)
 
@@ -112,7 +113,7 @@ The live bot was wired Dec 5, 2026 with the ATR risk shell AND the +5% full exit
 | Win rate | 43.8% | 48.1% | 42.9% |
 | Profit factor | 0.97 | 1.08 | 0.99 |
 | Peak simultaneous positions | 10 | 13 | 6 |
-- D1 skipped 60,501 candidate evaluations whose sized notional exceeded $300 (V1 shrunk 277 actual buys instead). The V1-minus-D1 gap is the measured effect of shrink-vs-skip.
+- D1 skipped 60,502 candidate evaluations whose sized notional exceeded $300 (V1 shrunk 277 actual buys instead). The V1-minus-D1 gap is the measured effect of shrink-vs-skip.
 - D2 was blocked by the 6-position cap on 271 days; the V1-minus-D2 gap is the measured effect of the count cap. Peak positions confirm the cap bound: D2 peak 6 vs V1 peak 10.)
 
 ## Did +5% neuter the Chandelier, or save profits it would have given back?
