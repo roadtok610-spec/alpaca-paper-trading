@@ -252,10 +252,32 @@ def is_fresh(item, start, end):
 # --- Store --------------------------------------------------------------
 
 def load_store(path):
-    if os.path.exists(path):
+    """Load the store, falling back to an empty one (issue #98).
+
+    Atomic writes (save_store) make corruption unlikely, but a single
+    bad news_store.json must not kill every hourly ingest until someone
+    deletes it by hand: unreadable, unparseable, or wrong-shaped
+    content warns on stderr and starts empty — the next save
+    overwrites the bad file. A missing file is the normal first run
+    and stays silent."""
+    if not os.path.exists(path):
+        return {'meta': {}, 'items': {}}
+    try:
         with open(path) as f:
-            return json.load(f)
-    return {'meta': {}, 'items': {}}
+            store = json.load(f)
+    except (OSError, ValueError) as e:
+        print('warning: cannot read news store %s (%s) — starting '
+              'from an empty store' % (path, e), file=sys.stderr)
+        return {'meta': {}, 'items': {}}
+    if not isinstance(store, dict) \
+            or not isinstance(store.get('items', {}), dict) \
+            or not isinstance(store.get('meta', {}), dict):
+        print('warning: news store %s has an unexpected shape — '
+              'starting from an empty store' % path, file=sys.stderr)
+        return {'meta': {}, 'items': {}}
+    store.setdefault('meta', {})
+    store.setdefault('items', {})
+    return store
 
 
 def save_store(store, path):
