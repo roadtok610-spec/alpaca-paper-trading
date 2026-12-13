@@ -158,6 +158,12 @@ def _row(label, s):
             f'{s["n_closed"]} | {s["max_dd"] * 100:.1f}% |')
 
 
+# Issue #106: the survivorship-bias caveat the other backtest reports
+# carry; emitted into Method notes so a re-run keeps it.
+SURVIVORSHIP_BULLET = (
+    "- Survivorship bias: both universes are today's constituent lists backfilled over 2024-2026 — the baseline is today's S&P 500 and the slice was selected from the Dec 2026 Wikipedia S&P MidCap 400 / S&P SmallCap 600 lists, ranked by current dollar ADV. Names that were delisted, acquired, or dropped from the indices since 2024 are missing, which flatters the absolute results; the liquidity ranking adds a further look-ahead favouring the slice. The expanded-vs-baseline comparison still stands, but neither level should be read as achievable in real time.")
+
+
 def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
                           screened=706, no_data=11, stale=2,
                           below_floor=0):
@@ -312,6 +318,7 @@ def main(argv=None):
                  '400/600 lists, dedupe, $5.00 / $5M floor, top 200 by '
                  'dollar ADV). Selection is deterministic: the '
                  '--select-only run and the full run picked the same 200.')
+    lines.append(SURVIVORSHIP_BULLET)
     lines.append('- Bars: split-adjusted Alpaca, 2023-11-01 → 2026-12-04, '
                  'merged into both caches; 4 ratio-near gaps found in '
                  'the already-adjusted bars (BILL 2025-02-07, CORT '
