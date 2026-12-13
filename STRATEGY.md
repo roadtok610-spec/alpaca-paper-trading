@@ -223,7 +223,14 @@ without asking whether the week's results earned one.
    journal — it logs news_age_hours at decision time. Stale-catalyst
    veto (issue #91): a catalyst older than 6h is STALE — do not buy
    on it, no matter the score; date-only items (8-K, FMP grade) count
-   as fresh only if dated today. Then RESEARCH the top candidates —
+   as fresh only if dated today. The veto keys on the freshest item
+   of any kind (issue #100) — a fresh earnings/ruling headline is a
+   real catalyst a stale analyst note must not veto — but if the
+   journal line carries the generic-news NOTE (FRESH resting on a
+   generic headline while the freshest analyst/filing catalyst is
+   stale), the fresh headline itself must be the researched
+   catalyst; never buy on the stale analyst/filing thesis it
+   names. Then RESEARCH the top candidates —
    this is the real decision step, not the score. For each of the top
    5 buy candidates (score ≥4, not CHASING), do real-world research
    (up to 5 news searches per run, one per candidate, for depth beyond
