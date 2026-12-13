@@ -7,9 +7,13 @@ over-cap buys) on both caches, score-only — the V2 news-gated variant
 is NOT run here, because the news cache has no coverage for the new
 names and unknown (date, symbol) counts as a veto, which would zero
 out slice buys and make the comparison meaningless. Extending news
-coverage to the slice is the live pipeline's job (#90/#91 watch
-universe.txt, so the new names flow into the hourly digest once this
-PR merges).
+coverage to the slice is the live pipeline's job — but note the
+mechanism (#107): news_ingest.py (#90/#91) does not watch any
+universe file; it takes holdings from state.json plus --symbols /
+--watchlist, and the hourly run passes holdings + screen top
+candidates. Slice names therefore reach the hourly digest only when
+the screen surfaces them as top candidates (or they are held), not
+merely by joining the expanded universe.
 
 Cost variants: each run is scored gross (costs=None) and net of the
 cost model. The baseline net uses CRYPTO_SPREAD_MODEL (crypto 1.5bp,
