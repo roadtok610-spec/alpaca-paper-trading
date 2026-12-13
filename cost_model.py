@@ -63,13 +63,16 @@ BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
 # Small-cap half-spread (issue #92, pre-registered on the issue before
 # any run): 15bp per side for the small/mid-cap slice. Source: Novy-Marx
 # (2019), effective bid-ask spreads 1975-2016 — small caps around 30bp
-# one-way costs vs ~20bp for large caps since 2000, i.e. a ~30bp
-# round-trip spread, half of it (15bp) per side; corroborated by
-# Frazzini et al. (2014), ~20bp realized one-way costs for small caps
-# vs ~10bp for large caps. The repo's large-cap base (5bp half = 10bp
-# round-trip) already sits below Novy-Marx's 20bp large-cap figure, so
-# 15bp half (30bp round-trip) for small caps is conservative on the
-# same source's terms, not a calm-day quote. Summarized at
+# vs ~20bp for large caps since 2000. Reading, stated explicitly
+# (issue #105): the summary's "30bp one-way costs" figure is read here
+# as a ~30bp round-trip (full) spread, halved to 15bp per side — not
+# as 30bp charged on each side, which would be a 60bp round trip.
+# Corroborated by Frazzini et al. (2014), ~20bp realized one-way
+# costs for small caps vs ~10bp for large caps. The repo's large-cap
+# base (5bp half = 10bp round-trip) already sits below Novy-Marx's
+# 20bp large-cap figure (read the same way, as a round-trip figure),
+# so 15bp half (30bp round-trip) for small caps is conservative on
+# the same source's terms, not a calm-day quote. Summarized at
 # https://mailchi.mp/verdadcap/accosting-transactions
 # It is NOT the CostModel default: the default keeps small-cap fills at
 # the equity spread so the issue #32 driver still reproduces its
