@@ -441,5 +441,63 @@ class CryptoNewsSymbolsCase(unittest.TestCase):
         self.assertNotIn('no crypto coverage', text)
 
 
+class CorruptStoreCase(unittest.TestCase):
+    """Issue #98: a corrupt news_store.json must not kill every hourly
+    ingest — load_store falls back to an empty store with a stderr
+    warning, and the next save overwrites the bad file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = os.path.join(self.tmp.name, 'news_store.json')
+
+    def _write(self, text):
+        with open(self.store, 'w') as f:
+            f.write(text)
+
+    def test_bad_json_falls_back_to_empty_store_with_warning(self):
+        self._write('{not json')
+        err = io.StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            store = news_ingest.load_store(self.store)
+        self.assertEqual(store, {'meta': {}, 'items': {}})
+        self.assertIn(self.store, err.getvalue())
+
+    def test_wrong_shape_falls_back_to_empty_store(self):
+        for text in ('[1, 2]', '"just a string"',
+                     '{"items": [1, 2]}', '{"meta": 5, "items": {}}'):
+            self._write(text)
+            with mock.patch.object(sys, 'stderr', io.StringIO()):
+                store = news_ingest.load_store(self.store)
+            self.assertEqual(store, {'meta': {}, 'items': {}}, text)
+
+    def test_missing_file_is_empty_store_no_warning(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            store = news_ingest.load_store(self.store)
+        self.assertEqual(store, {'meta': {}, 'items': {}})
+        self.assertEqual(err.getvalue(), '')
+
+    def test_valid_store_loads_unchanged(self):
+        saved = {'meta': {'last_run': 'x'}, 'items': {'a': {'id': 'a'}}}
+        self._write(json.dumps(saved))
+        self.assertEqual(news_ingest.load_store(self.store), saved)
+
+    def test_ingest_recovers_from_corrupt_store(self):
+        self._write('\x00garbage')
+        digest = os.path.join(self.tmp.name, 'news_digest.md')
+        with mock.patch.object(sys, 'stderr', io.StringIO()):
+            stats = news_ingest.ingest(
+                ['META'], store_path=self.store, digest_path=digest,
+                now=NOW,
+                news_fetcher=lambda *a: (
+                    [article('a1', 'META', 'Fresh headline', 1)], 1),
+                edgar_cache={}, edgar_fetcher=lambda *a: [])
+        self.assertEqual(stats['new_items'], 1)
+        # The save overwrote the corrupt file with valid JSON.
+        with open(self.store) as f:
+            self.assertIn('news:a1', json.load(f)['items'])
+
+
 if __name__ == '__main__':
     unittest.main()
