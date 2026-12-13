@@ -26,7 +26,9 @@ value is sourced, not assumed (see BASE_CRYPTO_HALF_SPREAD_BPS).
 Small/mid-cap slice fills (kind='smallcap') are charged a separate
 half-spread (issue #92): the slice trades wider than the S&P 500, so
 the small-cap value is sourced, not assumed (see
-BASE_SMALLCAP_HALF_SPREAD_BPS).
+BASE_SMALLCAP_HALF_SPREAD_BPS). Thin-cap second-slice fills
+(kind='thincap', issue #101: the $5-50M/day ADV band) likewise get
+their own measured half-spread (see BASE_THINCAP_HALF_SPREAD_BPS).
 """
 import bisect
 import math
@@ -75,6 +77,28 @@ BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
 # SMALLCAP_SPREAD_MODEL, mirroring the issue #54 crypto pattern.
 BASE_SMALLCAP_HALF_SPREAD_BPS = 15.0
 
+# Thin-cap half-spread (issue #101, measured before any run, not
+# assumed): 15bp per side for the $5-50M/day ADV band slice.
+# Measurement (fetch_thincap_slice.py --select-only, 2026-12-12):
+# quoted spreads sampled from Alpaca historical SIP quotes,
+# 2026-12-11 18:00-18:05Z midday window, per-name median two-sided
+# spread, median across names — band (422 names, 416 quoted)
+# 20.8bp full (q1 12.6, q3 36.3); kept top-200 16.5bp; #92 slice
+# calibration 12.9bp full vs the 30bp round-trip its literature
+# 15bp half-spread implies, so the repo's spread assumptions run
+# ~2x the quoted median. Rule stated before the walk-forward:
+# half the band-median quoted full spread (10.4bp) rounded up to
+# the nearest 5bp, floored at the #92 15bp -> 15bp. That is a
+# 30bp round-trip against a 20.8bp median quoted spread, i.e.
+# conservative on the same terms as #92; the issue #101 driver
+# also runs a 25bp stress variant. Cross-check that did NOT set
+# the level: Corwin-Schultz on recent bars reads 76.1bp median
+# full for the band and 85.8bp for the #92 slice — volatility-
+# driven, ~3x the literature level, reported in the fetch script.
+# Not the CostModel default, mirroring the small-cap pattern: the
+# issue #101 driver opts in with THINCAP_SPREAD_MODEL.
+BASE_THINCAP_HALF_SPREAD_BPS = 15.0
+
 
 @dataclass(frozen=True)
 class CostModel:
@@ -93,6 +117,7 @@ class CostModel:
     half_spread_bps: float = BASE_HALF_SPREAD_BPS
     crypto_half_spread_bps: float = BASE_HALF_SPREAD_BPS
     smallcap_half_spread_bps: float = BASE_HALF_SPREAD_BPS
+    thincap_half_spread_bps: float = BASE_HALF_SPREAD_BPS
     impact_c: float = BASE_IMPACT_C
     commission_per_side: float = BASE_COMMISSION_PER_SIDE
     multiplier: float = 1.0
@@ -103,6 +128,7 @@ class CostModel:
             half_spread_bps=self.half_spread_bps,
             crypto_half_spread_bps=self.crypto_half_spread_bps,
             smallcap_half_spread_bps=self.smallcap_half_spread_bps,
+            thincap_half_spread_bps=self.thincap_half_spread_bps,
             impact_c=self.impact_c,
             commission_per_side=self.commission_per_side,
             multiplier=multiplier)
@@ -121,6 +147,13 @@ CRYPTO_SPREAD_MODEL = CostModel(
 SMALLCAP_SPREAD_MODEL = CostModel(
     crypto_half_spread_bps=BASE_CRYPTO_HALF_SPREAD_BPS,
     smallcap_half_spread_bps=BASE_SMALLCAP_HALF_SPREAD_BPS)
+
+# Issue #101 model: equity 5bp, crypto 1.5bp, #92 slice 15bp,
+# thin-cap band slice at its measured half-spread.
+THINCAP_SPREAD_MODEL = CostModel(
+    crypto_half_spread_bps=BASE_CRYPTO_HALF_SPREAD_BPS,
+    smallcap_half_spread_bps=BASE_SMALLCAP_HALF_SPREAD_BPS,
+    thincap_half_spread_bps=BASE_THINCAP_HALF_SPREAD_BPS)
 
 
 def trailing_adv_shares(bars, dates, fill_date, window=ADV_WINDOW_BARS):
@@ -145,11 +178,13 @@ def side_cost_dollars(notional, shares, atr_pct, adv_shares, model,
     ADV (or non-positive shares / sigma) charges spread only — the
     impact term needs a volume to be defined, so it is dropped rather
     than invented.
-    kind: 'stock', 'crypto' or 'smallcap' — crypto fills are charged
-    the model's crypto half-spread (issue #54), small/mid-cap slice
-    fills the model's small-cap half-spread (issue #92), equity fills
-    the equity half-spread. Any other kind raises ValueError rather
-    than silently mispricing the fill.
+    kind: 'stock', 'crypto', 'smallcap' or 'thincap' — crypto fills
+    are charged the model's crypto half-spread (issue #54),
+    small/mid-cap slice fills the model's small-cap half-spread
+    (issue #92), thin-cap band fills the model's thin-cap
+    half-spread (issue #101), equity fills the equity half-spread.
+    Any other kind raises ValueError rather than silently
+    mispricing the fill.
     """
     if notional <= 0 or shares <= 0:
         return 0.0
@@ -157,6 +192,8 @@ def side_cost_dollars(notional, shares, atr_pct, adv_shares, model,
         half_spread_bps = model.crypto_half_spread_bps
     elif kind == 'smallcap':
         half_spread_bps = model.smallcap_half_spread_bps
+    elif kind == 'thincap':
+        half_spread_bps = model.thincap_half_spread_bps
     elif kind == 'stock':
         half_spread_bps = model.half_spread_bps
     else:
