@@ -211,6 +211,54 @@ class JournalLineCase(unittest.TestCase):
         line = news_catalyst.journal_line('META', [], NOW)
         self.assertIn('no catalyst', line.lower())
 
+    def test_fresh_generic_over_stale_analyst_warns(self):
+        # Issue #100: a fresh trivial headline must not silently
+        # launder a stale analyst catalyst into a FRESH verdict. The
+        # verdict still keys on the freshest item of any kind (a fresh
+        # earnings/ruling headline is a real catalyst a stale note
+        # must not veto), but the journal line names the trap.
+        items = [
+            item('SNAP', 'Wells Fargo raises Snap price target to $7',
+                 26),
+            item('SNAP', 'Snap shares edge higher in early trade', 1),
+        ]
+        line = news_catalyst.journal_line('SNAP', items, NOW)
+        self.assertIn('FRESH', line)
+        self.assertIn('generic news', line)
+        self.assertIn('freshest analyst/filing catalyst is stale',
+                      line)
+        self.assertIn('Wells Fargo raises Snap price target', line)
+
+    def test_fresh_generic_over_stale_date_only_filing_warns(self):
+        items = [
+            date_only_item('XYZ', 'XYZ files 8-K', '2026-12-08',
+                           kind='filing'),
+            item('XYZ', 'XYZ shares edge higher in early trade', 1),
+        ]
+        line = news_catalyst.journal_line('XYZ', items, NOW)
+        self.assertIn('freshest analyst/filing catalyst is stale',
+                      line)
+        self.assertIn('2026-12-08', line)
+
+    def test_no_warning_when_material_catalyst_is_also_fresh(self):
+        items = [
+            item('META', 'JPMorgan reiterates Overweight on META', 3),
+            item('META', 'EU court ruling', 2),
+        ]
+        line = news_catalyst.journal_line('META', items, NOW)
+        self.assertIn('FRESH', line)
+        self.assertNotIn('generic news', line)
+
+    def test_no_warning_when_fresh_item_is_analyst_action(self):
+        items = [
+            date_only_item('SNAP', 'Old grade', '2026-12-08'),
+            item('SNAP', 'Wells Fargo raises Snap price target to $7',
+                 1),
+        ]
+        line = news_catalyst.journal_line('SNAP', items, NOW)
+        self.assertIn('FRESH', line)
+        self.assertNotIn('generic news', line)
+
     def test_date_only_line_names_the_date(self):
         items = [date_only_item(
             'SNAP', 'Wells Fargo grades SNAP Equal Weight',

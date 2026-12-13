@@ -10,7 +10,16 @@ News misses analyst actions entirely (Dec 1 Wells Fargo note — DATA.md).
 What this module does (stdlib only, no network, no credentials):
 - Classify an item as an analyst action (rating move / price-target
   move / broker + grade words).
-- Score a symbol's freshest material catalyst and its news_age_hours.
+- Score a symbol's freshest catalyst and its news_age_hours. The
+  veto keys on the freshest item of ANY kind, not the freshest
+  analyst/filing item (issue #100): a fresh earnings or court-ruling
+  headline is a real catalyst a stale analyst note must not veto.
+  The converse trap — a fresh trivial headline laundering a stale
+  analyst/filing catalyst into FRESH — is surfaced, not hidden:
+  journal_line appends a NOTE naming the stale material catalyst
+  whenever FRESH rests on a generic news headline while the
+  freshest analyst/filing item is stale. The operator still has to
+  judge whether the fresh headline itself is a real catalyst.
 - Veto a catalyst older than the threshold, and log a journal-ready
   line carrying news_age_hours at decision time.
 - Rank symbols by freshest catalyst, so the digest reads in minutes.
@@ -156,10 +165,11 @@ def veto_status(age_h, threshold_hours=STALE_CATALYST_HOURS,
 
 
 def freshest_catalyst(items, symbol, now):
-    """(item, age_hours) for a symbol's freshest material catalyst, or
-    (None, None). Material = news/analyst/filing items in the store;
-    the freshest by published time wins regardless of kind. Date-only
-    items return age None (their published_at is midnight UTC)."""
+    """(item, age_hours) for a symbol's freshest catalyst, or
+    (None, None). The freshest item by published time wins regardless
+    of kind — generic news included (issue #100; see module docstring
+    for why analyst/filing items are not preferred). Date-only items
+    return age None (their published_at is midnight UTC)."""
     mine = [it for it in items if symbol in (it.get('symbols') or [])]
     if not mine:
         return None, None
@@ -171,6 +181,41 @@ def freshest_catalyst(items, symbol, now):
         return best, age_hours(parse_ts(best['published_at']), now)
     except (KeyError, TypeError, ValueError):
         return best, None
+
+
+def _is_material(item):
+    """Analyst/filing catalyst: an analyst or filing item, or a news
+    headline that is itself an analyst action. Generic company news
+    (earnings, guidance, rulings, share-price colour) is not."""
+    if item.get('kind') in ('analyst', 'filing'):
+        return True
+    return is_analyst_action(item.get('headline'), item.get('summary'))
+
+
+def _stale_material_note(symbol, items, now, threshold_hours):
+    """NOTE suffix for journal_line (issue #100), or ''.
+
+    Fires only when the freshest analyst/filing catalyst exists and
+    is stale; the caller checks that the FRESH verdict itself rests
+    on a generic news headline."""
+    material = [it for it in items if _is_material(it)]
+    item, age = freshest_catalyst(material, symbol, now)
+    if item is None:
+        return ''
+    if age is not None:
+        status, _ = veto_status(age, threshold_hours)
+        when = '%.1fh ago' % age
+    else:
+        status, _ = veto_status(
+            None, threshold_hours,
+            item_date=item.get('filing_date'), now=now)
+        when = 'date-only %s' % item.get('filing_date')
+    if status == 'FRESH':
+        return ''
+    return (' — NOTE: FRESH rests on a generic news headline; the '
+            'freshest analyst/filing catalyst is stale ("%s", %s) — '
+            'do not buy on that stale catalyst'
+            % (item['headline'], when))
 
 
 def rank_symbols(items, symbols, now,
@@ -216,18 +261,26 @@ def journal_line(symbol, items, now,
         status, _ = veto_status(age, threshold_hours)
         verdict = 'FRESH' if status == 'FRESH' else \
             'STALE, VETO: do not buy on this catalyst'
-        return ('%s catalyst: "%s" (%s, %.1fh ago, '
+        line = ('%s catalyst: "%s" (%s, %.1fh ago, '
                 'news_age_hours=%.1f) — %s'
                 % (symbol, item['headline'], _kind_label(item), age,
                    age, verdict))
+        if status == 'FRESH' and not _is_material(item):
+            line += _stale_material_note(symbol, items, now,
+                                         threshold_hours)
+        return line
     status, _ = veto_status(None, threshold_hours,
                             item_date=item.get('filing_date'), now=now)
     verdict = 'FRESH' if status == 'FRESH' else \
         'STALE, VETO: do not buy on this catalyst'
-    return ('%s catalyst: "%s" (%s, date-only %s, '
+    line = ('%s catalyst: "%s" (%s, date-only %s, '
             'news_age_hours=n/a) — %s'
             % (symbol, item['headline'], _kind_label(item),
                item.get('filing_date'), verdict))
+    if status == 'FRESH' and not _is_material(item):
+        line += _stale_material_note(symbol, items, now,
+                                     threshold_hours)
+    return line
 
 
 def load_store(path):
