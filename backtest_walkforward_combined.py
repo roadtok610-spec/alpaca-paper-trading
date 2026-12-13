@@ -246,7 +246,7 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
              stop_atr=None, use_chand=True, extension_veto=False,
              tp_mode='full5', risk_scale=None, rank_by='score',
              costs=None, max_buys_per_day=MAX_BUYS_PER_DAY,
-             smallcap_symbols=None):
+             smallcap_symbols=None, thincap_symbols=None):
     """One walk-forward run of the combined live rules.
 
     skip_over_cap=True: D1 diagnostic — skip buys whose ATR-sized
@@ -312,6 +312,10 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
       'stock', so exits, the loser bench and the trade log are
       untouched. None (default) leaves the old behaviour exactly
       unchanged.
+    thincap_symbols: issue #101 — same plumbing for the $5-50M/day
+      ADV band slice, charged the model's thin-cap half-spread. A
+      symbol in both sets is charged as thincap (the thinner tier
+      wins). None (default) leaves behaviour unchanged.
     """
     tp_pct = TP_PCT if tp_mode != 'full10' else 0.10
     syms = pre['symbols']
@@ -374,11 +378,14 @@ def simulate(pre, sim_start, sim_end, news_gate=False, gate_table=None,
                                  costs, kind=kind)
 
     def _cost_kind(sym, kind):
-        """Cost kind for a fill (issue #92): a stock in the
-        small/mid-cap slice is charged the small-cap half-spread.
+        """Cost kind for a fill (issues #92/#101): a stock in the
+        small/mid-cap slice is charged the small-cap half-spread, a
+        stock in the thin-cap band slice the thin-cap half-spread.
         The position kind stays 'stock' — only the cost dispatch
         changes, so exits, the loser bench and the trade log are
         untouched. Crypto is never a slice symbol."""
+        if kind == 'stock' and sym in (thincap_symbols or ()):
+            return 'thincap'
         if kind == 'stock' and sym in (smallcap_symbols or ()):
             return 'smallcap'
         return kind
