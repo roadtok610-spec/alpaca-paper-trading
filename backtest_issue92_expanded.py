@@ -35,6 +35,14 @@ count, gap-loss dollars) is the evidence either way.
 
 Usage:
     python3 backtest_issue92_expanded.py [--report PATH]
+        [--screen-runtime-seconds S] [--screen-date DATE]
+        [--screen-symbols N] [--screen-screened N]
+        [--screen-no-data N] [--screen-stale N]
+        [--screen-below-floor N]
+The screen-runtime figures are measured separately (live screen run)
+and passed in; the defaults are the Dec 10, 2026 measurement recorded
+in the committed report, so a plain re-run reproduces that report
+exactly instead of emitting a placeholder (issue #103).
 Pure simulation: places NO orders. Bars come from the caches only
 (no API calls); the baseline cache is the pristine copy in
 issue92-baseline/ (sha256-checked against the manifest before use)
@@ -150,10 +158,34 @@ def _row(label, s):
             f'{s["n_closed"]} | {s["max_dd"] * 100:.1f}% |')
 
 
+def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
+                          screened=706, no_data=11, stale=2,
+                          below_floor=0):
+    """The report's screen-runtime bullet, built from the measured
+    figures passed to the driver (issue #103: no hand-edited report)."""
+    return ('- Screen runtime on the expanded universe: '
+            f'{seconds:g}s for the full {symbols}-symbol screen '
+            f'({date}, pre-market; {screened} screened, {no_data} '
+            f'no-data, {stale} stale, {below_floor} below the '
+            'liquidity floor) — the 200 extra names cost nothing '
+            'measurable; the fetch is batched and the scoring is '
+            'per-symbol. All 200 slice names returned fresh bars '
+            'and passed the floor live.')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description='Issue #92 expanded-universe walk-forward comparison.')
     ap.add_argument('--report', default=REPORT)
+    ap.add_argument('--screen-runtime-seconds', type=float, default=8.5,
+                    help='measured full-screen runtime (default: the '
+                         'Dec 10, 2026 measurement in the report)')
+    ap.add_argument('--screen-date', default='Dec 10, 2026')
+    ap.add_argument('--screen-symbols', type=int, default=721)
+    ap.add_argument('--screen-screened', type=int, default=706)
+    ap.add_argument('--screen-no-data', type=int, default=11)
+    ap.add_argument('--screen-stale', type=int, default=2)
+    ap.add_argument('--screen-below-floor', type=int, default=0)
     args = ap.parse_args(argv)
 
     slice_syms = load_slice(SLICE_FILE)
@@ -268,7 +300,8 @@ def main(argv=None):
                  'A later slice reaching down the ladder (the $5–50M '
                  'ADV band) would test the niche-news thesis more '
                  'directly, but it needs wider spreads and a gap-risk '
-                 'read first — filed as a follow-up, not decided here.')
+                 'read first — filed as follow-up issue #101, not '
+                 'decided here.')
     lines.append('')
     lines.append('## Method notes')
     lines.append('')
@@ -285,8 +318,11 @@ def main(argv=None):
     lines.append('- Costs are a diagnostic overlay: they change no fill, '
                  'no cash balance and no gross realized P&L, so the '
                  'gross runs reproduce their controls exactly.')
-    lines.append('- Screen runtime on the expanded universe: TBD '
-                 '(measured separately; see the PR body).')
+    lines.append(screen_runtime_bullet(
+        seconds=args.screen_runtime_seconds, date=args.screen_date,
+        symbols=args.screen_symbols, screened=args.screen_screened,
+        no_data=args.screen_no_data, stale=args.screen_stale,
+        below_floor=args.screen_below_floor))
     lines.append('')
     with open(args.report, 'w') as f:
         f.write('\n'.join(lines))
