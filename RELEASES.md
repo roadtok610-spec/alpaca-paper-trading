@@ -38,8 +38,12 @@ recorded. Copy the caches into the worktree first: the live dir's
 news-gated variant — without it the D1 driver crashes; helper review of
 PR #43, Dec 7). Copy `bars.db` too: the combined driver reads bars from
 SQLite whenever `bars.db` sits next to the adjusted JSON (issue #46),
-so without it the gate would test the JSON path while the live bot runs
-on SQLite (issue #62). The JSON cache stays the freshness authority —
+so without it the gate would test the JSON path while the harness takes
+the SQLite path in any checkout where `bars.db` has been built,
+including the live dir (issue #62). No live component reads `bars.db`
+— trade.py fetches live bars from the Alpaca API — so the copy makes
+the gate exercise the harness path taken in practice, not a live path.
+The JSON cache stays the freshness authority —
 the drivers still verify it first. The gate drivers refuse to simulate
 without a verified adjusted cache (`verify_or_exit`, issues #24/#29) —
 except `backtest_issue28.py`, which opens the adjusted cache file
