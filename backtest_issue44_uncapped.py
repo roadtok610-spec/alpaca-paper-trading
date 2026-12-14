@@ -161,20 +161,30 @@ def render_results(rows, d_real, d_pf, d_dd, verdict):
 
 def _tail_after_results(existing, idx):
     """Return the content after the Results section starting at idx:
-    everything from the next level-2 heading onward, byte-for-byte,
-    or '' if Results is the last section. A further '## Results'
-    heading is a stale duplicate from the old append behaviour, not
-    an appendix, so that section is skipped and the search resumes
-    after it."""
+    every later level-2 section except stale '## Results'
+    duplicates, byte-for-byte, or '' if Results is the last
+    section. A further '## Results' heading is a stale duplicate
+    from the old append behaviour, not an appendix, so that
+    section is dropped wherever it sits — before a real appendix
+    (issue #75) or after one (issue #120: the old search stopped
+    at the first non-Results heading and preserved a duplicate
+    sitting behind an appendix, leaving two Results sections
+    stable across re-runs)."""
+    starts = []
     pos = idx
     while True:
         nxt = existing.find('\n## ', pos)
         if nxt == -1:
-            return ''
-        tail = existing[nxt + 1:]
-        if tail.split('\n', 1)[0].strip() != '## Results':
-            return tail
+            break
+        starts.append(nxt + 1)
         pos = nxt + 1
+    kept = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(existing)
+        section = existing[start:end]
+        if section.split('\n', 1)[0].strip() != '## Results':
+            kept.append(section)
+    return ''.join(kept)
 
 
 def write_report(path, section):
@@ -190,7 +200,9 @@ def write_report(path, section):
     starts at that next level-2 heading, so an appendix must use a
     '## ' heading to survive regeneration: a plain paragraph or a
     '### Appendix' after Results is part of the Results section
-    and is dropped (issue #119). If the report
+    and is dropped (issue #119). A stale duplicate '## Results'
+    section is dropped wherever it sits, including after a real
+    appendix (issue #120). If the report
     has no Results section yet, the section is appended after a
     blank line."""
     existing = ''
