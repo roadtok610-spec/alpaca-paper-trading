@@ -1,9 +1,13 @@
 """Issue #62: the release gate must test the SQLite data path.
 
-The live bot runs on bars.db (built Dec 8, 2026: 522 symbols, 402,514
-rows) — but the release procedure's worktree copy list named only the
-JSON caches, so the regression gate exercised the JSON path while live
-ran SQLite. The fix is a procedure change (RELEASES.md copy list), and
+The harness takes the SQLite path whenever bars.db (built Dec 8, 2026:
+522 symbols, 402,514 rows) sits next to the adjusted JSON — true of any
+checkout where the DB has been built, including the live dir, though no
+live component reads bars.db (trade.py fetches live bars from the Alpaca
+API; screen.py/analyze.py do not reference SQLite). The release
+procedure's worktree copy list named only the JSON caches, so the
+regression gate exercised the JSON path the harness never takes in
+practice. The fix is a procedure change (RELEASES.md copy list), and
 these tests guard both halves of it:
 
 1. The doc half: RELEASES.md's copy list names bars.db, with the
@@ -69,11 +73,15 @@ class ReleasesCopyListTestCase(unittest.TestCase):
     def test_copy_list_states_the_sqlite_path_rationale(self):
         para = _copy_list_paragraph()
         # The point of copying bars.db: without it the gate tests JSON
-        # while the live bot runs SQLite. If this sentence is dropped
-        # in a later edit, the copy list looks like dead weight and
-        # someone will "clean it up" — the rationale is the guard.
-        self.assertIn('SQLite', para)
-        self.assertIn('live bot runs on', para)
+        # while the harness takes the SQLite path in any checkout where
+        # bars.db has been built. If this rationale is dropped in a
+        # later edit, the copy list looks like dead weight and someone
+        # will "clean it up" — the rationale is the guard. The old
+        # "live bot runs on SQLite" wording (issue #111) must not
+        # return: no live component reads bars.db.
+        self.assertIn('harness takes the SQLite path', para)
+        self.assertIn('No live component reads', para)
+        self.assertNotIn('live bot runs on', para)
 
     def test_copy_list_still_names_the_json_caches(self):
         para = _copy_list_paragraph()
@@ -115,7 +123,8 @@ class WorktreeCopySwitchesPathTestCase(unittest.TestCase):
             self.assertEqual(src, 'json')
         # Without bars.db the same worktree falls back to JSON and the
         # sim is identical — the gate's headline numbers are path-proof,
-        # but only the bars.db copy makes the gate exercise live's path.
+        # but only the bars.db copy makes the gate exercise the harness
+        # path taken in practice.
         self.assertEqual(bw.precompute(from_sqlite),
                          bw.precompute(from_json))
 
