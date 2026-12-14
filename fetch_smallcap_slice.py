@@ -10,7 +10,7 @@ Selection rule (pre-registered on issue #92 before any fetch):
   Alpaca bars carry no market-cap field.
 - Dedupe against universe.txt (521 names) and the BANNED set (TSLA,
   NVDA — never traded); crypto cannot appear in these lists.
-- Liquidity floor (screen.passes_liquidity_floor): last close >= $5.00
+- Liquidity floor (screen.passes_liquidity_floor): last completed close >= $5.00
   and trailing-60-bar mean daily dollar volume >= $5M/day, on
   split-adjusted Alpaca bars. The 60-bar window matches the cost
   model's ADV convention (issue #32); the live screen enforces the
@@ -218,7 +218,7 @@ def select_slice(candidates, recent_bars):
         if not passes_liquidity_floor(
                 bars, min_price=MIN_SLICE_PRICE,
                 min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                window=ADMISSION_ADV_WINDOW):
+                window=ADMISSION_ADV_WINDOW, symbol=sym):
             failed_floor.append(sym)
             continue
         passed.append((sym, dollar_adv(bars, ADMISSION_ADV_WINDOW)))
@@ -329,7 +329,7 @@ def write_slice_file(symbols, stats, path=SLICE_FILE):
         '# List_of_S%26P_600_companies, fetched 2026-12-10), minus the\n'
         '# 521 names already in universe.txt, minus BANNED (TSLA, NVDA).\n'
         '# Liquidity floor (screen.passes_liquidity_floor, 60-bar\n'
-        '# admission window): last close >= $5.00, trailing-60-bar mean\n'
+        '# admission window): last completed close >= $5.00, trailing-60-bar mean\n'
         '# daily dollar volume >= $5M. Ranked by trailing-60-bar dollar\n'
         '# ADV; top 200 kept, in rank order.\n'
         f"# Candidates: {stats['candidates']}; passed floor: "

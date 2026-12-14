@@ -77,7 +77,12 @@ class TestThincapCostModel(unittest.TestCase):
 # --- fetch_thincap_slice: band selection --------------------------------
 
 def _api_bars(n, close, volume):
-    return [{'t': '2026-12-%02dT05:00:00Z' % (i + 1), 'o': close,
+    # Real sequential dates (issue #108: the floor now parses the last
+    # bar's date to drop an in-progress bar; '2026-12-65' is not one).
+    # All in the past, so every bar counts as completed.
+    start = datetime.date(2026, 9, 1)
+    return [{'t': (start + datetime.timedelta(days=i)).isoformat()
+             + 'T05:00:00Z', 'o': close,
              'h': close, 'l': close, 'c': close, 'v': volume}
             for i in range(n)]
 
