@@ -199,6 +199,57 @@ class TestReportWrite(unittest.TestCase):
             self.assertNotIn('OLD TWO', text)
             self.assertTrue(text.endswith(appendix))
 
+    def test_stale_duplicate_results_after_appendix_is_dropped(self):
+        # Issue #120 (helper review of PR #118): a stale duplicate
+        # '## Results' located AFTER a real appendix used to be
+        # preserved as part of the tail — two Results sections,
+        # stable across re-runs. It is dropped; the appendix is
+        # preserved, and a re-run is byte-identical.
+        appendix = '## Appendix\n\nKeep me.\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                        + appendix
+                        + '\n## Results\n\nOLD TWO.\n')
+            section = render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap')
+            write_report(path, section)
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('OLD ONE', text)
+            self.assertNotIn('OLD TWO', text)
+            self.assertIn(appendix, text)
+            write_report(path, section)  # re-run: stable, no regrowth
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
+
+    def test_stale_duplicate_between_appendices_is_dropped(self):
+        # Issue #120: the duplicate can also sit between two real
+        # appendix sections; both survive byte-for-byte, in order.
+        first = '## Appendix\n\nFirst notes.\n'
+        second = '## Notes\n\nSecond notes.\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                        + first
+                        + '\n## Results\n\nOLD TWO.\n\n'
+                        + second)
+            write_report(path, render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap'))
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('OLD ONE', text)
+            self.assertNotIn('OLD TWO', text)
+            self.assertIn(first, text)
+            self.assertTrue(text.endswith(second))
+            self.assertLess(text.index(first), text.index(second))
+
     def test_appendix_must_be_level2_heading_to_survive(self):
         # Issue #119 (helper review of PR #118): preservation starts
         # at the next level-2 heading after ## Results, so a plain
