@@ -11,7 +11,7 @@ Selection rule (stated on issue #101 / here before any fetch):
   Wikipedia (same lists as #92), fetched at run time.
 - Dedupe against universe.txt (521 names), universe_smallcap.txt
   (the #92 slice, 200 names) and the BANNED set (TSLA, NVDA).
-- Liquidity floor (screen.passes_liquidity_floor): last close >=
+- Liquidity floor (screen.passes_liquidity_floor): last completed close >=
   $5.00 and trailing-60-bar mean daily dollar volume >= $5M/day,
   on split-adjusted Alpaca bars (60-bar admission window, as #92).
 - Band: trailing-60-bar dollar ADV between $5M and $50M/day
@@ -218,7 +218,7 @@ def select_band(candidates, recent_bars):
         if not passes_liquidity_floor(
                 bars, min_price=MIN_SLICE_PRICE,
                 min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                window=ADMISSION_ADV_WINDOW):
+                window=ADMISSION_ADV_WINDOW, symbol=sym):
             failed_floor.append(sym)
             continue
         adv = fss.dollar_adv(bars, ADMISSION_ADV_WINDOW)
@@ -331,7 +331,7 @@ def write_slice_file(symbols, stats, spread, path=SLICE_FILE):
         '# List_of_S%26P_600_companies), minus universe.txt, minus\n'
         '# the #92 slice (universe_smallcap.txt), minus BANNED\n'
         '# (TSLA, NVDA). Liquidity floor (60-bar admission window):\n'
-        '# last close >= $5.00, trailing-60-bar mean daily dollar\n'
+        '# last completed close >= $5.00, trailing-60-bar mean daily dollar\n'
         '# volume >= $5M; band: dollar ADV $5M-$50M/day. Ranked by\n'
         '# trailing-60-bar dollar ADV; top 200 kept, in rank order.\n'
         f"# Candidates: {stats['candidates']}; in band: "

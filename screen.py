@@ -35,7 +35,8 @@ BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
 BATCH = 100
 
 # Liquidity floor for the issue #92 small/mid-cap slice (stated on the
-# issue before any name was admitted): last close >= $5.00 and trailing
+# issue before any name was admitted): last completed close >= $5.00
+# (issue #108 — the in-progress bar is not a close) and trailing
 # mean daily dollar volume >= $5M/day. The dollar-ADV window is 20 bars
 # here because the screen fetches ~25 bars per symbol; the admission
 # check in fetch_smallcap_slice.py uses the same function with a 60-bar
@@ -68,12 +69,24 @@ def load_slice(path):
 
 def passes_liquidity_floor(bars, min_price=MIN_SLICE_PRICE,
                            min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                           window=SLICE_ADV_WINDOW):
+                           window=SLICE_ADV_WINDOW, symbol=None, now=None):
     """True when `bars` (Alpaca bar dicts, oldest first) clear the
     slice liquidity floor: at least `window` bars, last close >=
     `min_price`, and trailing-`window`-bar mean daily dollar volume
     (volume x close per bar) >= `min_dollar_adv`. A name with too
-    little history fails rather than passing on a short window."""
+    little history fails rather than passing on a short window.
+
+    Completed bars only (issue #108): when `symbol` is given, the
+    in-progress bar is dropped first (trade.split_completed_bars, the
+    issue #6/#36 policy) — live, the last fetched bar is today's
+    partial bar, and reading its partial close let a name near $5.00
+    flicker in/out of candidacy mid-day, with its partial volume
+    likewise dragging the dollar-ADV window. `now` (aware UTC
+    datetime) pins "today" for the in-progress test. Without `symbol`
+    there is no way to tell which bar is in-progress, so every bar
+    counts (the pre-#108 behaviour, kept for symbol-less callers)."""
+    if symbol is not None:
+        bars, _live = trade.split_completed_bars(bars, symbol, now)
     if len(bars) < window:
         return False
     if bars[-1]['c'] < min_price:
@@ -151,7 +164,7 @@ def main():
         # Slice names are admitted conditionally (issue #92): a name
         # whose liquidity has decayed below the floor is not scored
         # as a candidate this run. S&P 500 names are not floor-checked.
-        if s in slice_set and not passes_liquidity_floor(blist):
+        if s in slice_set and not passes_liquidity_floor(blist, symbol=s):
             illiquid.append(s)
             continue
         # Score the last 25 COMPLETED bars (issue #36): the in-progress
