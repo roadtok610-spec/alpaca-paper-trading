@@ -186,7 +186,11 @@ def write_report(path, section):
     first '## Results' heading is kept byte-for-byte, as is any
     content after the Results section (e.g. an appendix under its
     own level-2 heading — issue #75: the old replace path kept only
-    existing[:idx] and silently deleted the tail). If the report
+    existing[:idx] and silently deleted the tail). Preservation
+    starts at that next level-2 heading, so an appendix must use a
+    '## ' heading to survive regeneration: a plain paragraph or a
+    '### Appendix' after Results is part of the Results section
+    and is dropped (issue #119). If the report
     has no Results section yet, the section is appended after a
     blank line."""
     existing = ''

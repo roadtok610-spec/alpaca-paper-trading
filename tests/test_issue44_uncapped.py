@@ -199,6 +199,28 @@ class TestReportWrite(unittest.TestCase):
             self.assertNotIn('OLD TWO', text)
             self.assertTrue(text.endswith(appendix))
 
+    def test_appendix_must_be_level2_heading_to_survive(self):
+        # Issue #119 (helper review of PR #118): preservation starts
+        # at the next level-2 heading after ## Results, so a plain
+        # paragraph or a ### Appendix is part of the Results section
+        # and is dropped on regeneration. The docstring must say so,
+        # and the behaviour must match the documentation.
+        self.assertIn("'## ' heading to survive regeneration",
+                      write_report.__doc__)
+        for tail in ('A plain paragraph after Results.\n',
+                     '### Appendix\n\nLevel-3 notes.\n'):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, 'report.md')
+                with open(path, 'w') as f:
+                    f.write('# Preamble\n\n## Results\n\nOLD.\n\n' + tail)
+                write_report(path, render_results(
+                    _fake_rows(), -482.32, -0.06, 0.1369,
+                    'REJECT — keep the cap'))
+                with open(path) as f:
+                    text = f.read()
+                self.assertEqual(text.count('## Results'), 1)
+                self.assertNotIn(tail.strip().split('\n')[0], text)
+
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'report.md')
