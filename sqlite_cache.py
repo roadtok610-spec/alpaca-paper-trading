@@ -33,6 +33,7 @@ Standard library only; offline; no orders; no live state.
 import datetime
 import json
 import os
+import re
 import sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -180,15 +181,63 @@ def _normalize(cache):
     return cache
 
 
+_FETCHED_AT_RE = re.compile(r'"fetched_at"\s*:\s*"([^"]*)"')
+
+
+def _json_fetched_at(cache_path):
+    """The JSON cache's fetched_at, without loading the whole file.
+
+    Every cache writer emits {feed, fetched_at, symbols: ...}, so the
+    stamp sits in the first chunk; reading only that keeps load_cache()
+    from paying the 22 MB whole-file load the SQLite path exists to
+    avoid. If the stamp is not in the head chunk (unexpected layout),
+    fall back to a full parse rather than skipping the check.
+    """
+    with open(cache_path) as f:
+        head = f.read(65536)
+    m = _FETCHED_AT_RE.search(head)
+    if m:
+        return m.group(1)
+    with open(cache_path) as f:
+        return str(json.load(f).get('fetched_at', ''))
+
+
+def _db_fetched_at(db_path):
+    conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key = 'fetched_at'").fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else ''
+
+
 def load_cache(cache_path, db_path=None):
     """Load bars for the harness: SQLite when bars.db exists, JSON
     otherwise. Returns (cache_dict, source) with source 'sqlite' or
     'json'. The JSON cache stays the freshness authority — callers still
     run cache_freshness.verify_or_exit on it first.
+
+    Staleness guard (issue #112): when both files exist, the DB's
+    meta.fetched_at must equal the JSON cache's fetched_at, or the DB
+    was not built from this JSON (e.g. a stale bars.db copied alongside
+    a fresh JSON) and loading it would silently simulate on bars the
+    freshness check never saw. Refuse with the remedy. With no JSON
+    alongside there is nothing to compare against and the DB loads as
+    before.
     """
     if db_path is None:
         db_path = db_path_for(cache_path)
     if os.path.exists(db_path):
+        if os.path.exists(cache_path):
+            db_stamp = _db_fetched_at(db_path)
+            json_stamp = _json_fetched_at(cache_path)
+            if db_stamp != json_stamp:
+                raise ValueError(
+                    'bars.db was not built from %s: DB meta.fetched_at '
+                    'is %r but the JSON cache fetched_at is %r. Rebuild '
+                    'it with cache_to_sqlite.py before simulating.'
+                    % (cache_path, db_stamp, json_stamp))
         return _normalize(load_bars(db_path)), 'sqlite'
     with open(cache_path) as f:
         return _normalize(json.load(f)), 'json'
