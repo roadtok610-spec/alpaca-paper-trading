@@ -43,6 +43,11 @@ the SQLite path in any checkout where `bars.db` has been built,
 including the live dir (issue #62). No live component reads `bars.db`
 — trade.py fetches live bars from the Alpaca API — so the copy makes
 the gate exercise the harness path taken in practice, not a live path.
+Scope: only the D1 (combined-driver) row switches to SQLite this way;
+the issue28, issue31 and issue32 rows open the adjusted JSON directly
+and never call load_cache(), so they stay on the JSON path even with
+`bars.db` copied in — "the gate tests the SQLite path" is true of the
+headline D1 row, not of the gate as a whole (issue #114).
 The JSON cache stays the freshness authority —
 the drivers still verify it first. The gate drivers refuse to simulate
 without a verified adjusted cache (`verify_or_exit`, issues #24/#29) —
