@@ -86,7 +86,10 @@ Cost model: equity half-spread 5bp/side, crypto half-spread 1.5bp/side, impact c
   (median ATR(14)/close 3.49% (BTC) / 4.91% (ETH), vs a
   median-of-per-symbol-medians of 2.40% for the equity universe;
   sim window 2024-01-01..2026-12-04, ATR as in
-  `backtest_walkforward_combined._atr_map`) and
+  `backtest_walkforward_combined._atr_map`, warmed up on pre-window
+  cache bars — `_atr_map` over the full cache (bars from
+  2023-11-01), then filtered to the window; truncating the bars to
+  the window first shifts these medians by ≤0.02pt) and
   the ADV the model is fed — Alpaca-venue volume, median 1.8
   BTC/day and 25.7 ETH/day — so a $100 fill is ~0.1% of daily venue
   volume and the impact term runs ~8bp per side. For equities the
