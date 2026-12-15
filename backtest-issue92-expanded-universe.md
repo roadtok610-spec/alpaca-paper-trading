@@ -37,7 +37,7 @@ Same split on the gross (cost-free) run, for reference: slice gross $+757.52 on 
 
 ## Slice character
 
-The slice is the 200 most liquid S&P MidCap 400 / S&P SmallCap 600 names: kept dollar-ADV range $558.6M down to $109.3M/day. That is the liquid end of mid-caps, not the thin tail — the $5M floor barely binds (23 of the 977 floor-tested candidates failed it (983 candidates in total; 6 had no usable bars and were excluded before the floor test, 954 passed)). The 15bp small-cap half-spread is therefore conservative for these names: their true spreads are likely tighter. A later slice reaching down the ladder (the $5–50M ADV band) would test the niche-news thesis more directly, but it needs wider spreads and a gap-risk read first — filed as follow-up issue #101, not decided here.
+The slice is the 200 most liquid S&P MidCap 400 / S&P SmallCap 600 names: kept dollar-ADV range $558.6M down to $109.3M/day. That is the liquid end of mid-caps, not the thin tail — the $5M floor barely binds: 23 of the 977 floor-tested candidates failed it; 983 candidates in total, 6 had no usable bars and were excluded before the floor test, 954 passed. The 15bp small-cap half-spread is therefore conservative for these names: their true spreads are likely tighter. A later slice reaching down the ladder (the $5–50M ADV band) would test the niche-news thesis more directly, but it needs wider spreads and a gap-risk read first — filed as follow-up issue #101, not decided here.
 
 ## Method notes
 

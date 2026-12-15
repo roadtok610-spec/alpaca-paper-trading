@@ -2,10 +2,15 @@
 """Tests for issue #104 — PR #102 review nit: "954 of 977 candidates"
 (PR body) vs "Candidates: 983" (universe_smallcap.txt header).
 
-977 is the floor-tested subset: 983 candidates in total, minus 6 with
-no usable bars; of the 977 tested, 954 passed the floor and 23 failed.
-The issue-#92 report and its driver must say so, so the two numbers
-do not read as a contradiction, and a re-run reproduces the report.
+The floor-tested subset is the total candidate count minus those with
+no usable bars. The issue-#92 report and its driver must spell out that
+denominator, so the tested count and the total do not read as a
+contradiction, and a re-run reproduces the report.
+
+The expected counts and clarifying phrase are derived from the slice
+header (issue #146), not pinned to one snapshot: regenerating the
+universe with different counts passes as long as the header, report,
+and driver are updated consistently.
 
 Offline: reads the slice header, the driver source, and the committed
 report only; no network, no orders, no live state. Run from repo root:
@@ -19,10 +24,24 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# The clarifying phrase both the report and the driver must carry.
-PHRASE = ('23 of the 977 floor-tested candidates failed it '
-          '(983 candidates in total; 6 had no usable bars and were '
-          'excluded before the floor test, 954 passed)')
+
+def parse_counts(header_text):
+    """(total, passed, failed, no_bars) from the slice header."""
+    m = re.search(r'# Candidates: (\d+); passed floor: (\d+); '
+                  r'failed floor: (\d+); no usable bars: (\d+)\.',
+                  header_text)
+    if m is None:
+        raise AssertionError('candidate-count header not found')
+    return tuple(int(g) for g in m.groups())
+
+
+def clarifying_phrase(total, passed, failed, no_bars):
+    """The denominator sentence both the report and driver must carry,
+    built from the header counts so it tracks a regenerated universe."""
+    return (f'{failed} of the {passed + failed} floor-tested '
+            f'candidates failed it; {total} candidates in total, '
+            f'{no_bars} had no usable bars and were excluded before '
+            f'the floor test, {passed} passed')
 
 
 def read(name):
@@ -31,37 +50,61 @@ def read(name):
 
 
 def flat(text):
-    """Collapse whitespace and string-literal quote breaks."""
-    return ' '.join(text.replace("'", ' ').split())
+    """Collapse whitespace and string-literal quote breaks.
+
+    Both quote characters are stripped (issue #146): the driver builds
+    the sentence from adjacent literals, and a formatter flipping them
+    between single and double quotes must not break the comparison.
+    """
+    return ' '.join(text.replace("'", ' ').replace('"', ' ').split())
 
 
 class TestCandidateCounts(unittest.TestCase):
+    def phrase(self):
+        return clarifying_phrase(*parse_counts(
+            read('universe_smallcap.txt')))
+
     def test_slice_header_arithmetic(self):
-        m = re.search(r'# Candidates: (\d+); passed floor: (\d+); '
-                      r'failed floor: (\d+); no usable bars: (\d+)\.',
-                      read('universe_smallcap.txt'))
-        self.assertIsNotNone(m, 'candidate-count header not found')
-        total, passed, failed, no_bars = (int(g) for g in m.groups())
-        self.assertEqual((total, passed, failed, no_bars),
-                         (983, 954, 23, 6))
-        # 977 = floor-tested subset; the report's denominator.
-        self.assertEqual(passed + failed, 977)
+        total, passed, failed, no_bars = parse_counts(
+            read('universe_smallcap.txt'))
+        # Relationships, not a pinned snapshot: the floor-tested subset
+        # (passed + failed, the report's denominator) plus the no-bars
+        # exclusions must account for every candidate.
         self.assertEqual(passed + failed + no_bars, total)
+        self.assertGreater(passed + failed, 0)
+        self.assertGreaterEqual(min(passed, failed, no_bars), 0)
+
+    def test_phrase_derives_from_counts(self):
+        # Synthetic counts: the phrase follows the header, so a
+        # regenerated universe only needs header/report/driver kept
+        # consistent, not this test edited.
+        self.assertEqual(
+            clarifying_phrase(100, 80, 15, 5),
+            '15 of the 95 floor-tested candidates failed it; '
+            '100 candidates in total, 5 had no usable bars and were '
+            'excluded before the floor test, 80 passed')
+
+    def test_flat_strips_both_quote_styles(self):
+        self.assertEqual(flat("\"23 of the \" '977 floor-tested'"),
+                         '23 of the 977 floor-tested')
 
     def test_report_clarifies_denominator(self):
-        self.assertIn(PHRASE, flat(read(
+        self.assertIn(self.phrase(), flat(read(
             'backtest-issue92-expanded-universe.md')))
 
     def test_driver_clarifies_denominator(self):
         # The driver builds the sentence from adjacent string literals;
         # normalize before comparing so a re-run reproduces the report.
-        self.assertIn(PHRASE, flat(read('backtest_issue92_expanded.py')))
+        self.assertIn(self.phrase(), flat(read(
+            'backtest_issue92_expanded.py')))
 
     def test_unclarified_wording_gone(self):
+        _total, passed, failed, _no_bars = parse_counts(
+            read('universe_smallcap.txt'))
+        bare = f'{failed} of {passed + failed} candidates failed it'
         for name in ('backtest-issue92-expanded-universe.md',
                      'backtest_issue92_expanded.py'):
-            self.assertNotIn('23 of 977 candidates failed it',
-                             flat(read(name)), name)
+            self.assertNotIn(bare, flat(read(name)), name)
 
 
 if __name__ == '__main__':
