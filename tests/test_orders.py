@@ -67,6 +67,7 @@ class PlaceOrderTestCase(unittest.TestCase):
             {'status': 'canceled', 'filled_qty': 0}])
         res = trade.place_order('AAA', 'buy', qty=2)
         self.assertEqual(res, {'id': 'ord-1', 'status': 'canceled',
+                               'broker_status': 'canceled',
                                'filled_qty': 0})
         self.assertEqual(self.fake_state.state['positions'], {})
         self.assertAlmostEqual(self.fake_state.state['cash'], 1987.29)
@@ -104,6 +105,42 @@ class PlaceOrderTestCase(unittest.TestCase):
         pos = self.fake_state.state['positions']['AAA']
         self.assertEqual((pos['qty'], pos['avg_cost']), (2.0, 100.0))
         self.assertAlmostEqual(self.fake_state.state['cash'], -100.0)
+
+    def test_book_false_reports_fill_without_booking(self):
+        # Pending-exit execution (issue #136): the caller books the
+        # fill with its own counters in one save, so place_order must
+        # not book or save anything itself.
+        self.fake_state.state['positions'] = {
+            'AAA': {'qty': 5.0, 'avg_cost': 50.0}}
+        self.alpaca.queue_get('ord-1', [
+            {'status': 'filled', 'filled_qty': 2,
+             'filled_avg_price': 60.0}])
+        res = trade.place_order('AAA', 'sell', qty=2, book=False,
+                                client_order_id='exit-AAA-x-0')
+        self.assertEqual(res['status'], 'filled')
+        self.assertEqual(res['broker_status'], 'filled')
+        self.assertEqual(res['filled_qty'], 2)
+        self.assertEqual(self.alpaca.posts[0]['client_order_id'],
+                         'exit-AAA-x-0')
+        self.assertEqual(self.fake_state.state['positions']['AAA']
+                         ['qty'], 5.0)
+        self.assertEqual(self.fake_state.saves, 0)
+
+    def test_book_false_live_partial_reports_raw_broker_status(self):
+        # A partial fill whose cancel is unconfirmed (pending_cancel)
+        # is still live at the broker: 'status' keeps the historical
+        # collapsed form, 'broker_status' must say pending_cancel so
+        # the exit path does not mint a new client_order_id.
+        self.alpaca.queue_get('ord-1', [
+            {'status': 'partially_filled', 'filled_qty': 1,
+             'filled_avg_price': 50.0}] * 16
+            + [{'status': 'pending_cancel', 'filled_qty': 1,
+                'filled_avg_price': 50.0}])
+        res = trade.place_order('AAA', 'sell', qty=2, book=False)
+        self.assertEqual(res['status'], 'partially_filled')
+        self.assertEqual(res['broker_status'], 'pending_cancel')
+        self.assertEqual(res['filled_qty'], 1)
+        self.assertEqual(self.fake_state.saves, 0)
 
     def test_invalid_qty_or_notional(self):
         with self.assertRaises(SystemExit):
