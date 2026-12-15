@@ -192,13 +192,34 @@ def _is_material(item):
     return is_analyst_action(item.get('headline'), item.get('summary'))
 
 
+def _item_status(item, now, threshold_hours):
+    """veto_status for one item, date-only aware."""
+    if _is_date_only(item):
+        return veto_status(None, threshold_hours,
+                           item_date=item.get('filing_date'), now=now)
+    try:
+        age = age_hours(parse_ts(item['published_at']), now)
+    except (KeyError, TypeError, ValueError):
+        return veto_status(None, threshold_hours,
+                           item_date=item.get('filing_date'), now=now)
+    return veto_status(age, threshold_hours)
+
+
 def _stale_material_note(symbol, items, now, threshold_hours):
     """NOTE suffix for journal_line (issue #100), or ''.
 
     Fires only when the freshest analyst/filing catalyst exists and
     is stale; the caller checks that the FRESH verdict itself rests
-    on a generic news headline."""
+    on a generic news headline. Suppressed when ANY material item
+    for the symbol is FRESH (issue #139): freshest_catalyst sorts
+    date-only items by midnight UTC, so a same-day 8-K can lose to
+    a stale timestamped analyst item and the NOTE would otherwise
+    claim no fresh analyst/filing catalyst exists."""
     material = [it for it in items if _is_material(it)]
+    if any(symbol in (it.get('symbols') or [])
+           and _item_status(it, now, threshold_hours)[0] == 'FRESH'
+           for it in material):
+        return ''
     item, age = freshest_catalyst(material, symbol, now)
     if item is None:
         return ''
