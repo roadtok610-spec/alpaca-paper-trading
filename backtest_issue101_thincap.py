@@ -108,6 +108,52 @@ def verdict_for(band_net, pf_gap):
     return 'MIXED'
 
 
+# Quoted verbatim in the report (issue #141 item 4) so the record
+# carries the rule it was judged by, not just a reference to it.
+# Thresholds must stay in step with verdict_for above.
+PRE_REGISTERED_RULE = (
+    'Pre-registered rule (the #92 rule, written before either run): '
+    'primary read is D1 net-of-cost realized P&L and profit factor '
+    '(baseline net = small-cap model; expanded net = thin-cap '
+    'model). HOLD: band-name trades net >= $0 AND expanded D1 '
+    'pf_net >= baseline D1 pf_net - 0.05 — the slice ships. '
+    'DEGRADE: band-name trades net < -$100 OR expanded D1 pf_net < '
+    'baseline D1 pf_net - 0.10 — the slice does not ship. Otherwise '
+    'MIXED: report the decomposition; the slice does not ship on a '
+    'mixed read.')
+
+# Scope of the measurement (issue #141 item 2): the 200-name cap by
+# dollar ADV keeps only the liquid end of the $5-50M band.
+TESTED_SLICE_SCOPE = (
+    'Scope: the tested slice is the top 200 band names by dollar '
+    'ADV, $27.6M-$49.5M/day — the liquid end of the $5-50M band. '
+    'The $5.0M-$27.6M/day tail was not tested; extending this '
+    'verdict to that tail is inference, not measurement.')
+
+
+def displacement_line(baseline_net, expanded_net, band_net, rest_net):
+    """One-line decomposition of the expanded-vs-baseline delta.
+
+    Issue #141 item 1: the headline delta is mostly displacement —
+    band candidates taking slots/capital from better trades — not
+    the band trades' own losses. band_net + rest_net must equal
+    expanded_net (the decomposition partitions expanded closed
+    trades); the rest-of-book change is rest_net - baseline_net.
+    """
+    delta = expanded_net - baseline_net
+    rest_delta = rest_net - baseline_net
+    return (
+        f'Displacement dominates the headline delta: expanded D1 '
+        f'net ${expanded_net:+,.2f} vs baseline '
+        f'${baseline_net:+,.2f} is a ${delta:+,.2f} change, of '
+        f'which band trades themselves are ${band_net:+,.2f} and '
+        f'the rest of the book moved from ${baseline_net:+,.2f} to '
+        f'${rest_net:+,.2f} (${rest_delta:+,.2f}). Widening degraded '
+        f'selection/capital allocation on the existing names, not '
+        f'only added losing band trades — do not file this result '
+        f'as band-only.')
+
+
 def run_universe(cache, smallcap_set, thincap_set, label):
     pre = precompute(cache)
     out = {}
@@ -139,47 +185,14 @@ def _row(label, s):
             f'{s["n_closed"]} | {s["max_dd"] * 100:.1f}% |')
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(
-        description='Issue #101 thin-cap band walk-forward comparison.')
-    ap.add_argument('--report', default=REPORT)
-    args = ap.parse_args(argv)
-
-    smallcap_set = set(load_slice(SMALLCAP_FILE))
-    thincap_set = set(load_slice(THINCAP_FILE))
-    log(f'#92 slice: {len(smallcap_set)}; band slice: {len(thincap_set)}')
-    assert not (smallcap_set & thincap_set), 'slices overlap'
-
-    verify_or_exit(CACHE)
-    # JSON cache directly: bars.db in the worktree is the 522-name
-    # baseline copy and does not carry either slice.
-    cache, source = load_cache(CACHE, db_path=os.path.join(HERE, 'no.db'))
-    log(f'bars loaded from {source} ({len(cache["symbols"])} symbols)')
-    missing = [s for s in smallcap_set | thincap_set
-               if s not in cache['symbols']]
-    assert not missing, f'cache missing slice names: {missing[:10]}'
-
-    baseline_cache = {'symbols': {s: b for s, b in cache['symbols'].items()
-                                  if s not in thincap_set}}
-    log(f'baseline symbols: {len(baseline_cache["symbols"])}; '
-        f'expanded symbols: {len(cache["symbols"])}')
-
-    base = run_universe(baseline_cache, smallcap_set, set(), 'baseline')
-    exp = run_universe(cache, smallcap_set, thincap_set, 'expanded')
-
+def build_report_lines(base, exp, dec, verdict, verdict_why):
+    """Report lines for the #101 comparison (pure; issue #141)."""
     d1_base = base[('D1', 'smallcap-model')]
     d1_exp = exp[('D1', 'thincap-model')]
-    dec = decompose(exp[('D1', 'res-thincap-model')], thincap_set)
-    band_net = dec['band']['net']
-    pf_gap = d1_exp['pf_net'] - d1_base['pf_net']
-    verdict = verdict_for(band_net, pf_gap)
-    verdict_why = (f"band-name trades net ${band_net:+,.2f}; expanded "
-                   f"D1 pf_net {d1_exp['pf_net']:.2f} vs baseline "
-                   f"{d1_base['pf_net']:.2f} (gap {pf_gap:+.2f})")
     ships = verdict == 'HOLD'
-
     lines = []
-    lines.append('# Issue #101 — thin-cap second slice ($5–50M ADV band) '
+    lines.append('# Issue #101 — thin-cap second slice ($5–50M ADV band, '
+                 'tested top-200 at $27.6–49.5M/day) '
                  'walk-forward comparison')
     lines.append('')
     lines.append('Baseline: current universe, 521 names + the 200-name '
@@ -196,6 +209,10 @@ def main(argv=None):
         verdict, 'ships' if ships else 'does not ship'))
     lines.append('')
     lines.append(verdict_why + '.')
+    lines.append('')
+    lines.append(PRE_REGISTERED_RULE)
+    lines.append('')
+    lines.append(TESTED_SLICE_SCOPE)
     lines.append('')
     lines.append('## Spread measurement (before selecting, per #101)')
     lines.append('')
@@ -274,6 +291,10 @@ def main(argv=None):
                  'and universe_thincap.txt is kept only as the '
                  'record of the tested slice.')
     lines.append('')
+    lines.append(displacement_line(
+        d1_base['realized_net'], d1_exp['realized_net'],
+        dec['band']['net'], dec['rest']['net']))
+    lines.append('')
     lines.append('## Slice character')
     lines.append('')
     lines.append('422 of 783 candidates fell in the $5–50M band (332 '
@@ -305,6 +326,50 @@ def main(argv=None):
     lines.append('- Costs are a diagnostic overlay: they change no '
                  'fill, no cash balance and no gross realized P&L.')
     lines.append('')
+    return lines
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Issue #101 thin-cap band walk-forward comparison.')
+    ap.add_argument('--report', default=REPORT)
+    args = ap.parse_args(argv)
+
+    smallcap_set = set(load_slice(SMALLCAP_FILE))
+    thincap_set = set(load_slice(THINCAP_FILE))
+    log(f'#92 slice: {len(smallcap_set)}; band slice: {len(thincap_set)}')
+    assert not (smallcap_set & thincap_set), 'slices overlap'
+
+    verify_or_exit(CACHE)
+    # JSON cache directly: bars.db in the worktree is the 522-name
+    # baseline copy and does not carry either slice.
+    cache, source = load_cache(CACHE, db_path=os.path.join(HERE, 'no.db'))
+    log(f'bars loaded from {source} ({len(cache["symbols"])} symbols)')
+    missing = [s for s in smallcap_set | thincap_set
+               if s not in cache['symbols']]
+    assert not missing, f'cache missing slice names: {missing[:10]}'
+
+    baseline_cache = {'symbols': {s: b for s, b in cache['symbols'].items()
+                                  if s not in thincap_set}}
+    log(f'baseline symbols: {len(baseline_cache["symbols"])}; '
+        f'expanded symbols: {len(cache["symbols"])}')
+
+    base = run_universe(baseline_cache, smallcap_set, set(), 'baseline')
+    exp = run_universe(cache, smallcap_set, thincap_set, 'expanded')
+
+    d1_base = base[('D1', 'smallcap-model')]
+    d1_exp = exp[('D1', 'thincap-model')]
+    dec = decompose(exp[('D1', 'res-thincap-model')], thincap_set)
+    band_net = dec['band']['net']
+    pf_gap = d1_exp['pf_net'] - d1_base['pf_net']
+    verdict = verdict_for(band_net, pf_gap)
+    verdict_why = (f"band-name trades net ${band_net:+,.2f}; expanded "
+                   f"D1 pf_net {d1_exp['pf_net']:.2f} vs baseline "
+                   f"{d1_base['pf_net']:.2f} (gap {pf_gap:+.2f})")
+    ships = verdict == 'HOLD'
+
+    lines = build_report_lines(base, exp, dec, verdict,
+                               verdict_why)
     with open(args.report, 'w') as f:
         f.write('\n'.join(lines))
     log(f'report written to {args.report}')
