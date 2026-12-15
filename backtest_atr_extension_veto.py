@@ -93,7 +93,10 @@ def _assert_hist_pins(s1, s2, ext, ext_open):
     ret5/range fields on ext rows); they are guarded only by this
     whole-record pin plus the dated header."""
     def pin(cond, what):
-        assert cond, ('HIST pin (Dec 6, 2026 ATR-veto record): ' + what)
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 ATR-veto record): ' + what)
 
     def close(got, want, tol, what):
         pin(got is not None and abs(got - want) <= tol,

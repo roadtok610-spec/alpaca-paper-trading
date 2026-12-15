@@ -231,7 +231,10 @@ def _assert_hist_pins(s, ver1, ver2):
     d1, v1, v2 = s['D1'], s['V1'], s['V2']
 
     def pin(cond, what):
-        assert cond, ('HIST pin (Dec 6, 2026 issue #19 record): ' + what)
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #19 record): ' + what)
 
     def close(got, want, tol, what):
         pin(got is not None and abs(got - want) <= tol,

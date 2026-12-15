@@ -81,7 +81,10 @@ def _assert_hist_pins(s_d1, s_va):
     when they match. (The V-A $0.00-by-construction half is already
     asserted in main.)"""
     def pin(cond, what):
-        assert cond, ('HIST pin (Dec 6, 2026 issue #8 record): ' + what)
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #8 record): ' + what)
 
     pin(s_d1['by_reason'].get('CHAND', 0) == 222,
         f"D1 CHAND exits {s_d1['by_reason'].get('CHAND', 0)} != "

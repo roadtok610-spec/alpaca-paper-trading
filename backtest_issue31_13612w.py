@@ -86,7 +86,10 @@ def _assert_hist_pins(first_mom_date, d1, tr, down_d1, down_tr):
     prior walk-forward premise; the computable guard is the pinned
     down-window split itself."""
     def pin(cond, what):
-        assert cond, ('HIST pin (Dec 6, 2026 issue #31 record): ' + what)
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #31 record): ' + what)
 
     def close(got, want, tol, what):
         pin(got is not None and abs(got - want) <= tol,

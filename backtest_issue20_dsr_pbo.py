@@ -567,7 +567,10 @@ def _assert_hist_pins(results, sr_ann):
     logged' is the historical premise; the computable guards are the
     D1 figures and the reconstructed 14-trial ledger containing D1."""
     def pin(cond, what):
-        assert cond, ('HIST pin (Dec 6, 2026 issue #20 record): ' + what)
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #20 record): ' + what)
 
     def close(got, want, tol, what):
         pin(got is not None and abs(got - want) <= tol,

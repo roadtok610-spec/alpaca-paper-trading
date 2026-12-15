@@ -609,15 +609,18 @@ def render_comparison(a_off, a_on, b_off, b_on, news_cache):
                      'absent from the feed — it is a press-wire feed that '
                      'misses analyst actions. Consequences:')
     lines.append('')
-    if (not supp_edgar and pre_may and pre_may_passes == 0
+    if (pre_may and pre_may_passes == 0
             and not (earliest_article
                      and earliest_article < '2026-05-01')):
+        # 0 pre-May passes keeps the recorded veto wording even in
+        # --supp-edgar mode: the alternate wording below is gated on
+        # passes > 0, not on the mode flag alone (PR #183 BLOCK).
         lines.append('- In the full-window gated run, the gate vetoes '
                      'everything before ~May 2026 **because the feed has '
                      'no history there**, not because the candidates '
                      'lacked catalysts. Run A therefore measures the '
                      'feed\'s absence as much as the gate.')
-    elif supp_edgar:
+    elif supp_edgar and pre_may_passes > 0:
         lines.append('- In the full-window gated run with --supp-edgar, '
                      'the gate does not veto everything before ~May '
                      f'2026: {pre_may_passes} of {len(pre_may)} '
@@ -626,6 +629,14 @@ def render_comparison(a_off, a_on, b_off, b_on, news_cache):
                      'because EDGAR history exists there even though '
                      'the news feed does not. Run A therefore measures '
                      'the combined gate, not only the feed\'s absence.')
+    elif pre_may and pre_may_passes == 0:
+        lines.append('- In the full-window gated run, the gate vetoed '
+                     'everything before ~May 2026 on this input: '
+                     f'0 of {len(pre_may)} pre-May-2026 candidate '
+                     'checks passed, and the earliest cached article '
+                     f'is {earliest_article}, so the recorded '
+                     'feed-absence explanation does not describe '
+                     'this cache.')
     else:
         lines.append('- In the full-window gated run, the gate did not '
                      'veto everything before ~May 2026 on this input: '

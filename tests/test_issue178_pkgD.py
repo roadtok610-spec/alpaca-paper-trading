@@ -273,6 +273,20 @@ class NewsProseTest(unittest.TestCase):
         self.assertIn('1 of 1 pre-May-2026 candidate checks passed',
                       text)
 
+    def test_supp_edgar_zero_pre_may_passes_keeps_veto_wording(self):
+        # PR #183 BLOCK corner: mode flag alone must not emit
+        # 'does not veto everything: 0 of N passed'.
+        def mutate(a_off, a_on, b_off, b_on, cache):
+            a_on['supp_edgar'] = True
+            # gate_log[0] stays a pre-May non-pass (recorded stub).
+            a_on['gate_edgar_passes'] = 0
+        text = self.render(mutate)
+        self.assertIn('the gate vetoes everything before ~May 2026',
+                      text)
+        self.assertNotIn('does not veto everything', text)
+        self.assertNotIn('0 of 1 pre-May-2026 candidate checks '
+                         'passed', text)
+
     def test_pre2026_cache_article_flips_coverage_claims(self):
         def mutate(a_off, a_on, b_off, b_on, cache):
             cache['2025-01-06|AAA'] = [

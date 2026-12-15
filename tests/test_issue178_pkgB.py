@@ -13,6 +13,7 @@ import contextlib
 import copy
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -411,6 +412,39 @@ class TestIssue8HistPin(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'HIST pin'):
                 i8._assert_hist_pins(s_d1, s_va)
 
+
+
+class TestHistPinsSurviveOptimizedPython(unittest.TestCase):
+    """PR #183 BLOCK: pins must raise under python -O (bare assert
+    would be stripped silently)."""
+
+    def test_issue8_pin_raises_under_dash_O(self):
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        code = ("import backtest_issue8 as i8; "
+                "i8._assert_hist_pins({'by_reason': {}}, "
+                "{'by_reason': {}})")
+        proc = subprocess.run(
+            [sys.executable, '-O', '-c', code], cwd=root,
+            capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn('HIST pin', proc.stderr)
+
+    def test_all_six_pin_helpers_raise_explicitly(self):
+        root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        for name in ('backtest_atr_extension_veto.py',
+                     'backtest_issue17_trim.py',
+                     'backtest_issue19_voltarget.py',
+                     'backtest_issue20_dsr_pbo.py',
+                     'backtest_issue31_13612w.py',
+                     'backtest_issue8.py'):
+            with open(os.path.join(root, name)) as fh:
+                src = fh.read()
+            pin_block = src.split('def pin(cond, what):', 1)[1]
+            pin_block = pin_block.split('\n\n', 1)[0]
+            self.assertIn('raise AssertionError', pin_block, name)
+            self.assertNotIn('assert cond', pin_block, name)
 
 if __name__ == '__main__':
     unittest.main()
