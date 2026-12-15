@@ -71,7 +71,10 @@ class TestThincapCostModel(unittest.TestCase):
             side_cost_dollars(200.0, 2.0, 0.05, 1000.0, model_2x,
                               kind='thincap'),
             2.0 * EXP_BUY_15BP, places=6)
-        self.assertEqual(model_2x.thincap_half_spread_bps, 15.0)
+        # Issue #143: the factor is baked into the component field
+        # (15bp -> 30bp at 2x), not carried unscaled; the effective
+        # cost above is still exactly 2x, not double-counted.
+        self.assertEqual(model_2x.thincap_half_spread_bps, 30.0)
 
 
 # --- fetch_thincap_slice: band selection --------------------------------
