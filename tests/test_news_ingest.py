@@ -427,6 +427,36 @@ class CryptoNewsSymbolsCase(unittest.TestCase):
         self.assertIn('no crypto coverage', text)
         self.assertIn('BTC/USD', text)
 
+    def test_crypto_no_fresh_line_does_not_claim_sources_checked(self):
+        # Issue #135: the per-symbol "no fresh items" line must not
+        # claim news + 8-K + grades were checked for a slash symbol —
+        # EDGAR skips slash symbols and FMP is equity-only, and the
+        # Alpaca feed carries no crypto news, so nothing was checked.
+        # The equity line keeps the checked wording.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = os.path.join(tmp.name, 'news_store.json')
+        digest = os.path.join(tmp.name, 'news_digest.md')
+        for kw in ({}, {'digest_only': True}):
+            news_ingest.ingest(
+                ['BTC/USD', 'META'], store_path=store,
+                digest_path=digest, now=NOW,
+                news_fetcher=lambda *a: ([], 1),
+                edgar_cache={}, edgar_fetcher=lambda *a: [], **kw)
+            with open(digest) as f:
+                text = f.read()
+            btc_section = text.split('## BTC/USD', 1)[1] \
+                .split('\n## ', 1)[0]
+            meta_section = text.split('## META', 1)[1] \
+                .split('\n## ', 1)[0]
+            self.assertIn('No fresh items', btc_section)
+            self.assertIn('no coverage', btc_section)
+            self.assertNotIn('news + 8-K + grades checked',
+                             btc_section)
+            if not kw:
+                self.assertIn('news + 8-K + grades checked',
+                              meta_section)
+
     def test_digest_no_crypto_note_for_equity_only(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
