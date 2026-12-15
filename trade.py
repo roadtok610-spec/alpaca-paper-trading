@@ -76,6 +76,16 @@ def _req(url, key, secret, method='GET', body=None):
     except urllib.error.HTTPError as e:
         detail = e.read().decode()[:500]
         raise SystemExit(f'API {method} {url} -> {e.code}: {detail}')
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        # A real connectivity failure (DNS, refused, reset, read
+        # timeout) is not an HTTPError: urlopen raises URLError /
+        # TimeoutError. Convert to the same SystemExit channel as
+        # HTTP errors so callers' ambiguous-failure handling sees it
+        # instead of it crashing the run (issue #136 review). The
+        # outcome of the request is unknown — for an order POST the
+        # broker may or may not have accepted it.
+        raise SystemExit(
+            f'API {method} {url} -> connection error: {e}')
 
 
 def api(path, method='GET', body=None):
@@ -145,7 +155,7 @@ def _cancel_quietly(oid):
     """Cancel an order, ignoring errors (e.g. it filled in the meantime)."""
     try:
         api(f'/v2/orders/{oid}', 'DELETE')
-    except SystemExit:
+    except (SystemExit, urllib.error.URLError, TimeoutError, OSError):
         pass  # already filled / gone — the caller re-fetches the truth
 
 
@@ -216,7 +226,20 @@ def _book_fill(state, symbol, side, filled_qty, filled_avg, shell=None):
 
 
 def place_order(symbol, side, qty=None, notional=None, limit_price=None,
-                tif='day', shell=None):
+                tif='day', shell=None, client_order_id=None, book=True):
+    # book=False (pending-exit execution, issue #136): submit and
+    # report the fill WITHOUT booking it or saving state. The caller
+    # books the fill and its own bookkeeping counters in one
+    # save_state, so a crash cannot leave the fill booked in the
+    # virtual book with the counters unrecorded (which would book
+    # the same fill again on restart). A crash before that save is
+    # recovered by re-reading the order by client_order_id.
+    # The result's 'broker_status' is the broker's raw order status;
+    # 'status' keeps the historical collapsed form ('filled' /
+    # 'partially_filled' for any fill) other callers rely on. Only
+    # broker_status distinguishes a confirmed terminal order
+    # (canceled/expired/rejected) from a still-live one
+    # (accepted/pending_cancel/partially_filled/...).
     if qty is not None and qty <= 0:
         raise SystemExit('qty must be > 0')
     if notional is not None and notional <= 0:
@@ -229,6 +252,10 @@ def place_order(symbol, side, qty=None, notional=None, limit_price=None,
         body['notional'] = notional
     if limit_price is not None:
         body['limit_price'] = limit_price
+    if client_order_id is not None:
+        # Deterministic ID (issue #136): an ambiguous retry reuses it,
+        # so the broker can never accept the same exit twice.
+        body['client_order_id'] = client_order_id
     order = api('/v2/orders', 'POST', body)
     oid = order['id']
     # Wait for a fill. If it is still open, cancel — but only after
@@ -242,7 +269,17 @@ def place_order(symbol, side, qty=None, notional=None, limit_price=None,
         order = _fetch_order(oid)
     filled_qty = float(order.get('filled_qty') or 0)
     if filled_qty <= 0:
-        return {'id': oid, 'status': order['status'], 'filled_qty': 0}
+        # status IS the raw broker status here (accepted /
+        # pending_cancel / rejected / canceled / ...).
+        return {'id': oid, 'status': order['status'],
+                'broker_status': order['status'], 'filled_qty': 0}
+    if not book:
+        return {'id': oid,
+                'status': 'filled' if order['status'] == 'filled'
+                else 'partially_filled',
+                'broker_status': order['status'],
+                'filled_qty': filled_qty,
+                'filled_avg_price': order.get('filled_avg_price')}
     filled_avg = float(order['filled_avg_price'])
     state = load_state()
     cost = filled_qty * filled_avg
@@ -261,19 +298,22 @@ def place_order(symbol, side, qty=None, notional=None, limit_price=None,
             unwind = _wait_fill(unwind['id'])
             if unwind['status'] == 'filled':
                 return {'id': oid, 'status': 'over_budget_unwound',
+                        'broker_status': order['status'],
                         'filled_qty': filled_qty}
         except SystemExit:
             pass
         _book_fill(state, symbol, side, filled_qty, filled_avg, shell)
         save_state(state)
         return {'id': oid, 'status': 'over_budget_unwind_failed_recorded',
+                'broker_status': order['status'],
                 'filled_qty': filled_qty,
                 'filled_avg_price': filled_avg,
                 'virtual_cash': state['cash']}
     _book_fill(state, symbol, side, filled_qty, filled_avg, shell)
     save_state(state)
     status = 'filled' if order['status'] == 'filled' else 'partially_filled'
-    return {'id': oid, 'status': status, 'filled_qty': filled_qty,
+    return {'id': oid, 'status': status,
+            'broker_status': order['status'], 'filled_qty': filled_qty,
             'filled_avg_price': filled_avg, 'virtual_cash': state['cash']}
 
 
@@ -597,6 +637,327 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
     return decisions, updates
 
 
+# --- Pending-exit persistence + idempotent execution (issue #136) ---
+#
+# A close-based exit is decided on the completed bar and executed at
+# the next open, with no re-underwriting. Before this change nothing
+# persisted the decision: evaluate_exits re-derived it from the last
+# completed bar each run, so an API outage running past the next close
+# could flip a decided EXIT back to HOLD if that close fell back below
+# the trigger. Now the decision is recorded in state.json
+# (state['pending_exits'][symbol]) when made and carried until it is
+# executed or superseded by a newer decision made before any attempt.
+#
+# Execution is idempotent: each pending exit carries a deterministic
+# client_order_id. Before submitting, the existing order under that ID
+# is re-read — a 404 means it never reached the broker (safe to
+# submit), a lookup failure means the outcome is unknown (submit
+# nothing this run). A 'submitted' attempt is persisted before
+# place_order is called, so a crash/connectivity failure during
+# submission cannot leave an unattributed order a newer decision
+# could supersede. A live order is never resubmitted or replaced: a
+# new ID is minted only on a confirmed terminal status
+# (canceled/expired/rejected/filled-with-remainder) — reusing the old
+# one would be rejected as a duplicate and strand the exit. The exit
+# order is submitted with book=False and the fill is booked together
+# with booked_qty/order_booked_qty in one save_state, so no crash
+# window books a fill twice; a partial fill retries only the
+# remainder. An ambiguous failure (timeout/outage, including real
+# URLError/TimeoutError, not just HTTP errors) keeps the same ID, so
+# the retry cannot double-sell. Every attempt is logged on the record
+# with a timestamp and outcome.
+
+TERMINAL_NON_FILL = ('canceled', 'expired', 'rejected')
+
+
+def _exit_client_order_id(symbol, deciding_date, reason, attempt):
+    return 'exit-%s-%s-%s-%d' % (
+        symbol.replace('/', '-'), deciding_date,
+        (reason or 'exit').lower(), attempt)
+
+
+def _pending_decision(rec):
+    """The EXIT decision dict a pending-exit record stands for."""
+    return {'symbol': rec['symbol'], 'action': 'EXIT',
+            'reason': rec['reason'], 'exit_px': rec['exit_px'],
+            'qty': rec['qty'] - rec.get('booked_qty', 0.0),
+            'date': rec['deciding_date'],
+            'note': 'pending exit decided %s' % rec['deciding_date']}
+
+
+def reconcile_pending_exits(state, decisions):
+    """Merge fresh evaluate_exits decisions with persisted pending
+    exits, mutating state['pending_exits']. Returns the effective
+    decision list. A pending exit survives a later HOLD (the outage-
+    past-close case) and is superseded only by a newer EXIT decision
+    made before any execution attempt. A pending exit for a symbol no
+    longer held is dropped — there is nothing left to sell."""
+    pending = state.setdefault('pending_exits', {})
+    held = state.get('positions', {})
+    for sym in list(pending):
+        if sym not in held:
+            del pending[sym]
+    effective = []
+    for d in decisions:
+        sym = d['symbol']
+        rec = pending.get(sym)
+        if d['action'] == 'EXIT':
+            if rec is None or (
+                    not rec.get('attempts')
+                    and not rec.get('booked_qty')
+                    and (d['date'] or '') > rec['deciding_date']):
+                rec = {'symbol': sym, 'reason': d['reason'],
+                       'deciding_date': d['date'],
+                       'exit_px': d['exit_px'], 'qty': d['qty'],
+                       'booked_qty': 0.0, 'order_booked_qty': 0.0,
+                       'attempt': 0,
+                       'client_order_id': _exit_client_order_id(
+                           sym, d['date'], d['reason'], 0),
+                       'attempts': []}
+                pending[sym] = rec
+            effective.append(_pending_decision(rec))
+        elif rec is not None:
+            # Decided earlier; a later bar falling back below the
+            # trigger does not un-decide it.
+            effective.append(_pending_decision(rec))
+        else:
+            effective.append(d)
+    return effective
+
+
+def _log_attempt(rec, outcome, now=None):
+    ts = (now or datetime.datetime.now(datetime.timezone.utc))
+    rec.setdefault('attempts', []).append(
+        {'ts': ts.isoformat(), 'outcome': outcome,
+         'client_order_id': rec['client_order_id']})
+
+
+def _find_order_by_client_id(client_order_id):
+    """The broker order under this client_order_id, or None if the
+    broker has never seen it (404). Other errors propagate — an
+    ambiguous lookup must not be read as 'no order exists'."""
+    try:
+        return api('/v2/orders:by_client_order_id?client_order_id='
+                   + urllib.parse.quote(client_order_id))
+    except SystemExit as e:
+        if '-> 404' in str(e):
+            return None
+        raise
+
+
+def escalation_due(rec, now=None):
+    """Escalation rule (issue #136): an auth/order-rejection outcome
+    escalates immediately (retrying will not fix it); a connectivity
+    failure still unfilled at 09:30 PT escalates then. `now` is an
+    aware datetime; defaults to the current time. Rejection outcomes
+    are matched by substring: they are logged as 'rejected' now, but
+    records written before that carry 'partial_rejected' /
+    'terminal_rejected', and those must escalate too."""
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    outcomes = [a['outcome'] for a in rec.get('attempts', [])]
+    if any(o.startswith('auth') or 'rejected' in o for o in outcomes):
+        return True
+    if any(o.startswith('ambiguous') for o in outcomes):
+        pt = now.astimezone(ZoneInfo('America/Vancouver'))
+        return (pt.hour, pt.minute) >= (9, 30)
+    return False
+
+
+# Broker statuses that confirm an order will never fill further.
+# Only these allow minting a new client_order_id for a retry; any
+# other status (accepted, new, partially_filled, pending_cancel,
+# held, ...) means the old order may still fill, so the same ID is
+# kept and the next run re-reads it instead of resubmitting.
+TERMINAL_ORDER_STATUSES = TERMINAL_NON_FILL + ('filled',)
+
+
+def _failure_kind(exc):
+    """'auth' for a 401/403 (retrying will not fix it), else
+    'ambiguous' — the request may or may not have reached the
+    broker, so the deterministic client_order_id is kept and the
+    next run's by-client-id re-read decides what happened."""
+    msg = str(exc)
+    return 'auth' if ('-> 401' in msg or '-> 403' in msg) else 'ambiguous'
+
+
+def execute_pending_exit(symbol, now=None):
+    """Execute one persisted pending exit exactly once.
+
+    Re-reads the broker order under the record's client_order_id
+    before submitting anything: a 404 means the order never reached
+    the broker and it is safe to submit; a lookup failure means the
+    outcome is unknown, so nothing is submitted this run. A live
+    order is never resubmitted and never replaced — a new ID is
+    minted only on a confirmed terminal status (canceled / expired
+    / rejected / filled-with-remainder). A 'submitted' attempt is
+    persisted BEFORE place_order is called, so a crash or
+    connectivity failure during submission leaves attribution in
+    state.json and blocks supersede by a newer decision. The exit
+    order is submitted with book=False: this function books the
+    fill and updates booked_qty/order_booked_qty in the same
+    save_state, so no crash window can book a fill twice — a crash
+    before that save re-reads the order by client_order_id on the
+    next run and books the delta once. Returns a result dict; the
+    pending record is removed from state only when the full decided
+    quantity is booked as sold. Every non-filled result carries
+    'escalate' evaluated at `now`, whatever path produced it, so a
+    pre-09:30 connectivity failure escalates on the first run at or
+    after 09:30 PT even if that run only fails the lookup."""
+    state = load_state()
+    rec = state.get('pending_exits', {}).get(symbol)
+    if rec is None:
+        return {'symbol': symbol, 'status': 'no_pending_exit'}
+    remaining = rec['qty'] - rec.get('booked_qty', 0.0)
+    if remaining <= 0.0001:
+        del state['pending_exits'][symbol]
+        save_state(state)
+        return {'symbol': symbol, 'status': 'already_filled',
+                'filled_qty': rec['qty']}
+    try:
+        existing = _find_order_by_client_id(rec['client_order_id'])
+    except (SystemExit, urllib.error.URLError, TimeoutError,
+            OSError) as e:
+        # Unknown whether an order exists under this ID (that is
+        # different from a 404 'never sent'): submit nothing, log
+        # the attempt, keep the same ID for the next re-read.
+        kind = _failure_kind(e)
+        _log_attempt(rec, '%s: lookup %s' % (kind, str(e)[:200]), now)
+        save_state(state)
+        return {'symbol': symbol, 'status': 'pending_%s' % kind,
+                'filled_qty': rec.get('booked_qty', 0.0),
+                'remaining_qty': remaining,
+                'escalate': escalation_due(rec, now)}
+    if existing is not None:
+        filled = float(existing.get('filled_qty') or 0)
+        # filled_qty is per-order; booked_qty is cumulative across
+        # attempts, so compare against what this order already booked.
+        unbooked = filled - rec.get('order_booked_qty', 0.0)
+        if unbooked > 0.0001:
+            if existing.get('filled_avg_price') is None:
+                _log_attempt(rec, 'ambiguous: filled order re-read '
+                             'without filled_avg_price', now)
+                save_state(state)
+                return {'symbol': symbol, 'status': 'pending_ambiguous',
+                        'filled_qty': rec.get('booked_qty', 0.0),
+                        'remaining_qty': remaining,
+                        'escalate': escalation_due(rec, now)}
+            # The original submission filled but its booking was lost
+            # (e.g. timeout/crash after acceptance): book the delta
+            # once. Booking and counters land in the same save_state
+            # on every path below.
+            _book_fill(state, symbol, 'sell', unbooked,
+                       float(existing['filled_avg_price']))
+            rec['booked_qty'] = rec.get('booked_qty', 0.0) + unbooked
+            rec['order_booked_qty'] = filled
+            remaining = rec['qty'] - rec['booked_qty']
+        if remaining <= 0.0001:
+            _log_attempt(rec, 'filled', now)
+            del state['pending_exits'][symbol]
+            save_state(state)
+            return {'symbol': symbol, 'status': 'filled',
+                    'filled_qty': rec['qty']}
+        if existing.get('status') not in TERMINAL_ORDER_STATUSES:
+            _log_attempt(rec, 'live_order_exists', now)
+            save_state(state)
+            return {'symbol': symbol, 'status': 'pending_live_order',
+                    'filled_qty': rec.get('booked_qty', 0.0),
+                    'remaining_qty': remaining,
+                    'escalate': escalation_due(rec, now)}
+        # Confirmed terminal with a remainder: a retry under the
+        # same ID would be rejected as a duplicate, so mint a new
+        # one (the old ID stays in the attempts log).
+        _log_attempt(rec, 'terminal_%s' % existing['status'], now)
+        rec['attempt'] = rec.get('attempt', 0) + 1
+        rec['order_booked_qty'] = 0.0
+        rec['client_order_id'] = _exit_client_order_id(
+            symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
+        save_state(state)
+    # Persist the attempt BEFORE submitting: if the process dies or
+    # the connection fails inside place_order, state.json already
+    # records that this client_order_id may have reached the broker,
+    # so the record cannot be superseded and the next run re-reads
+    # by ID instead of abandoning it for a newer decision.
+    _log_attempt(rec, 'submitted', now)
+    save_state(state)
+    try:
+        res = place_order(symbol, 'sell', qty=remaining,
+                          client_order_id=rec['client_order_id'],
+                          book=False)
+    except (SystemExit, urllib.error.URLError, TimeoutError,
+            OSError) as e:
+        # Ambiguous or auth submission failure: keep the record and
+        # the same client_order_id so the next run's re-read decides
+        # what actually happened (404 = never sent, safe to resubmit
+        # under the same ID; an order = book/wait, never resubmit).
+        kind = _failure_kind(e)
+        state = load_state()
+        rec = state['pending_exits'][symbol]
+        _log_attempt(rec, '%s: %s' % (kind, str(e)[:200]), now)
+        save_state(state)
+        return {'symbol': symbol, 'status': 'pending_%s' % kind,
+                'filled_qty': rec.get('booked_qty', 0.0),
+                'remaining_qty': rec['qty']
+                - rec.get('booked_qty', 0.0),
+                'escalate': escalation_due(rec, now)}
+    state = load_state()
+    rec = state['pending_exits'][symbol]
+    filled_qty = float(res.get('filled_qty') or 0)
+    broker_status = res.get('broker_status', res.get('status'))
+    if filled_qty > 0.0001:
+        if res.get('filled_avg_price') is None:
+            _log_attempt(rec, 'ambiguous: fill reported without '
+                         'filled_avg_price', now)
+            save_state(state)
+            return {'symbol': symbol, 'status': 'pending_ambiguous',
+                    'filled_qty': rec.get('booked_qty', 0.0),
+                    'remaining_qty': rec['qty']
+                    - rec.get('booked_qty', 0.0),
+                    'escalate': escalation_due(rec, now)}
+        # Book the fill and the pending counters together; the
+        # save_state on every path below persists both or neither.
+        _book_fill(state, symbol, 'sell', filled_qty,
+                   float(res['filled_avg_price']))
+        rec['booked_qty'] = rec.get('booked_qty', 0.0) + filled_qty
+        rec['order_booked_qty'] = rec.get('order_booked_qty', 0.0) \
+            + filled_qty
+    if rec['qty'] - rec.get('booked_qty', 0.0) <= 0.0001:
+        _log_attempt(rec, 'filled', now)
+        del state['pending_exits'][symbol]
+        save_state(state)
+        return {'symbol': symbol, 'status': 'filled',
+                'filled_qty': rec['qty'],
+                'filled_avg_price': res.get('filled_avg_price')}
+    if broker_status not in TERMINAL_ORDER_STATUSES:
+        # Still live at the broker (accepted / partially_filled /
+        # pending_cancel after an unconfirmed cancel / unknown):
+        # it may fill further, so keep the same client_order_id
+        # and let the next run re-read it. Minting a new ID here
+        # could double-sell alongside the live order.
+        _log_attempt(rec, 'live_%s' % broker_status, now)
+        save_state(state)
+        return {'symbol': symbol, 'status': 'pending_live_order',
+                'filled_qty': rec.get('booked_qty', 0.0),
+                'remaining_qty': rec['qty']
+                - rec.get('booked_qty', 0.0),
+                'escalate': escalation_due(rec, now)}
+    # Confirmed terminal (canceled/expired/rejected, or filled for
+    # less than the decided quantity): mint a new ID and carry only
+    # the unfilled remainder to the next run. A rejection is logged
+    # as 'rejected' so escalation_due fires immediately.
+    _log_attempt(rec, 'rejected' if broker_status == 'rejected'
+                 else 'partial_%s' % broker_status, now)
+    rec['attempt'] = rec.get('attempt', 0) + 1
+    rec['order_booked_qty'] = 0.0
+    rec['client_order_id'] = _exit_client_order_id(
+        symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
+    save_state(state)
+    return {'symbol': symbol, 'status': 'pending_remainder',
+            'filled_qty': rec.get('booked_qty', 0.0),
+            'remaining_qty': rec['qty'] - rec.get('booked_qty', 0.0),
+            'escalate': escalation_due(rec, now)}
+
+
 def exits_cmd(execute=False):
     """Check every position against the live exit rules (V-A: no Chandelier).
 
@@ -611,7 +972,16 @@ def exits_cmd(execute=False):
     positions = state.get('positions', {})
     bars_by_symbol = {sym: bars(sym, 30) for sym in positions}
     decisions, updates = evaluate_exits(positions, bars_by_symbol)
-    changed = False
+    # Persist decided exits before anything else (issue #136): the
+    # record in state.json is what carries a close-based decision
+    # through an outage past the next close, and what makes execution
+    # idempotent. This happens even without --execute — recording the
+    # decision when made is the point.
+    pending_before = json.dumps(state.get('pending_exits', {}),
+                                sort_keys=True)
+    decisions = reconcile_pending_exits(state, decisions)
+    changed = json.dumps(state.get('pending_exits', {}),
+                         sort_keys=True) != pending_before
     for sym, upd in updates:
         pos = state['positions'].get(sym)
         if pos is None:
@@ -641,9 +1011,26 @@ def exits_cmd(execute=False):
         for d in decisions:
             if d['action'] != 'EXIT':
                 continue
-            res = place_order(d['symbol'], 'sell', qty=d['qty'])
+            # Per-symbol isolation (issue #136 review): one symbol's
+            # connectivity/API failure must not stop the remaining
+            # exits from executing. execute_pending_exit handles its
+            # own lookup/submit failures; this is the backstop.
+            try:
+                res = execute_pending_exit(d['symbol'])
+            except (SystemExit, urllib.error.URLError, TimeoutError,
+                    OSError) as e:
+                print(json.dumps({'symbol': d['symbol'],
+                                  'status': 'pending_ambiguous',
+                                  'error': str(e)[:200]}))
+                print(f"  ESCALATE: {d['symbol']} exit unfilled — "
+                      f"see pending_exits attempts in state.json")
+                continue
             print(json.dumps(res))
-            if d['reason'] in ('STOP-ATR', 'STOP-ATR-GAP'):
+            if res.get('escalate'):
+                print(f"  ESCALATE: {d['symbol']} exit unfilled — "
+                      f"see pending_exits attempts in state.json")
+            if res['status'] == 'filled' \
+                    and d['reason'] in ('STOP-ATR', 'STOP-ATR-GAP'):
                 rec = record_atr_stop(d['symbol'], d['date'])
                 print(f"  bench: {d['symbol']} {rec['stops']} ATR stop(s) "
                       f"this week"
