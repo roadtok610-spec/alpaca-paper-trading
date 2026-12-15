@@ -507,6 +507,51 @@ def simulate(cache):
             'last_close': last_close}
 
 
+def _pin178(record, checks):
+    """Issue #178 date-pin for record-only report prose.
+
+    The prose this guards quotes the recorded Dec 2026 run; it is not
+    regenerated from the current inputs. Each check is
+    (name, actual, recorded, tolerance), tolerance None for exact
+    values. Dollar tolerances are $0.10, not $0.01: several recorded
+    prose figures already differ by a few cents from the generated
+    tables (per-trade rounding in the original write-up). A re-run
+    whose computed stats no longer match the recorded ones fails
+    loudly here instead of emitting stale conclusions; matching
+    inputs emit the prose byte-identically.
+    """
+    for name, actual, recorded, tol in checks:
+        ok = (actual == recorded if tol is None
+              else actual is not None
+              and abs(actual - recorded) <= tol)
+        if not ok:
+            raise AssertionError(
+                f'issue #178 pinned record mismatch [{record}]: '
+                f'{name}={actual!r} != recorded {recorded!r} '
+                f'(tolerance {tol!r}); the dated prose for this '
+                f'record must be updated or removed before '
+                f're-running on different inputs')
+
+
+def _held_across_named_gaps178(closed, positions):
+    """Positions held across the split paragraph's named untouched
+    gaps (SNAP 2024-02-07, SMCI 2024-10-30). The paragraph's
+    31-splits / 35-gaps counts come from adjust_splits.py's manifest,
+    which write_report does not receive, so they carry no computable
+    check here; the section heading dates that record instead
+    (issue #178). The 'no simulated position was held across any of
+    those' claim is checked for the two named gaps."""
+    n = 0
+    for sym, gap in (('SNAP', '2024-02-07'), ('SMCI', '2024-10-30')):
+        n += sum(1 for c in closed if c['sym'] == sym
+                 and c['entry_date'] < gap <= c['exit_date'])
+        pos = positions.get(sym)
+        if pos is not None and pos.get('entry_date') \
+                and pos['entry_date'] < gap:
+            n += 1
+    return n
+
+
 def write_report(res, cache):
     closed = res['closed']
     events = res['events']
@@ -562,6 +607,15 @@ def write_report(res, cache):
                          pos['qty'] * lc, pos['realized']))
 
     n_universe = len([s for s in cache['symbols'] if s != 'SPY'])
+    # Issue #178: the intro's baseline comparator figures are the
+    # recorded Dec 2026 baseline run, not computed by this generator;
+    # pin the window and the one comparator figure this run does
+    # compute (SPY, same window) so a different-window re-run fails.
+    _pin178('plus5 intro baseline comparator, Dec 2026', [
+        ('SIM_START', SIM_START, '2024-01-01', None),
+        ('SIM_END', SIM_END, '2026-12-04', None),
+        ('spy_ret', res['spy_ret'], 0.5420, 0.0001),
+    ])
     lines = []
     lines.append('# Walk-forward simulation — ATR risk shell + +5% take-profit (combined), '
                  'Jan 1 2024 to Dec 4 2026')
@@ -703,7 +757,7 @@ def write_report(res, cache):
                  'sample, not a verdict. Do not tune thresholds on this '
                  'window to make the number look better.')
     lines.append('')
-    lines.append('## First run (unadjusted data) — the split artifact, fixed')
+    lines.append('## First run (unadjusted data, Dec 2026) — the split artifact, fixed')
     lines.append('')
     lines.append('The first run of this simulation used Alpaca bars as '
                  'returned, which are NOT adjusted for splits. It reported '
@@ -715,6 +769,10 @@ def write_report(res, cache):
                  'split (ORLY 15:1 on 2025-06-10, WRB 3:2 on 2024-07-11). '
                  'The "gap" was the split, not a market move.')
     lines.append('')
+    _pin178('plus5 split-adjust paragraph, Dec 2026', [
+        ('held_across_named_gaps',
+         _held_across_named_gaps178(closed, res['positions']), 0, None),
+    ])
     lines.append('`adjust_splits.py` detects splits mechanically '
                  '(overnight open/prev-close within 3% of a standard split '
                  'ratio) and adjusts all earlier bars. It found and fixed '
@@ -731,6 +789,20 @@ def write_report(res, cache):
                  'it has the same exposure: a split in a held name looks '
                  'like a -90% gap to the live stop check.')
     lines.append('')
+    # Issue #178: this section quotes the recorded Dec 2026
+    # baseline run (positions, realized record, 2025 freeze); none of
+    # it is computed by this generator, so pin the window and the
+    # same-window SPY figure this run does compute.
+    _pin178('plus5 baseline context, Dec 2026', [
+        ('SIM_START', SIM_START, '2024-01-01', None),
+        ('SIM_END', SIM_END, '2026-12-04', None),
+        ('spy_ret', res['spy_ret'], 0.5420, 0.0001),
+        # Report-identity checks: this section is part of the
+        # recorded Dec 2026 report, so a different combined run
+        # must not carry it either.
+        ('n_closed', len(closed), 776, None),
+        ('end_val', end_val, 2352.83, 0.10),
+    ])
     lines.append('## Baseline context — the +19.40% headline from the original test')
     lines.append('')
     lines.append('The +19.40% is mostly UNREALIZED: four positions bought '
@@ -750,6 +822,62 @@ def write_report(res, cache):
                  'score.')
     lines.append('')
     lines.append('')  # double blank: matches committed Dec 5 file
+    # Issue #178: the verdict bullets below quote the recorded
+    # Dec 5, 2026 combined run; assert the computed stats they cite
+    # (shell-only comparator figures are not computed here and ride
+    # on the same window pin as the baseline context above).
+    _tp5 = [c for c in closed if c['reason'] == 'TP5']
+    _holds = sorted(
+        (datetime.date.fromisoformat(c['exit_date'])
+         - datetime.date.fromisoformat(c['entry_date'])).days
+        for c in _tp5)
+    _by_reason = {}
+    for c in closed:
+        _by_reason[c['reason']] = (_by_reason.get(c['reason'], 0.0)
+                                   + c['realized'])
+    _rblx = [c['realized'] for c in closed if c['sym'] == 'RBLX']
+    _pin178('plus5 verdict, Dec 5 2026', [
+        ('end_val', end_val, 2352.83, 0.10),
+        ('total_return', vd['total_return'], 0.1764, 0.0001),
+        ('pf', pf, 1.05, 0.01),
+        ('win_rate', win_rate, 0.473, 0.001),
+        ('n_wins', len(wins), 367, None),
+        ('n_closed', len(closed), 776, None),
+        ('realized', vd['realized'], 326.74, 0.10),
+        ('2024_realized', years['2024']['realized'], -145.12, 0.10),
+        ('2025_realized', years['2025']['realized'], 282.17, 0.10),
+        ('2026_realized', years['2026']['realized'], 189.64, 0.10),
+        ('n_open', len(open_pos), 8, None),
+        ('unrealized', vd['unrealized'], 26.09, 0.10),
+        ('tp5_exits', len(_tp5), 355, None),
+        ('tp5_all_winners', all(c['realized'] > 0 for c in _tp5),
+         True, None),
+        ('tp5_realized', _by_reason.get('TP5'), 6484.34, 0.10),
+        ('tp5_median_hold_days',
+         _holds[len(_holds) // 2] if _holds else None, 5, None),
+        ('tp5_mean_hold_days',
+         sum(_holds) / len(_holds) if _holds else None, 6.9, 0.1),
+        ('chand_realized',
+         _by_reason.get('CHAND', 0.0) + _by_reason.get('CHAND-GAP', 0.0),
+         -2621.62, 0.10),
+        ('atr_stop_realized',
+         _by_reason.get('STOP-ATR', 0.0)
+         + _by_reason.get('STOP-ATR-GAP', 0.0), -3238.18, 0.10),
+        ('time_stop_realized',
+         _by_reason.get('TIME-10', 0.0) + _by_reason.get('TIME-21', 0.0),
+         -297.80, 0.10),
+        ('nongap_atr_stops',
+         sum(1 for c in closed if c['reason'] == 'STOP-ATR'), 95, None),
+        ('nongap_atr_stop_realized', _by_reason.get('STOP-ATR'),
+         -1900.00, 0.10),
+        ('max_dd', res['max_dd'], -0.2747, 0.0001),
+        ('worst_sym', worst[0]['sym'] if worst else None, 'FDX', None),
+        ('worst_realized', worst[0]['realized'] if worst else None,
+         -82.37, 0.10),
+        ('worst_r', worst[0]['R'] if worst else None, -4.12, 0.01),
+        ('rblx_worst_realized', min(_rblx) if _rblx else None,
+         -65.97, 0.10),
+    ])
     lines.append('## Verdict — combined vs shell-only (added Dec 5, 2026, after the run)')
     lines.append('')
     lines.append('- Combined: $2,000 -> $2,352.83 (+17.64%), profit factor 1.05, win rate '
@@ -774,9 +902,10 @@ def write_report(res, cache):
                  'live bot sizes ~$250/position with a fixed 5% stop, so this tests the '
                  'rule combination, not the live sizing.')
     lines.append('- Still score-only (no news gate), still today\'s S&P 500 applied to the '
-                 'past (survivorship bias), still one 3-year window. Nothing live has '
-                 'changed: the live bot still runs the fixed 5% stop + 5% take-profit; '
-                 'wiring the ATR shell in means implementing ATR sizing, the Chandelier '
+                 'past (survivorship bias), still one 3-year window. As of Dec 5, 2026, '
+                 'nothing live had changed: the live bot then still ran the fixed 5% '
+                 'stop + 5% take-profit; wiring the ATR shell in means implementing '
+                 'ATR sizing, the Chandelier '
                  'and the time stops in trade.py.')
     text = '\n'.join(lines)
     with open(REPORT, 'w') as f:

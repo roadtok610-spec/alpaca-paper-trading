@@ -72,6 +72,28 @@ def reason_table(res):
     return '\n'.join(lines)
 
 
+def _assert_hist_pins(s_d1, s_va):
+    """HIST date-pin (issue #178): the '222 CHAND + 93 CHAND-GAP exits
+    removed' prose appended below is the record of the Dec 6, 2026
+    run, not a template. Assert the computed exit counts it cites
+    still match that record; a re-run on different inputs fails loudly
+    here instead of emitting stale conclusions. Output is unchanged
+    when they match. (The V-A $0.00-by-construction half is already
+    asserted in main.)"""
+    def pin(cond, what):
+        assert cond, ('HIST pin (Dec 6, 2026 issue #8 record): ' + what)
+
+    pin(s_d1['by_reason'].get('CHAND', 0) == 222,
+        f"D1 CHAND exits {s_d1['by_reason'].get('CHAND', 0)} != "
+        'recorded 222')
+    pin(s_d1['by_reason'].get('CHAND-GAP', 0) == 93,
+        f"D1 CHAND-GAP exits {s_d1['by_reason'].get('CHAND-GAP', 0)} "
+        '!= recorded 93')
+    pin(s_va['by_reason'].get('CHAND', 0) == 0
+        and s_va['by_reason'].get('CHAND-GAP', 0) == 0,
+        'V-A removes all Chandelier exits ($0.00 by construction)')
+
+
 def main():
     with open(bw.CACHE) as f:
         cache = json.load(f)
@@ -102,6 +124,7 @@ def main():
     assert s_va['by_reason'].get('CHAND', 0) == 0, 'V-A still has CHAND exits'
     assert s_va['by_reason'].get('CHAND-GAP', 0) == 0, \
         'V-A still has CHAND-GAP exits'
+    _assert_hist_pins(s_d1, s_va)
 
     bw.log('V-B: stop 3xATR ...')
     vb = bw.simulate(pre, bw.SIM_START, bw.SIM_END, skip_over_cap=True,

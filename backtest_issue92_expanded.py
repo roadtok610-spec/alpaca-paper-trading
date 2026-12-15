@@ -58,6 +58,7 @@ import hashlib
 import inspect
 import json
 import os
+import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -257,57 +258,197 @@ def screen_bullet_from_args(args):
         **{k: v for k, v in figures.items() if v is not None})
 
 
-def main(argv=None):
-    args = parse_args(argv)
+# Issue #178: verdict wording and report prose are built from
+# their figures. Helper defaults are the recorded #92 selection
+# (the driver does not re-select the slice or re-measure spreads),
+# so a plain re-run reproduces the committed report; different
+# figures recompute/flip the wording. Where the driver knows a
+# figure (cache/slice sizes, slice bar counts, summaries), main()
+# passes the computed value.
 
-    slice_syms = load_slice(SLICE_FILE)
-    slice_set = set(slice_syms)
-    log(f'slice: {len(slice_set)} symbols')
+def verdict_and_why(slice_net, pf_gap, exp_pf, base_pf):
+    """Pre-registered verdict + why. Issue #178: the DEGRADE why
+    names only the disjunct(s) that actually hold — the rule is an
+    OR, so asserting both when one holds misstates the evidence."""
+    if slice_net >= 0 and pf_gap >= -0.05:
+        return 'HOLD', (f"slice-name trades net ${slice_net:+,.2f} "
+                        f"(>= $0) and expanded D1 pf_net "
+                        f"{exp_pf:.2f} is within 0.05 of "
+                        f"baseline {base_pf:.2f}")
+    if slice_net < -100 or pf_gap < -0.10:
+        net_clause = (f"slice-name trades net ${slice_net:+,.2f} "
+                      f"(< -$100)")
+        pf_clause = (f"expanded D1 pf_net {exp_pf:.2f} is more "
+                     f"than 0.10 below baseline {base_pf:.2f}")
+        if slice_net < -100 and pf_gap < -0.10:
+            why = f"{net_clause} or {pf_clause}"
+        elif slice_net < -100:
+            why = (f"{net_clause}; expanded D1 pf_net {exp_pf:.2f} "
+                   f"is not more than 0.10 below baseline "
+                   f"{base_pf:.2f} (gap {pf_gap:+.2f})")
+        else:
+            why = (f"{pf_clause} (gap {pf_gap:+.2f}); slice-name "
+                   f"trades net ${slice_net:+,.2f} is not below "
+                   f"-$100")
+        return 'DEGRADE', why
+    return 'MIXED', (f"slice-name trades net ${slice_net:+,.2f}; "
+                     f"expanded D1 pf_net {exp_pf:.2f} vs "
+                     f"baseline {base_pf:.2f} (gap {pf_gap:+.2f})")
 
-    base, _ = run_cache(BASELINE_CACHE, BASELINE_DB, set(), 'baseline')
-    exp, _ = run_cache(EXPANDED_CACHE, EXPANDED_DB, slice_set, 'expanded')
 
+def slice_character_line(slice_n=200, adv_max_m=558.6,
+                         adv_min_m=109.3, floor_m=5.0,
+                         floor_failed=23, floor_tested=977,
+                         candidates=983, no_bars=6, passed=954,
+                         half_spread_bp=15.0,
+                         measured_half_spread_bp=None):
+    """Slice-character paragraph. The recorded paragraph is
+    emitted only for the exact recorded selection figures; other
+    figures get wording computed from them (floor-binds strength
+    from the failed share, conservatism from a measured spread
+    when given, else from how far the kept ADV range sits above
+    the floor)."""
+    recorded = (200, 558.6, 109.3, 5.0, 23, 977, 983, 6, 954, 15.0,
+                None)
+    if (slice_n, adv_max_m, adv_min_m, floor_m, floor_failed,
+            floor_tested, candidates, no_bars, passed,
+            half_spread_bp,
+            measured_half_spread_bp) == recorded:
+        return ('The slice is the 200 most liquid S&P MidCap 400 / '
+                'S&P SmallCap 600 names: kept dollar-ADV range '
+                '$558.6M down to $109.3M/day. That is the liquid end '
+                'of mid-caps, not the thin tail — the $5M floor barely '
+                'binds (23 of the 977 floor-tested candidates failed '
+                'it (983 candidates in total; 6 had no usable bars '
+                'and were excluded before the floor test, 954 '
+                'passed)). The 15bp '
+                'small-cap half-spread is therefore conservative for '
+                'these names: their true spreads are likely tighter. '
+                'A later slice reaching down the ladder (the $5–50M '
+                'ADV band) would test the niche-news thesis more '
+                'directly, but it needs wider spreads and a gap-risk '
+                'read first — filed as follow-up issue #101, not '
+                'decided here.')
+    if adv_min_m >= 10.0 * floor_m:
+        liquid = ('That is the liquid end of mid-caps, not the '
+                  'thin tail')
+    elif adv_min_m > floor_m:
+        liquid = 'That reaches toward the thin tail of mid-caps'
+    else:
+        liquid = 'That is the thin tail of mid-caps'
+    failed_share = (floor_failed / floor_tested) if floor_tested else 0.0
+    if failed_share < 0.05:
+        binds = 'barely binds'
+    elif failed_share < 0.20:
+        binds = 'binds for a minority of candidates'
+    else:
+        binds = 'binds materially'
+    if measured_half_spread_bp is not None:
+        if measured_half_spread_bp < half_spread_bp:
+            spread_clause = (
+                f'The {half_spread_bp:g}bp small-cap half-spread is '
+                f'therefore conservative for these names: measured '
+                f'spreads ({measured_half_spread_bp:g}bp half) are '
+                f'tighter.')
+        elif measured_half_spread_bp > half_spread_bp:
+            spread_clause = (
+                f'The {half_spread_bp:g}bp small-cap half-spread is '
+                f'therefore NOT conservative for these names: '
+                f'measured spreads ({measured_half_spread_bp:g}bp '
+                f'half) are wider, so their true spreads are likely '
+                f'wider than assumed.')
+        else:
+            spread_clause = (
+                f'The {half_spread_bp:g}bp small-cap half-spread '
+                f'matches the measured spread for these names '
+                f'({measured_half_spread_bp:g}bp half).')
+    elif adv_min_m >= 10.0 * floor_m:
+        spread_clause = (
+            f'The {half_spread_bp:g}bp small-cap half-spread is '
+            f'therefore conservative for these names: their true '
+            f'spreads are likely tighter.')
+    else:
+        spread_clause = (
+            f'The {half_spread_bp:g}bp small-cap half-spread '
+            f'cannot be called conservative for these names on ADV '
+            f'alone: the kept range reaches ${adv_min_m:.1f}M/day, '
+            f'close to the ${floor_m:g}M floor, and no measured '
+            f'spread is recorded here.')
+    return (f'The slice is the {slice_n} most liquid S&P MidCap 400 '
+            f'/ S&P SmallCap 600 names: kept dollar-ADV range '
+            f'${adv_max_m:.1f}M down to ${adv_min_m:.1f}M/day. '
+            f'{liquid} — the ${floor_m:g}M floor {binds} '
+            f'({floor_failed} of the {floor_tested} floor-tested '
+            f'candidates failed it ({candidates} candidates in '
+            f'total; {no_bars} had no usable bars and were excluded '
+            f'before the floor test, {passed} passed)). '
+            f'{spread_clause} A later slice reaching down the '
+            f'ladder (the $5–50M ADV band) would test the '
+            f'niche-news thesis more directly, but it needs wider '
+            f'spreads and a gap-risk read first — filed as '
+            f'follow-up issue #101, not decided here.')
+
+
+RECORDED_RATIO_NEAR_GAPS = (('BILL', '2025-02-07'),
+                            ('CORT', '2024-01-02'),
+                            ('GME', '2024-05-13'),
+                            ('HIMS', '2026-03-09'))
+
+
+def bars_bullet(gaps=RECORDED_RATIO_NEAR_GAPS,
+                slice_bar_counts=(373, 776, 776)):
+    """Method-notes bars bullet, built from the gap list and the
+    slice bar counts (main computes the counts from the expanded
+    cache; the gap list is the recorded fetch finding)."""
+    head = (f'- Bars: split-adjusted Alpaca, 2023-11-01 → '
+            f'{SIM_END}, merged into both caches; ')
+    if gaps:
+        named = ', '.join(f'{sym} {date}' for sym, date in gaps)
+        gap_clause = (f'{len(gaps)} ratio-near gaps found in the '
+                      f'already-adjusted bars ({named}) — real '
+                      f'moves, left untouched.')
+    elif gaps is None:
+        gap_clause = ('ratio-near gap count not recorded by this '
+                      'driver for this slice.')
+    else:
+        gap_clause = ('no ratio-near gaps found in the '
+                      'already-adjusted bars.')
+    if slice_bar_counts is None:
+        return head + gap_clause
+    lo, med, hi = slice_bar_counts
+    return (head + gap_clause + f' Slice bars min/median/max: '
+            f'{lo:g}/{med:g}/{hi:g}.')
+
+
+def build_report_lines(base, exp, dec, dec_gross, verdict,
+                       verdict_why, screen_bullet, universe_n=521,
+                       slice_n=200, expanded_symbols=722,
+                       expanded_bars=556695,
+                       recorded_selection=True, slice_stats=None,
+                       slice_bar_counts=(373, 776, 776)):
+    """Report lines for the #92 comparison (pure). Counts come
+    from the caller; the recorded selection figures/gap list are
+    emitted only when recorded_selection says this run's slice is
+    the recorded one (main checks the slice size)."""
     d1_base = base[('D1', 'crypto-model')]
     d1_exp = exp[('D1', 'smallcap-model')]
     d1_exp_crypto = exp[('D1', 'crypto-model')]
-    dec = decompose(exp[('D1', 'res-smallcap')], slice_set)
-    dec_gross = decompose(exp[('D1', 'res')], slice_set)
-
-    # Pre-registered verdict (see module docstring).
-    slice_net = dec['slice']['net']
-    pf_gap = d1_exp['pf_net'] - d1_base['pf_net']
-    if slice_net >= 0 and pf_gap >= -0.05:
-        verdict = 'HOLD'
-        verdict_why = (f"slice-name trades net ${slice_net:+,.2f} "
-                       f"(>= $0) and expanded D1 pf_net "
-                       f"{d1_exp['pf_net']:.2f} is within 0.05 of "
-                       f"baseline {d1_base['pf_net']:.2f}")
-    elif slice_net < -100 or pf_gap < -0.10:
-        verdict = 'DEGRADE'
-        verdict_why = (f"slice-name trades net ${slice_net:+,.2f} "
-                       f"(< -$100) or expanded D1 pf_net "
-                       f"{d1_exp['pf_net']:.2f} is more than 0.10 below "
-                       f"baseline {d1_base['pf_net']:.2f}")
-    else:
-        verdict = 'MIXED'
-        verdict_why = (f"slice-name trades net ${slice_net:+,.2f}; "
-                       f"expanded D1 pf_net {d1_exp['pf_net']:.2f} vs "
-                       f"baseline {d1_base['pf_net']:.2f} "
-                       f"(gap {pf_gap:+.2f})")
-
     lines = []
     lines.append('# Issue #92 — expanded-universe walk-forward comparison')
     lines.append('')
-    lines.append('Baseline: 521-name universe (S&P 500 + extras), '
-                 'bars_cache_2024_2026_adj.json at sha256 '
-                 f'`{BASELINE_SHA256[:12]}…` (pristine, manifest-checked).')
-    lines.append('Expanded: baseline + the 200-name small/mid-cap slice '
-                 '(universe_smallcap.txt), 722 symbols, 556,695 bars.')
-    lines.append('Window: 2024-01-01 → 2026-12-04, $2,000 flat, live '
-                 'V-A rules (Chandelier removed). Score-only entries — '
-                 'the V2 news-gated variant is not run: the news cache '
-                 'has no coverage for the new names and unknown '
-                 '(date, symbol) counts as a veto.')
+    lines.append(f'Baseline: {universe_n}-name universe (S&P 500 + '
+                 f'extras), bars_cache_2024_2026_adj.json at sha256 '
+                 f'`{BASELINE_SHA256[:12]}…` (pristine, '
+                 f'manifest-checked).')
+    lines.append(f'Expanded: baseline + the {slice_n}-name '
+                 f'small/mid-cap slice (universe_smallcap.txt), '
+                 f'{expanded_symbols} symbols, '
+                 f'{expanded_bars:,} bars.')
+    lines.append(f'Window: {SIM_START} → {SIM_END}, $2,000 flat, '
+                 f'live V-A rules (Chandelier removed). Score-only '
+                 f'entries — the V2 news-gated variant is not run: '
+                 f'the news cache has no coverage for the new names '
+                 f'and unknown (date, symbol) counts as a veto.')
     lines.append('')
     lines.append('## Verdict: %s' % verdict)
     lines.append('')
@@ -319,12 +460,17 @@ def main(argv=None):
                  'Realized (net) | PF (net) | Win rate | Buys | '
                  'Closed | Max DD |')
     lines.append('|---|---|---|---|---|---|---|---|---|---|')
-    lines.append(_row('Baseline, crypto model (1.5bp crypto / 5bp eq)',
-                      d1_base))
-    lines.append(_row('Expanded, crypto model (slice at 5bp — '
-                      'universe effect only)', d1_exp_crypto))
-    lines.append(_row('Expanded, small-cap model (slice at 15bp — '
-                      'honest costs)', d1_exp))
+    lines.append(_row(
+        'Baseline, crypto model (%gbp crypto / %gbp eq)'
+        % (CRYPTO_SPREAD_MODEL.crypto_half_spread_bps,
+           CRYPTO_SPREAD_MODEL.half_spread_bps), d1_base))
+    lines.append(_row(
+        'Expanded, crypto model (slice at %gbp — universe effect '
+        'only)' % CRYPTO_SPREAD_MODEL.smallcap_half_spread_bps,
+        d1_exp_crypto))
+    lines.append(_row(
+        'Expanded, small-cap model (slice at %gbp — honest costs)'
+        % SMALLCAP_SPREAD_MODEL.smallcap_half_spread_bps, d1_exp))
     lines.append('')
     lines.append('## V1 (live rules — shrink over-cap buys)')
     lines.append('')
@@ -362,40 +508,85 @@ def main(argv=None):
     lines.append('')
     lines.append('## Slice character')
     lines.append('')
-    lines.append('The slice is the 200 most liquid S&P MidCap 400 / '
-                 'S&P SmallCap 600 names: kept dollar-ADV range '
-                 '$558.6M down to $109.3M/day. That is the liquid end '
-                 'of mid-caps, not the thin tail — the $5M floor barely '
-                 'binds (23 of the 977 floor-tested candidates failed '
-                 'it (983 candidates in total; 6 had no usable bars '
-                 'and were excluded before the floor test, 954 '
-                 'passed)). The 15bp '
-                 'small-cap half-spread is therefore conservative for '
-                 'these names: their true spreads are likely tighter. '
-                 'A later slice reaching down the ladder (the $5–50M '
-                 'ADV band) would test the niche-news thesis more '
-                 'directly, but it needs wider spreads and a gap-risk '
-                 'read first — filed as follow-up issue #101, not '
-                 'decided here.')
+    if recorded_selection:
+        lines.append(slice_character_line(
+            slice_n=slice_n,
+            half_spread_bp=(
+                SMALLCAP_SPREAD_MODEL.smallcap_half_spread_bps),
+            **(slice_stats or {})))
+    else:
+        lines.append(
+            'Slice selection figures for this slice were not '
+            'recorded by this driver (the recorded figures describe '
+            'the original slice); re-run the selection before '
+            'quoting a kept ADV range or candidate counts for it.')
     lines.append('')
     lines.append('## Method notes')
     lines.append('')
-    lines.append('- Selection: fetch_smallcap_slice.py (Wikipedia S&P '
-                 '400/600 lists, dedupe, $5.00 / $5M floor, top 200 by '
-                 'dollar ADV). Selection is deterministic: the '
-                 '--select-only run and the full run picked the same 200.')
+    selection = ('- Selection: fetch_smallcap_slice.py (Wikipedia '
+                 'S&P 400/600 lists, dedupe, $5.00 / $5M floor, '
+                 f'top {slice_n} by dollar ADV).')
+    if recorded_selection:
+        # Determinism was verified for the recorded selection only.
+        selection += (' Selection is deterministic: the '
+                      '--select-only run and the full run picked '
+                      f'the same {slice_n}.')
+    lines.append(selection)
     lines.append(SURVIVORSHIP_BULLET)
-    lines.append('- Bars: split-adjusted Alpaca, 2023-11-01 → 2026-12-04, '
-                 'merged into both caches; 4 ratio-near gaps found in '
-                 'the already-adjusted bars (BILL 2025-02-07, CORT '
-                 '2024-01-02, GME 2024-05-13, HIMS 2026-03-09) — real '
-                 'moves, left untouched. Slice bars min/median/max: '
-                 '373/776/776.')
+    lines.append(bars_bullet(
+        gaps=(RECORDED_RATIO_NEAR_GAPS if recorded_selection
+              else None),
+        slice_bar_counts=slice_bar_counts))
     lines.append('- Costs are a diagnostic overlay: they change no fill, '
                  'no cash balance and no gross realized P&L, so the '
                  'gross runs reproduce their controls exactly.')
-    lines.append(screen_bullet_from_args(args))
+    lines.append(screen_bullet)
     lines.append('')
+    return lines
+
+
+def main(argv=None):
+    args = parse_args(argv)
+
+    slice_syms = load_slice(SLICE_FILE)
+    slice_set = set(slice_syms)
+    log(f'slice: {len(slice_set)} symbols')
+
+    base, base_cache = run_cache(BASELINE_CACHE, BASELINE_DB, set(),
+                                 'baseline')
+    exp, exp_cache = run_cache(EXPANDED_CACHE, EXPANDED_DB, slice_set,
+                               'expanded')
+
+    d1_base = base[('D1', 'crypto-model')]
+    d1_exp = exp[('D1', 'smallcap-model')]
+    dec = decompose(exp[('D1', 'res-smallcap')], slice_set)
+    dec_gross = decompose(exp[('D1', 'res')], slice_set)
+
+    # Pre-registered verdict (see module docstring).
+    slice_net = dec['slice']['net']
+    pf_gap = d1_exp['pf_net'] - d1_base['pf_net']
+    verdict, verdict_why = verdict_and_why(
+        slice_net, pf_gap, d1_exp['pf_net'], d1_base['pf_net'])
+
+    slice_bar_counts = [len(exp_cache['symbols'][s])
+                        for s in slice_set
+                        if s in exp_cache['symbols']]
+    lines = build_report_lines(
+        base, exp, dec, dec_gross, verdict, verdict_why,
+        screen_bullet_from_args(args),
+        # Universe names exclude the SPY benchmark symbol the cache
+        # carries on top of universe.txt.
+        universe_n=(len(base_cache['symbols'])
+                    - (1 if 'SPY' in base_cache['symbols'] else 0)),
+        slice_n=len(slice_set),
+        expanded_symbols=len(exp_cache['symbols']),
+        expanded_bars=sum(len(bars)
+                          for bars in exp_cache['symbols'].values()),
+        recorded_selection=(len(slice_set) == 200),
+        slice_bar_counts=((min(slice_bar_counts),
+                           statistics.median(slice_bar_counts),
+                           max(slice_bar_counts))
+                          if slice_bar_counts else None))
     with open(args.report, 'w') as f:
         f.write('\n'.join(lines))
     log(f'report written to {args.report}')

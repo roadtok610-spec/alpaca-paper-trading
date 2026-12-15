@@ -121,6 +121,114 @@ def by_year_lines(res):
     return out
 
 
+# Issue #178: report conclusions below are built from their inputs
+# (the actual trade logs, the detected-splits record, the overlap
+# check figures) instead of asserting the recorded outcome.
+
+def overlap_clause(symbols=('AAPL', 'MSFT', 'SPY'),
+                   overlap_days=776, max_raw_diff=None,
+                   max_adj_diff=None):
+    """Tiingo/Alpaca overlap-verification clause. Defaults are the
+    recorded live check (fetch_tiingo.py --verify, which needs the
+    Tiingo token and so is not re-run by simulate()); pass a fresh
+    check's figures and the passes/agree-to-the-cent wording is
+    recomputed against verify_overlap's $0.01 threshold. A diff of
+    None means the recorded pass (both diffs under a cent)."""
+    if isinstance(overlap_days, dict):
+        days = [overlap_days[s] for s in symbols]
+    else:
+        days = [overlap_days] * len(symbols)
+    if len(set(days)) == 1:
+        days_clause = '%d overlap days each' % days[0]
+    else:
+        days_clause = ', '.join(
+            '%s %d overlap days' % (s, d)
+            for s, d in zip(symbols, days))
+    diffs = [d for d in (max_raw_diff, max_adj_diff)
+             if d is not None]
+    if days and min(days) > 0 and all(d < 0.01 for d in diffs):
+        return ('overlap verification passes (%s, %s, raw and '
+                'adjusted closes agree to the cent)'
+                % ('/'.join(symbols), days_clause))
+    return ('overlap verification does NOT pass (%s, %s, max raw '
+            'diff %s, max adjusted diff %s — at or above the $0.01 '
+            'cent threshold, or no overlap)'
+            % ('/'.join(symbols), days_clause,
+               ('$%.4f' % max_raw_diff)
+               if max_raw_diff is not None else 'unrecorded',
+               ('$%.4f' % max_adj_diff)
+               if max_adj_diff is not None else 'unrecorded'))
+
+
+def exe_seam_line(runs, seam_date='2020-04-15'):
+    """Ticker-reuse limitation bullet, with the held-across-the-
+    jump claim checked against the actual runs (issue #178).
+    runs is an iterable of (label, simulate-result) pairs; a
+    position counts as held across the seam when it was entered
+    before seam_date and exited on/after it (or is still open)."""
+    spanning = []
+    for label, res in runs:
+        for c in res.get('closed', []):
+            if (c['sym'] == 'EXE'
+                    and c['entry_date'] < seam_date <= c['exit_date']):
+                spanning.append('%s %s→%s' % (label, c['entry_date'],
+                                              c['exit_date']))
+        pos = res.get('positions', {}).get('EXE')
+        if pos is not None and pos['entry_date'] < seam_date:
+            spanning.append('%s %s→open' % (label,
+                                            pos['entry_date']))
+    head = ('- Ticker reuse: EXE stitches two different companies '
+            '— ~$0.15 penny-stock bars (100M+ volume) before Apr '
+            '15, 2020, then ~$19 after a 147x overnight jump, plus '
+            'zero-volume flat $11.85 bars Feb 1-9, 2021. ')
+    tail = (' — but any symbol-level analysis on EXE, or on other '
+            'reused tickers, must treat the seam as a break, not a '
+            'price move.')
+    if not spanning:
+        return (head + 'No position was held across the jump in '
+                'either run (checked in the trade logs), so '
+                'realized P&L is unaffected' + tail)
+    return (head + 'A position WAS held across the jump (checked '
+            'in the trade logs: %s), so realized P&L IS affected '
+            'by the seam and the EXE contribution must not be '
+            'trusted' % ', '.join(spanning) + tail)
+
+
+def splits_line(splits):
+    """Split-adjustments bullet; the GE parenthetical is emitted
+    only when that split is in the detected record."""
+    ge = any(s.get('symbol') == 'GE' and s.get('date') == '2021-08-02'
+             and s.get('ratio') == 8 for s in splits)
+    if ge:
+        return ('- %d splits detected and adjusted (including GE '
+                '1:8 reverse split 2021-08-02 — the ratio list '
+                'gained 8 and 1/8 for this cache; see '
+                '`adjust_splits.py`).' % len(splits))
+    return ('- %d splits detected and adjusted (see '
+            '`adjust_splits.py`).' % len(splits))
+
+
+def sqlite_line(db_exists):
+    """SQLite limitation bullet, gated on whether bars.db is
+    actually present (its presence alone does not prove it was
+    built from the 2016 cache)."""
+    if not db_exists:
+        return ('- SQLite: the 2016 cache has not been built into '
+                '`bars.db` yet — that step runs after this branch '
+                'rebases onto main (PR #56 layer): `python3 '
+                'cache_to_sqlite.py --cache '
+                'bars_cache_2016_2026_adj.json`. The JSON cache is '
+                'the source of truth and is cheap to re-fetch from '
+                'Alpaca.')
+    return ('- SQLite: `bars.db` exists in the worktree; whether '
+            'it was built from the 2016 cache is not checked by '
+            'this script — rebuild it with `python3 '
+            'cache_to_sqlite.py --cache '
+            'bars_cache_2016_2026_adj.json` if it predates that '
+            'cache. The JSON cache is the source of truth and is '
+            'cheap to re-fetch from Alpaca.')
+
+
 def universe_symbols(universe_path=None):
     """Universe symbols, in the same form as backtest_walkforward's
     fetch (one per line, comments skipped, plus SPY). Pure helper."""
@@ -206,9 +314,11 @@ def fetch():
     adjust()
 
 
-def simulate():
+def simulate(overlap=None):
     """Reproduce D1/V-A on the 2024-2026 slice, then run the full
-    2016-2026 window. Returns the report lines."""
+    2016-2026 window. Returns the report lines. overlap, when
+    given, is a dict of fresh fetch_tiingo --verify figures for
+    overlap_clause(); the default is the recorded check."""
     verify_or_exit(ADJ_CACHE, raw_path=RAW_CACHE, adj_path=ADJ_CACHE,
                    manifest_path=MANIFEST)
     with open(ADJ_CACHE) as f:
@@ -283,9 +393,8 @@ def simulate():
                  '3-year cache (Jan 2024-Dec 2026) covered a single regime '
                  'cycle; this extends the window to ~11 years. Phase 2 '
                  '(Tiingo pre-2016) is separate: '
-                 'see fetch_tiingo.py; overlap verification passes '
-                 '(AAPL/MSFT/SPY, 776 overlap days each, raw and adjusted '
-                 'closes agree to the cent).')
+                 'see fetch_tiingo.py; '
+                 + overlap_clause(**(overlap or {})) + '.')
     lines.append('')
     lines.append('## Cache')
     lines.append('')
@@ -309,11 +418,8 @@ def simulate():
     lines.append('')
     with open(DETECTED) as f:
         detected = json.load(f)
-    n_splits = len(detected['splits_adjusted'])
     gaps = detected['gaps_left_untouched']
-    lines.append('- %d splits detected and adjusted (including GE 1:8 '
-                 'reverse split 2021-08-02 — the ratio list gained 8 and '
-                 '1/8 for this cache; see `adjust_splits.py`).' % n_splits)
+    lines.append(splits_line(detected['splits_adjusted']))
     lines.append('- %d overnight gap events left untouched (not within 3%% '
                  'of a clean split ratio).' % len(gaps))
     extreme = [g for g in gaps
@@ -345,7 +451,7 @@ def simulate():
     lines.append(summary_row('D1', s_d1f))
     lines.append(summary_row('V-A (no Chandelier)', s_vaf))
     lines.append('')
-    lines.append('How to read this comparison: the full-window run starts '
+    lines.append(('How to read this comparison: the full-window run starts '
                  'in 2016 with $2,000, so its 2024-2026 trades are NOT the '
                  'same trades as the 3-year run (path dependence — '
                  'different cash and open positions by 2024). Do not '
@@ -354,10 +460,11 @@ def simulate():
                  'above is the validity check, not the by-year sums. What '
                  'the full window does test is whether the V-A adoption '
                  '(decided Dec 7 on the 3-year window, where V-A beat D1 '
-                 'by +$708 realized) still holds over eleven years and '
+                 'by +$%.0f realized) still holds over eleven years and '
                  'three more regimes. If the gap narrows or reverses '
                  'here, the adoption is not confirmed by the longer '
                  'window — it is a 3-year-window result.')
+                 % (VA_REALIZED - D1_REALIZED))
     lines.append('')
     lines.append('### D1 by exit year')
     lines.append('')
@@ -386,21 +493,10 @@ def simulate():
     lines.append('- Early-window scores need 25 bars of history: no '
                  'position can be entered before early Feb 2016 even '
                  'though the window opens Jan 4.')
-    lines.append('- Ticker reuse: EXE stitches two different companies — '
-                 '~$0.15 penny-stock bars (100M+ volume) before Apr 15, '
-                 '2020, then ~$19 after a 147x overnight jump, plus '
-                 'zero-volume flat $11.85 bars Feb 1-9, 2021. No position '
-                 'was held across the jump in either run (checked in the '
-                 'trade logs), so realized P&L is unaffected — but any '
-                 'symbol-level analysis on EXE, or on other reused '
-                 'tickers, must treat the seam as a break, not a price '
-                 'move.')
-    lines.append('- SQLite: the 2016 cache has not been built into '
-                 '`bars.db` yet — that step runs after this branch '
-                 'rebases onto main (PR #56 layer): `python3 '
-                 'cache_to_sqlite.py --cache '
-                 'bars_cache_2016_2026_adj.json`. The JSON cache is the '
-                 'source of truth and is cheap to re-fetch from Alpaca.')
+    lines.append(exe_seam_line((('D1', d1_full),
+                                ('V-A', va_full))))
+    lines.append(sqlite_line(
+        os.path.exists(os.path.join(HERE, 'bars.db'))))
     lines.append('')
     return lines
 

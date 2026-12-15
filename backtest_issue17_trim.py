@@ -71,7 +71,98 @@ def _fmt_share(share):
     return f'{share * 100:.1f}%' if share is not None else 'n/a (total <= 0)'
 
 
+def _assert_hist_pins(s, t10, trim_stats, results):
+    """HIST date-pin (issue #178): the question/baseline/verdict prose
+    in write_report is the record of the Dec 6, 2026 run (see the dated
+    report title), not a template. Assert the computed stats it cites
+    still match that record; a re-run on different inputs fails loudly
+    here instead of emitting stale conclusions. Output is unchanged
+    when they match. The Dec 5 counterfactual in the question (282 TP5
+    exits, $344.50, 119 positions) is a prior run's record with no
+    computable input here; it is guarded only by this whole-record pin
+    plus the dated header."""
+    d1, t1, t2 = s['D1'], s['T1'], s['T2']
+
+    def pin(cond, what):
+        assert cond, ('HIST pin (Dec 6, 2026 issue #17 record): ' + what)
+
+    def close(got, want, tol, what):
+        pin(got is not None and abs(got - want) <= tol,
+            f'{what} {got!r} != recorded {want!r}')
+
+    # Baseline D1 + SPY buy-and-hold line.
+    close(d1['ret'], 0.3065, 0.001, 'D1 return')
+    close(d1['realized'], 613.91, 0.06, 'D1 realized')
+    close(d1['pf'], 1.08, 0.006, 'D1 profit factor')
+    close(d1.get('spy_ret'), 0.5420, 0.001, 'SPY buy-and-hold return')
+    close(d1.get('spy_max_dd'), -0.1900, 0.001, 'SPY max drawdown')
+    # Verdict ordering: adopt T1, reject T2.
+    pin(t1['realized'] > d1['realized'] > t2['realized'],
+        'recorded ordering T1 > D1 > T2 on realized P&L')
+    # T1 beats D1 on the cited P&L metrics; max drawdown is the cost.
+    close(t1['realized'], 865.59, 0.06, 'T1 realized')
+    close(t1['realized'] - d1['realized'], 251.68, 0.06,
+          'T1 realized gain over D1')
+    close(t1['realized'] / d1['realized'] - 1, 0.41, 0.005,
+          'T1 realized gain fraction (+41%)')
+    close(t1['pf'], 1.15, 0.006, 'T1 profit factor')
+    close(t1['ret'], 0.4551, 0.001, 'T1 return')
+    pin(t1['realized'] > d1['realized'] and t1['pf'] > d1['pf']
+        and t1['ret'] > d1['ret'] and t1['max_dd'] < d1['max_dd'],
+        'T1 better on cited metrics except max drawdown')
+    # Wins in all three years, with the cited figures.
+    for year, want_t1, want_d1 in (('2024', 20.96, 18.64),
+                                   ('2025', 215.18, 159.84),
+                                   ('2026', 629.44, 435.43)):
+        close(t1['years'][year]['realized'], want_t1, 0.06,
+              f'T1 {year} realized')
+        close(d1['years'][year]['realized'], want_d1, 0.06,
+              f'D1 {year} realized')
+        pin(t1['years'][year]['realized']
+            > d1['years'][year]['realized'],
+            f'T1 wins {year}')
+    # Mechanism: SNDK runner + trimmed total; untrimmed remainder loses.
+    sndk = [c for c in results['T1']['closed']
+            if c['sym'] == 'SNDK' and c['entry_date'] == '2025-08-15']
+    pin(len(sndk) == 1, 'recorded SNDK trimmed runner present')
+    close(sndk[0]['realized'], 115.44, 0.06, 'SNDK realized')
+    close(sndk[0]['R'], 5.77, 0.06, 'SNDK R')
+    close(sndk[0]['exit'], 91.55, 0.06, 'SNDK exit price')
+    pin(bool(sndk[0].get('trimmed')), 'SNDK position trimmed')
+    pin(trim_stats['n'] == 349,
+        f"trimmed positions {trim_stats['n']} != recorded 349")
+    close(trim_stats['realized'], 6169.54, 0.06, 'trimmed realized')
+    pin(t1['realized'] - trim_stats['realized'] < 0,
+        'untrimmed remainder still loses money')
+    # Costs block.
+    close(t1['max_dd'], -0.3087, 0.001, 'T1 max drawdown')
+    close(d1['max_dd'], -0.2793, 0.001, 'D1 max drawdown')
+    close(d1['max_dd'] - t1['max_dd'], 0.0294, 0.002,
+          'drawdown cost (~3 points)')
+    close(t10['T1'][2], 0.839, 0.001, 'T1 top-10 concentration')
+    close(t10['D1'][2], 0.777, 0.001, 'D1 top-10 concentration')
+    pin(t1['by_reason'].get('TIME-21', 0) == 121
+        and d1['by_reason'].get('TIME-21', 0) == 8,
+        'TIME-21 exits T1 121 vs D1 8')
+    pin(t1['peak_pos'] == 21,
+        f"T1 peak positions {t1['peak_pos']} != recorded 21")
+    pin(t1['n_buys'] == 863 and d1['n_buys'] == 1078,
+        f"buys T1 {t1['n_buys']} vs D1 {d1['n_buys']} != recorded "
+        '863 vs 1078')
+    # T2 clear reject.
+    close(t2['realized'], 381.90, 0.06, 'T2 realized')
+    close(t2['ret'], 0.2122, 0.001, 'T2 return')
+    close(t2['max_dd'], -0.3154, 0.001, 'T2 max drawdown')
+    close(t2['years']['2024']['realized'], -239.07, 0.06,
+          'T2 2024 realized')
+    pin(t2['realized'] < d1['realized'] and t2['ret'] < d1['ret']
+        and t2['max_dd'] < d1['max_dd']
+        and t2['years']['2024']['realized'] < 0,
+        'T2 worse than D1 with deeply negative 2024')
+
+
 def write_report(s, t10, trim_stats, results):
+    _assert_hist_pins(s, t10, trim_stats, results)
     d1, t1, t2 = s['D1'], s['T1'], s['T2']
     lines = []
     lines.append('# Issue #17 — trim-half at +5% vs +10% full exit '
