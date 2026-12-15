@@ -78,7 +78,8 @@ class TestSmallcapCostModel(unittest.TestCase):
             side_cost_dollars(200.0, 2.0, 0.05, 1000.0, model_2x,
                               kind='smallcap'),
             2.0 * EXP_BUY_15BP, places=6)
-        self.assertEqual(model_2x.smallcap_half_spread_bps, 15.0)
+        # Issue #143: factor baked into the field (15bp -> 30bp).
+        self.assertEqual(model_2x.smallcap_half_spread_bps, 30.0)
 
     def test_unknown_kind_still_raises(self):
         with self.assertRaises(ValueError):

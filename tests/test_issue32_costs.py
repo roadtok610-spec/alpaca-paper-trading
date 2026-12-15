@@ -416,14 +416,15 @@ class TestCryptoSpread(unittest.TestCase):
 
     def test_multiplier_carries_crypto_spread(self):
         model_2x = CRYPTO_SPREAD_MODEL.with_multiplier(2.0)
-        self.assertEqual(model_2x.crypto_half_spread_bps, 1.5)
+        # Issue #143: factor baked into the fields (1.5bp -> 3bp).
+        self.assertEqual(model_2x.crypto_half_spread_bps, 3.0)
         self.assertAlmostEqual(
             side_cost_dollars(100.0, 1.0, 0.05, 1000.0, model_2x,
                               kind='crypto'),
             2.0 * EXP_CRYPTO_BUY, places=6)
-        # Equity side of the same model is unchanged by the crypto
-        # spread: still 5bp.
-        self.assertEqual(model_2x.half_spread_bps, 5.0)
+        # Equity side of the same model scales with the rest of
+        # the model: 5bp -> 10bp at 2x (issue #143).
+        self.assertEqual(model_2x.half_spread_bps, 10.0)
 
 
 def build_pre_crypto():

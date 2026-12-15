@@ -116,7 +116,12 @@ class CostModel:
     (kind='smallcap', issue #92); it likewise defaults to the equity
     half-spread, so the issue #32 driver still reproduces its
     published numbers and the issue #92 driver opts in with
-    SMALLCAP_SPREAD_MODEL."""
+    SMALLCAP_SPREAD_MODEL. `thincap_half_spread_bps` is the
+    half-spread charged on thin-cap band fills (kind='thincap',
+    issue #101); same default, THINCAP_SPREAD_MODEL opts in.
+    Prefer with_multiplier() over setting `multiplier` directly
+    for a stress variant: it bakes the factor into the component
+    fields so they read as the stressed values (issue #143)."""
     half_spread_bps: float = BASE_HALF_SPREAD_BPS
     crypto_half_spread_bps: float = BASE_HALF_SPREAD_BPS
     smallcap_half_spread_bps: float = BASE_HALF_SPREAD_BPS
@@ -126,15 +131,35 @@ class CostModel:
     multiplier: float = 1.0
 
     def with_multiplier(self, multiplier):
-        """Same model with costs scaled by `multiplier` (stress test)."""
+        """Model whose costs are `multiplier` times this model's
+        (stress test).
+
+        The scaling is baked into every component field — equity,
+        crypto, small-cap and thin-cap half-spreads, impact
+        coefficient and commission — and the returned model's
+        `multiplier` is 1.0 (issue #143). Carrying the components
+        unscaled and scaling only via the `multiplier` field left
+        the fields reading base-case values on a stressed model
+        (e.g. thincap_half_spread_bps pinned at 15.0 on a 2x model),
+        so anything reading or copying a component field off a
+        stressed model silently got the unstressed value. Baking
+        the factor in makes the fields themselves the stressed
+        values; resetting `multiplier` to 1.0 keeps
+        side_cost_dollars() from applying the factor a second
+        time, so effective costs are exactly `multiplier` times
+        this model's — no component double-counted. A model built
+        directly with multiplier != 1.0 is folded in the same way,
+        so with_multiplier(1.0) returns an equivalent model.
+        """
+        factor = multiplier * self.multiplier
         return CostModel(
-            half_spread_bps=self.half_spread_bps,
-            crypto_half_spread_bps=self.crypto_half_spread_bps,
-            smallcap_half_spread_bps=self.smallcap_half_spread_bps,
-            thincap_half_spread_bps=self.thincap_half_spread_bps,
-            impact_c=self.impact_c,
-            commission_per_side=self.commission_per_side,
-            multiplier=multiplier)
+            half_spread_bps=self.half_spread_bps * factor,
+            crypto_half_spread_bps=self.crypto_half_spread_bps * factor,
+            smallcap_half_spread_bps=self.smallcap_half_spread_bps * factor,
+            thincap_half_spread_bps=self.thincap_half_spread_bps * factor,
+            impact_c=self.impact_c * factor,
+            commission_per_side=self.commission_per_side * factor,
+            multiplier=1.0)
 
 
 BASE_MODEL = CostModel()
