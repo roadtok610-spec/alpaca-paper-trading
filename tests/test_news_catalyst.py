@@ -259,6 +259,24 @@ class JournalLineCase(unittest.TestCase):
         self.assertIn('FRESH', line)
         self.assertNotIn('generic news', line)
 
+    def test_no_warning_when_fresh_date_only_filing_coexists(self):
+        # Issue #139: freshest_catalyst sorts date-only items by
+        # midnight UTC, so today's 8-K loses to a 14h-old timestamped
+        # analyst item and the NOTE false-positived, claiming the
+        # freshest analyst/filing catalyst is stale even though a
+        # fresh (same-day) filing exists. Suppress the NOTE when any
+        # material item is FRESH.
+        items = [
+            date_only_item('XYZ', 'XYZ files 8-K', '2026-12-09',
+                           kind='filing'),
+            item('XYZ', 'Wells Fargo raises XYZ price target', 14),
+            item('XYZ', 'XYZ shares edge higher in early trade', 1),
+        ]
+        line = news_catalyst.journal_line('XYZ', items, NOW)
+        self.assertIn('FRESH', line)
+        self.assertNotIn('NOTE', line)
+        self.assertNotIn('generic news', line)
+
     def test_date_only_line_names_the_date(self):
         items = [date_only_item(
             'SNAP', 'Wells Fargo grades SNAP Equal Weight',
