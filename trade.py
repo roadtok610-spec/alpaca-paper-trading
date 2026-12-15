@@ -98,16 +98,87 @@ def data_api(path):
     return _req(DATA_HOST + path, key, secret)
 
 
+def _state_tmp_path(pid=None):
+    """Tmp path for a save_state writer: pid-unique, beside STATE.
+
+    Beside STATE means the same directory and filesystem, so the
+    os.replace onto STATE is atomic. Pid-unique means two concurrent
+    writers never share (and clobber) one fixed tmp name (issue #174).
+    """
+    if pid is None:
+        pid = os.getpid()
+    return f'{STATE}.{pid}.tmp'
+
+
+def _cleanup_stale_state_tmps():
+    """Best-effort removal of pid-tmp files left by dead writers.
+
+    A tmp whose pid is still alive may belong to a concurrent writer
+    mid-save, so it is left alone; readers only ever open STATE
+    itself, so a leftover tmp is never mistaken for state either way.
+    Cleanup failure must never block loading state, hence OSError is
+    swallowed per file.
+    """
+    directory = os.path.dirname(STATE) or '.'
+    prefix = os.path.basename(STATE) + '.'
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if not (name.startswith(prefix) and name.endswith('.tmp')):
+            continue
+        pid_text = name[len(prefix):-len('.tmp')]
+        if not pid_text.isdigit():
+            continue
+        try:
+            pid = int(pid_text)
+        except ValueError:
+            continue
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass  # dead writer: the tmp is stale
+        except OverflowError:
+            pass  # not a real pid: cannot be a live writer
+        except OSError:
+            continue  # cannot tell: leave it
+        else:
+            continue  # pid is alive: may be mid-save, leave it
+        try:
+            os.unlink(os.path.join(directory, name))
+        except OSError:
+            pass
+
+
 def load_state():
+    _cleanup_stale_state_tmps()
     with open(STATE) as f:
         return json.load(f)
 
 
 def save_state(state):
-    tmp = STATE + '.tmp'
+    # Durable, atomic replace (issues #136/#174): state integrity is
+    # load-bearing for exactly-once exit execution, so the tmp file is
+    # flushed and fsynced before the replace, and the directory is
+    # fsynced after it, so an OS crash or power loss cannot lose a
+    # save that returned. A failure before the replace leaves the old
+    # STATE intact; a directory-fsync failure propagates even though
+    # STATE was replaced, so a pre-submit save never silently claims
+    # durability it did not get.
+    tmp = _state_tmp_path()
     with open(tmp, 'w') as f:
         json.dump(state, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, STATE)
+    dir_fd = os.open(os.path.dirname(STATE) or '.', os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def bars(symbol, days=6):
