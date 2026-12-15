@@ -1,4 +1,4 @@
-# Issue #101 — thin-cap second slice ($5–50M ADV band) walk-forward comparison
+# Issue #101 — thin-cap second slice ($5–50M ADV band, tested top-200 at $27.6–49.5M/day) walk-forward comparison
 
 Baseline: current universe, 521 names + the 200-name #92 slice (722 symbols). Expanded: baseline + the 200-name band slice (universe_thincap.txt), 922 symbols. Same merged cache; baseline is that cache with band names dropped, so shared bars are identical.
 Window: 2024-01-01 → 2026-12-04, $2,000 flat, live V-A rules (Chandelier removed). Score-only entries — no news gate, same rationale as #92.
@@ -6,6 +6,10 @@ Window: 2024-01-01 → 2026-12-04, $2,000 flat, live V-A rules (Chandelier remov
 ## Verdict: DEGRADE — slice does not ship
 
 band-name trades net $-296.13; expanded D1 pf_net 0.96 vs baseline 1.08 (gap -0.12).
+
+Pre-registered rule (the #92 rule, written before either run): primary read is D1 net-of-cost realized P&L and profit factor (baseline net = small-cap model; expanded net = thin-cap model). HOLD: band-name trades net >= $0 AND expanded D1 pf_net >= baseline D1 pf_net - 0.05 — the slice ships. DEGRADE: band-name trades net < -$100 OR expanded D1 pf_net < baseline D1 pf_net - 0.10 — the slice does not ship. Otherwise MIXED: report the decomposition; the slice does not ship on a mixed read.
+
+Scope: the tested slice is the top 200 band names by dollar ADV, $27.6M-$49.5M/day — the liquid end of the $5-50M band. The $5.0M-$27.6M/day tail was not tested; extending this verdict to that tail is inference, not measurement.
 
 ## Spread measurement (before selecting, per #101)
 
@@ -37,6 +41,8 @@ Quoted spreads from Alpaca historical SIP quotes, 2026-12-11 18:00–18:05Z midd
 ## Reading the result
 
 The degradation is not a spread or gap story. Band trades lose money gross (-$94.40 on 285 closed before any cost), so no spread assumption rescues them; the 25bp stress only deepens the net loss. Gap-loss share on band trades (15.9% of gross losses, 27 exits) is LOWER than on the rest of the universe (29.5%, 81 exits) — the gap-risk worry that motivated measuring first is not the mechanism. The score simply has no edge on these names in this window, and band candidates also displace better trades: expanded D1 buys fall to 1,027 from 1,169 and max drawdown deepens to -41.1% from -23.7%. Per the pre-registered rule the slice does not ship: screen.py is unchanged and universe_thincap.txt is kept only as the record of the tested slice.
+
+Displacement dominates the headline delta: expanded D1 net $-332.18 vs baseline $+700.43 is a $-1,032.61 change, of which band trades themselves are $-296.13 and the rest of the book moved from $+700.43 to $-36.05 ($-736.48). Widening degraded selection/capital allocation on the existing names, not only added losing band trades — do not file this result as band-only.
 
 ## Slice character
 
