@@ -42,7 +42,7 @@ Usage:
         [--screen-runtime-seconds S] [--screen-date DATE]
         [--screen-symbols N] [--screen-screened N]
         [--screen-no-data N] [--screen-stale N]
-        [--screen-below-floor N]
+        [--screen-below-floor N] [--screen-banned N]
 The screen-runtime figures are measured separately (live screen run)
 and passed in; the defaults are the Dec 10, 2026 measurement recorded
 in the committed report, so a plain re-run reproduces that report
@@ -55,6 +55,7 @@ and the expanded cache is the worktree's bars_cache_2024_2026_adj.json
 """
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import sys
@@ -170,33 +171,94 @@ SURVIVORSHIP_BULLET = (
 
 def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
                           screened=706, no_data=11, stale=2,
-                          below_floor=0):
+                          below_floor=0, banned=2):
     """The report's screen-runtime bullet, built from the measured
-    figures passed to the driver (issue #103: no hand-edited report)."""
-    return ('- Screen runtime on the expanded universe: '
-            f'{seconds:g}s for the full {symbols}-symbol screen '
-            f'({date}, pre-market; {screened} screened, {no_data} '
-            f'no-data, {stale} stale, {below_floor} below the '
-            'liquidity floor) — the 200 extra names cost nothing '
-            'measurable; the fetch is batched and the scoring is '
-            'per-symbol. All 200 slice names returned fresh bars '
-            'and passed the floor live.')
+    figures passed to the driver (issue #103: no hand-edited report).
+
+    These signature defaults are the SINGLE source of truth for the
+    Dec 10, 2026 measurement (issue #144): the argparse options default
+    to None and fall through to them (screen_bullet_from_args), so a
+    plain re-run cannot diverge from the committed report through a
+    second copy of the figures.
+
+    The counts must account for every symbol: screened + no-data +
+    stale + below-floor + banned == symbols. The banned names
+    (TSLA/NVDA) are in the universe file but excluded by screen.py
+    before scoring, which is why the Dec 10 counts summed to 719 of
+    721 before they were named (issue #144).
+
+    The closing conclusions are Dec-10-specific observations, not
+    consequences of the figures, so they are emitted only for the
+    exact Dec 10 measurement; a fresh measurement gets the figures
+    alone rather than stale conclusions (issue #144)."""
+    accounted = screened + no_data + stale + below_floor + banned
+    if accounted != symbols:
+        raise ValueError(
+            f'screen counts do not add up: {screened} screened + '
+            f'{no_data} no-data + {stale} stale + {below_floor} '
+            f'below-floor + {banned} banned = {accounted}, '
+            f'not {symbols} symbols')
+    bullet = ('- Screen runtime on the expanded universe: '
+              f'{seconds:g}s for the full {symbols}-symbol screen '
+              f'({date}, pre-market; {screened} screened, {no_data} '
+              f'no-data, {stale} stale, {below_floor} below the '
+              f'liquidity floor, {banned} banned excluded)')
+    # Dec 10, 2026 conclusions — see docstring. Gated on the exact
+    # default measurement (read from the signature, not a second copy
+    # of the figures) so reuse with fresh figures cannot emit them.
+    defaults = tuple(p.default for p in
+                     inspect.signature(screen_runtime_bullet)
+                     .parameters.values())
+    if (seconds, date, symbols, screened, no_data, stale,
+            below_floor, banned) == defaults:
+        bullet += (' — the 200 extra names cost nothing measurable; '
+                   'the fetch is batched and the scoring is '
+                   'per-symbol. All 200 slice names returned fresh '
+                   'bars and passed the floor live.')
+    else:
+        bullet += '.'
+    return bullet
 
 
-def main(argv=None):
+def parse_args(argv=None):
+    """CLI options. The --screen-* figures default to None and fall
+    through to screen_runtime_bullet()'s defaults — the single source
+    of truth for the Dec 10, 2026 measurement (issue #144)."""
     ap = argparse.ArgumentParser(
         description='Issue #92 expanded-universe walk-forward comparison.')
     ap.add_argument('--report', default=REPORT)
-    ap.add_argument('--screen-runtime-seconds', type=float, default=8.5,
+    ap.add_argument('--screen-runtime-seconds', type=float, default=None,
                     help='measured full-screen runtime (default: the '
                          'Dec 10, 2026 measurement in the report)')
-    ap.add_argument('--screen-date', default='Dec 10, 2026')
-    ap.add_argument('--screen-symbols', type=int, default=721)
-    ap.add_argument('--screen-screened', type=int, default=706)
-    ap.add_argument('--screen-no-data', type=int, default=11)
-    ap.add_argument('--screen-stale', type=int, default=2)
-    ap.add_argument('--screen-below-floor', type=int, default=0)
-    args = ap.parse_args(argv)
+    ap.add_argument('--screen-date', default=None)
+    ap.add_argument('--screen-symbols', type=int, default=None)
+    ap.add_argument('--screen-screened', type=int, default=None)
+    ap.add_argument('--screen-no-data', type=int, default=None)
+    ap.add_argument('--screen-stale', type=int, default=None)
+    ap.add_argument('--screen-below-floor', type=int, default=None)
+    ap.add_argument('--screen-banned', type=int, default=None)
+    return ap.parse_args(argv)
+
+
+def screen_bullet_from_args(args):
+    """The screen-runtime bullet for parsed CLI args: only options
+    actually passed override the function's defaults (issue #144)."""
+    figures = {
+        'seconds': args.screen_runtime_seconds,
+        'date': args.screen_date,
+        'symbols': args.screen_symbols,
+        'screened': args.screen_screened,
+        'no_data': args.screen_no_data,
+        'stale': args.screen_stale,
+        'below_floor': args.screen_below_floor,
+        'banned': args.screen_banned,
+    }
+    return screen_runtime_bullet(
+        **{k: v for k, v in figures.items() if v is not None})
+
+
+def main(argv=None):
+    args = parse_args(argv)
 
     slice_syms = load_slice(SLICE_FILE)
     slice_set = set(slice_syms)
@@ -332,11 +394,7 @@ def main(argv=None):
     lines.append('- Costs are a diagnostic overlay: they change no fill, '
                  'no cash balance and no gross realized P&L, so the '
                  'gross runs reproduce their controls exactly.')
-    lines.append(screen_runtime_bullet(
-        seconds=args.screen_runtime_seconds, date=args.screen_date,
-        symbols=args.screen_symbols, screened=args.screen_screened,
-        no_data=args.screen_no_data, stale=args.screen_stale,
-        below_floor=args.screen_below_floor))
+    lines.append(screen_bullet_from_args(args))
     lines.append('')
     with open(args.report, 'w') as f:
         f.write('\n'.join(lines))

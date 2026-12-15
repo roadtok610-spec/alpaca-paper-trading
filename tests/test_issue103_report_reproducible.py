@@ -36,12 +36,15 @@ class TestScreenRuntimeBullet(unittest.TestCase):
                       read('backtest-issue92-expanded-universe.md'))
 
     def test_measured_figures_are_parameters(self):
+        # Counts must account for every symbol incl. the 2 banned
+        # names (issue #144): 880 + 15 + 5 + 3 + 2 = 905.
         bullet = driver.screen_runtime_bullet(
-            seconds=12.25, date='Jan 5, 2027', symbols=900, screened=880,
+            seconds=12.25, date='Jan 5, 2027', symbols=905, screened=880,
             no_data=15, stale=5, below_floor=3)
-        self.assertIn('12.25s for the full 900-symbol screen', bullet)
+        self.assertIn('12.25s for the full 905-symbol screen', bullet)
         self.assertIn('(Jan 5, 2027, pre-market; 880 screened, 15 '
-                      'no-data, 5 stale, 3 below the liquidity floor)',
+                      'no-data, 5 stale, 3 below the liquidity floor, '
+                      '2 banned excluded)',
                       bullet)
 
     def test_no_placeholder_left_in_driver(self):
