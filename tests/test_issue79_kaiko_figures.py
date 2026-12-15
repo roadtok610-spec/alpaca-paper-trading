@@ -22,6 +22,7 @@ Offline: no network, no orders, no live state. Run from the repo
 root: python3 -m unittest discover -s tests -t .
 """
 import os
+import re
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +31,21 @@ FILES = ('backtest-issue54-crypto-spread.md',
          'cost_model.py')
 KAIKO_LINK = ('https://www.kaiko.com/resources/'
               'bitcoins-dwindling-volatility-signals-maturity')
+# Issue #124: each figure bound to its exchange, so swapping two
+# figures between exchanges in prose fails this test instead of
+# passing on bare figure presence.
+BOUND_FIGURES = ('0.3bp full on Coinbase',
+                 '0.1bp on Kraken',
+                 '1.9bp on Bitstamp')
+
+
+def _normalized(text):
+    """Flatten wrapping so a bound figure split across lines (a
+    wrapped comment, or adjacent string literals in the generator)
+    still reads as one phrase."""
+    text = re.sub(r"'\s*'", '', text)      # '...on ' 'Coinbase...'
+    text = re.sub(r'\n#\s*', ' ', text)    # wrapped #-comment lines
+    return re.sub(r'\s+', ' ', text)
 
 
 class KaikoFiguresTestCase(unittest.TestCase):
@@ -43,10 +59,11 @@ class KaikoFiguresTestCase(unittest.TestCase):
                 self.assertNotIn('0.09bp', text)
                 self.assertNotIn('0.52bp', text)
                 self.assertNotIn('below 1bp full', text)
-                # Sourced Kaiko figures, with the link.
-                self.assertIn('0.3bp', text)
-                self.assertIn('0.1bp', text)
-                self.assertIn('1.9bp', text)
+                # Sourced Kaiko figures, each bound to its
+                # exchange (issue #124), with the link.
+                flat = _normalized(text)
+                for bound in BOUND_FIGURES:
+                    self.assertIn(bound, flat)
                 self.assertIn(KAIKO_LINK, text)
 
 
