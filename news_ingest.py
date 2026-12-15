@@ -455,9 +455,19 @@ def write_digest(store, symbols, start, end, now, path, stats):
                 lines.append(_digest_line(it, now))
         else:
             lines.append('## %s' % sym)
-            checked = ('from stored items; not re-checked this run'
-                       if digest_only
-                       else 'news + 8-K + grades checked')
+            if '/' in sym:
+                # Issue #135: slash (crypto) symbols have no source
+                # coverage at all — the Alpaca feed carries no
+                # crypto news (#97), EDGAR skips slash symbols and
+                # FMP grades are equity-only — so this line must not
+                # claim anything was checked, in either mode.
+                checked = ('no coverage for crypto symbols — the '
+                           'Alpaca feed carries none and EDGAR/FMP '
+                           'are equity-only, so nothing was checked')
+            elif digest_only:
+                checked = 'from stored items; not re-checked this run'
+            else:
+                checked = 'news + 8-K + grades checked'
             lines.append('- No fresh items in the last %d hours '
                          '(%s).'
                          % (round((end - start).total_seconds()
