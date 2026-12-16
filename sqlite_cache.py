@@ -31,9 +31,9 @@ Design notes (see DATA.md for the full write-up):
 Standard library only; offline; no orders; no live state.
 """
 import datetime
+import hashlib
 import json
 import os
-import re
 import sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,6 +81,14 @@ def db_path_for(cache_path):
                         DB_NAME)
 
 
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def build_db(json_path, db_path, source=DEFAULT_SOURCE):
     """Build (or rebuild) the SQLite bars DB from an adjusted JSON cache.
 
@@ -114,9 +122,16 @@ def build_db(json_path, db_path, source=DEFAULT_SOURCE):
                 [(sid, date_to_int(b[0]), b[1], b[2], b[3], b[4], b[5],
                   source) for b in symbols[symbol]])
             n_rows += len(symbols[symbol])
+        fetched_at = cache.get('fetched_at', '')
         meta = {
             'feed': str(cache.get('feed', 'unknown')),
-            'fetched_at': str(cache.get('fetched_at', '')),
+            'fetched_at': fetched_at if isinstance(fetched_at, str)
+            else '',
+            # Provenance for the load_cache staleness guard (issue
+            # #158): fetched_at alone proves the same raw fetch, not
+            # the same adjusted content — adjust_splits.py preserves
+            # the stamp while changing symbols/splits_adjusted.
+            'source_sha256': _file_sha256(json_path),
             'source': source,
             'splits_adjusted': json.dumps(cache.get('splits_adjusted', [])),
             'generated_at': datetime.datetime.now(
@@ -152,11 +167,19 @@ def load_bars(db_path):
                         'FROM bars WHERE symbol_id = ? ORDER BY date',
                         (sid,))]
             symbols[symbol] = bars
+    except sqlite3.Error as e:
+        # A foreign/corrupt bars.db (no meta/symbols/bars tables) gets
+        # the same rebuild remedy as every other refusal (issue #158),
+        # not a raw sqlite error.
+        raise ValueError(
+            'bars.db at %s is not a readable bars database (%s). '
+            'Rebuild it with cache_to_sqlite.py before simulating.'
+            % (db_path, e)) from e
     finally:
         conn.close()
     return {
         'feed': meta.get('feed', 'unknown'),
-        'fetched_at': meta.get('fetched_at', ''),
+        'fetched_at': meta.get('fetched_at') or '',
         'symbols': symbols,
         'splits_adjusted': json.loads(meta.get('splits_adjusted', '[]')),
     }
@@ -181,7 +204,63 @@ def _normalize(cache):
     return cache
 
 
-_FETCHED_AT_RE = re.compile(r'"fetched_at"\s*:\s*"([^"]*)"')
+def _scan_string(text, start):
+    """(value, end_index) for the JSON string starting at text[start]
+    (a quote), or (None, None) if it runs past the end of text."""
+    i = start + 1
+    while i < len(text):
+        c = text[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == '"':
+            try:
+                return json.loads(text[start:i + 1]), i + 1
+            except ValueError:
+                return None, None
+        i += 1
+    return None, None
+
+
+def _head_fetched_at(head):
+    """The top-level fetched_at in a JSON head chunk, or None if the
+    head does not settle it (key absent, or value truncated).
+
+    Only a depth-1 key counts (issue #158): a nested "fetched_at", or
+    the text inside an earlier string value, must not be mistaken for
+    the cache's stamp and false-refuse a good DB. A top-level
+    fetched_at with a non-string value returns '' — no usable stamp.
+    """
+    depth = 0
+    i = 0
+    while i < len(head):
+        c = head[i]
+        if c == '"':
+            value, end = _scan_string(head, i)
+            if end is None:
+                return None
+            if depth == 1 and value == 'fetched_at':
+                j = end
+                while j < len(head) and head[j] in ' \t\r\n':
+                    j += 1
+                if j < len(head) and head[j] == ':':
+                    j += 1
+                    while j < len(head) and head[j] in ' \t\r\n':
+                        j += 1
+                    if j >= len(head):
+                        return None
+                    if head[j] != '"':
+                        return ''
+                    stamp, stamp_end = _scan_string(head, j)
+                    return stamp if stamp_end is not None else None
+            i = end
+            continue
+        if c in '{[':
+            depth += 1
+        elif c in '}]':
+            depth -= 1
+        i += 1
+    return None
 
 
 def _json_fetched_at(cache_path):
@@ -190,26 +269,34 @@ def _json_fetched_at(cache_path):
     Every cache writer emits {feed, fetched_at, symbols: ...}, so the
     stamp sits in the first chunk; reading only that keeps load_cache()
     from paying the 22 MB whole-file load the SQLite path exists to
-    avoid. If the stamp is not in the head chunk (unexpected layout),
-    fall back to a full parse rather than skipping the check.
+    avoid. If the stamp is not settled by the head chunk (unexpected
+    layout), fall back to a full parse rather than skipping the check.
+    A missing or non-string stamp returns ''.
     """
     with open(cache_path) as f:
         head = f.read(65536)
-    m = _FETCHED_AT_RE.search(head)
-    if m:
-        return m.group(1)
+    stamp = _head_fetched_at(head)
+    if stamp is not None:
+        return stamp
     with open(cache_path) as f:
-        return str(json.load(f).get('fetched_at', ''))
+        stamp = json.load(f).get('fetched_at', '')
+    return stamp if isinstance(stamp, str) else ''
 
 
-def _db_fetched_at(db_path):
+def _db_meta(db_path):
     conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
     try:
-        row = conn.execute(
-            "SELECT value FROM meta WHERE key = 'fetched_at'").fetchone()
+        return dict(conn.execute(
+            'SELECT key, value FROM meta').fetchall())
+    except sqlite3.Error as e:
+        # Missing meta table (foreign/corrupt bars.db): same rebuild
+        # remedy as every other refusal path (issue #158).
+        raise ValueError(
+            'bars.db at %s is not a readable bars database (%s). '
+            'Rebuild it with cache_to_sqlite.py before simulating.'
+            % (db_path, e)) from e
     finally:
         conn.close()
-    return row[0] if row else ''
 
 
 def load_cache(cache_path, db_path=None):
@@ -218,11 +305,16 @@ def load_cache(cache_path, db_path=None):
     'json'. The JSON cache stays the freshness authority — callers still
     run cache_freshness.verify_or_exit on it first.
 
-    Staleness guard (issue #112): when both files exist, the DB's
-    meta.fetched_at must equal the JSON cache's fetched_at, or the DB
-    was not built from this JSON (e.g. a stale bars.db copied alongside
-    a fresh JSON) and loading it would silently simulate on bars the
-    freshness check never saw. Refuse with the remedy. With no JSON
+    Staleness guard (issues #112, #158): when both files exist, the
+    DB must prove it was built from this JSON, or loading it would
+    silently simulate on bars the freshness check never saw (e.g. a
+    stale bars.db copied alongside a fresh JSON). The proof is the
+    fetched_at stamps matching AND meta.source_sha256 matching the
+    JSON file's sha256 — the stamp alone proves the same raw fetch,
+    not the same adjusted content, since adjust_splits.py preserves
+    fetched_at while changing symbols/splits_adjusted. Empty/missing
+    stamps, a missing source hash (a DB built before it was stamped),
+    and any mismatch all refuse with the rebuild remedy. With no JSON
     alongside there is nothing to compare against and the DB loads as
     before.
     """
@@ -230,14 +322,42 @@ def load_cache(cache_path, db_path=None):
         db_path = db_path_for(cache_path)
     if os.path.exists(db_path):
         if os.path.exists(cache_path):
-            db_stamp = _db_fetched_at(db_path)
+            meta = _db_meta(db_path)
+            db_stamp = meta.get('fetched_at') or ''
             json_stamp = _json_fetched_at(cache_path)
+            if not db_stamp or not json_stamp:
+                raise ValueError(
+                    'bars.db beside %s has no usable fetched_at stamp '
+                    'to check (DB meta.fetched_at is %r, JSON cache '
+                    'fetched_at is %r). Rebuild it with '
+                    'cache_to_sqlite.py before simulating.'
+                    % (cache_path, db_stamp, json_stamp))
             if db_stamp != json_stamp:
                 raise ValueError(
                     'bars.db was not built from %s: DB meta.fetched_at '
                     'is %r but the JSON cache fetched_at is %r. Rebuild '
                     'it with cache_to_sqlite.py before simulating.'
                     % (cache_path, db_stamp, json_stamp))
+            db_hash = meta.get('source_sha256') or ''
+            if not db_hash:
+                raise ValueError(
+                    'bars.db beside %s carries no source_sha256, so '
+                    'it cannot prove it was built from this JSON '
+                    '(fetched_at alone does not prove the same '
+                    'adjusted content). Rebuild it with '
+                    'cache_to_sqlite.py before simulating.'
+                    % cache_path)
+            json_hash = _file_sha256(cache_path)
+            if db_hash != json_hash:
+                raise ValueError(
+                    'bars.db was not built from %s: fetched_at matches '
+                    '(%r) but meta.source_sha256 is %r and the JSON '
+                    'cache hashes to %r — the adjusted content '
+                    'changed after the DB was built (e.g. a '
+                    're-adjustment, which preserves fetched_at). '
+                    'Rebuild it with cache_to_sqlite.py before '
+                    'simulating.'
+                    % (cache_path, json_stamp, db_hash, json_hash))
         return _normalize(load_bars(db_path)), 'sqlite'
     with open(cache_path) as f:
         return _normalize(json.load(f)), 'json'
