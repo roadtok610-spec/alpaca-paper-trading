@@ -629,6 +629,18 @@ def render_comparison(a_off, a_on, b_off, b_on, news_cache):
                      'because EDGAR history exists there even though '
                      'the news feed does not. Run A therefore measures '
                      'the combined gate, not only the feed\'s absence.')
+    elif not pre_may:
+        # Empty pre_may (no pre-May candidate checks, e.g. a cache
+        # window starting later or no candidates before May) must not
+        # fall through to the generic 'did not veto everything: 0 of
+        # 0 passed' wording: this run says nothing about pre-May
+        # vetoes either way (issue #186).
+        lines.append('- In the full-window gated run, there were no '
+                     'pre-May-2026 candidate checks on this input, '
+                     'so this run says nothing about whether the '
+                     'gate would have vetoed candidates before '
+                     '~May 2026. Run A therefore does not measure '
+                     'the feed\'s pre-May absence.')
     elif pre_may and pre_may_passes == 0:
         lines.append('- In the full-window gated run, the gate vetoed '
                      'everything before ~May 2026 on this input: '

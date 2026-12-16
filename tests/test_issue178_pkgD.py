@@ -287,6 +287,22 @@ class NewsProseTest(unittest.TestCase):
         self.assertNotIn('0 of 1 pre-May-2026 candidate checks '
                          'passed', text)
 
+    def test_empty_pre_may_says_nothing_about_vetoes(self):
+        # Issue #186: empty pre_may (gate_log post-May only, or empty)
+        # must not fall through to 'did not veto everything: 0 of 0'.
+        for gate_log in ([['2026-06-01', 'AAA', 5, True, 2, 3.0,
+                           0, None]], []):
+            def mutate(a_off, a_on, b_off, b_on, cache,
+                       gate_log=gate_log):
+                a_on['gate_log'] = gate_log
+            text = self.render(mutate)
+            self.assertIn('no pre-May-2026 candidate checks', text)
+            self.assertIn('says nothing about whether the gate '
+                          'would have vetoed', text)
+            self.assertNotIn('did not veto everything', text)
+            self.assertNotIn('0 of 0 pre-May-2026 candidate checks',
+                             text)
+
     def test_pre2026_cache_article_flips_coverage_claims(self):
         def mutate(a_off, a_on, b_off, b_on, cache):
             cache['2025-01-06|AAA'] = [
