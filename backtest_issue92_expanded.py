@@ -167,7 +167,7 @@ def _row(label, s):
 # Issue #106: the survivorship-bias caveat the other backtest reports
 # carry; emitted into Method notes so a re-run keeps it.
 SURVIVORSHIP_BULLET = (
-    "- Survivorship bias: both universes are today's constituent lists backfilled over 2024-2026 — the baseline is today's S&P 500 and the slice was selected from the Dec 2026 Wikipedia S&P MidCap 400 / S&P SmallCap 600 lists, ranked by current dollar ADV. Names that were delisted, acquired, or dropped from the indices since 2024 are missing, which flatters the absolute results; the liquidity ranking adds a further look-ahead favouring the slice. The expanded-vs-baseline comparison still stands, but neither level should be read as achievable in real time.")
+    "- Survivorship bias: both universes are today's constituent lists backfilled over 2024-2026 — the baseline is today's S&P 500 and the slice was selected from the Dec 2026 Wikipedia S&P MidCap 400 / S&P SmallCap 600 lists, ranked by current dollar ADV. Names that were delisted, acquired, or dropped from the indices since 2024 are missing, which flatters the absolute results; the liquidity ranking adds a further look-ahead favouring the slice. The direction of the expanded-vs-baseline comparison stands, but its magnitude is flattered by an unquantified amount: the liquidity ranking is differential bias favouring the slice, and small/mid-cap delisting and index-drop rates need not match large-cap, so the delta should not be read as clean, and neither level as achievable in real time.")
 
 
 def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
