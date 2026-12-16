@@ -102,6 +102,18 @@ PR review covers it; the daily gate covers the live system.
    record the new HEAD.
 5. Run the live suite in `~/workspace/alpaca`:
    `python3 -m unittest discover -s tests -q` — must exit 0.
+5b. **bars.db rebuild after PR #201 (added 2026-12-16):** #201's guard
+   refuses a legacy `bars.db` with no `meta.source_sha256`. On the first
+   release whose gated HEAD includes #201, Primary (release owner) runs
+   `python3 cache_to_sqlite.py` in `~/workspace/alpaca` immediately after
+   step 5 and BEFORE the next guarded load / trading run, then verifies a
+   guarded load succeeds. This is a planned step in the sequence, not
+   discovery at run time; fail-closed refusal before the rebuild is
+   expected behaviour, not a release failure. Once a stamped DB exists
+   this step is a no-op check. **Failure path:** if the rebuild or the
+   verify-load fails, hold before the next trading run and escalate to
+   Ben as a blocked release — do not retry in a loop and do not proceed
+   on the stale DB.
 6. Verify `state.json` is untouched by the pull: snapshot positions, cash,
    and `buys_today` BEFORE the pull and compare AFTER. Positions, entry,
    stop, qty, cash, and buys_today must be identical. (state.json is
