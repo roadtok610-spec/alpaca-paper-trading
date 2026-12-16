@@ -158,9 +158,12 @@ def main(argv=None, clock=None):
 
     rows, missing, stale, illiquid = [], [], [], []
     # Stale check reads the same pinned instant (issue #195), not a
-    # second wall-clock read; the 4-day tolerance makes the UTC-vs-
-    # local date difference immaterial.
-    today = now.date()
+    # second wall-clock read, but as the LOCAL date (issue #198):
+    # now is aware UTC, so now.date() is tomorrow's date on a local
+    # evening west of UTC and a name exactly 4 local days since its
+    # last bar would flip stale in the evening but not the morning.
+    # astimezone() preserves the pre-#195 local-date semantics.
+    today = now.astimezone().date()
     for s in stocks:
         blist = bars.get(s) or []
         if blist:
