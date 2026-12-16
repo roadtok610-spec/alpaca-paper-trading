@@ -76,6 +76,59 @@ def window_stats(res, start, end):
             'win_rate': len(wins) / len(sel) if sel else 0.0}
 
 
+def _assert_hist_pins(first_mom_date, d1, tr, down_d1, down_tr):
+    """HIST date-pin (issue #178): the warm-up / candidate-day /
+    down-window prose appended below is the record of the Dec 6, 2026
+    run, not a template. Assert the computed stats it cites still
+    match that record; a re-run on different inputs fails loudly here
+    instead of emitting stale conclusions. Output is unchanged when
+    they match. 'The window the 0-5 score had no edge in' is the
+    prior walk-forward premise; the computable guard is the pinned
+    down-window split itself."""
+    def pin(cond, what):
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #31 record): ' + what)
+
+    def close(got, want, tol, what):
+        pin(got is not None and abs(got - want) <= tol,
+            f'{what} {got!r} != recorded {want!r}')
+
+    # Warm-up: treatment could not trade before the first mom signal;
+    # D1 traded from Jan 2024, so the headline gap includes warm-up.
+    pin(first_mom_date == '2024-07-10',
+        f'first 13612W signal {first_mom_date} != recorded 2024-07-10')
+    d1_buys = [e[0] for e in d1['events'] if e[2] == 'BUY']
+    tr_buys = [e[0] for e in tr['events'] if e[2] == 'BUY']
+    pin(bool(d1_buys) and min(d1_buys) == '2024-01-03',
+        f"first D1 buy {min(d1_buys) if d1_buys else None} != "
+        'recorded 2024-01-03 (D1 traded from Jan 2024)')
+    pin(bool(tr_buys) and min(tr_buys) > first_mom_date,
+        'no treatment buy before the first mom signal')
+    # Candidate-day gap is the disclosed warm-up cost, same definition
+    # both sides (issue #40 counting).
+    pin(tr['cand_days'] == 605 and d1['cand_days'] == 735,
+        f"candidate days treatment {tr['cand_days']} vs D1 "
+        f"{d1['cand_days']} != recorded 605 vs 735")
+    pin(tr['cand_total'] == 132074 and d1['cand_total'] == 157001,
+        f"candidates treatment {tr['cand_total']} vs D1 "
+        f"{d1['cand_total']} != recorded 132074 vs 157001")
+    # Down-window split figures.
+    pin(down_d1['n'] == 226 and down_tr['n'] == 250,
+        f"down-window trades D1 {down_d1['n']} vs 13612W "
+        f"{down_tr['n']} != recorded 226 vs 250")
+    close(down_d1['realized'], 147.58, 0.06, 'down-window D1 realized')
+    close(down_tr['realized'], -537.90, 0.06,
+          'down-window 13612W realized')
+    pin(down_d1['wins'] == 115 and down_tr['wins'] == 103,
+        f"down-window wins D1 {down_d1['wins']} vs 13612W "
+        f"{down_tr['wins']} != recorded 115 vs 103")
+    close(down_d1['win_rate'], 0.509, 0.001, 'down-window D1 win rate')
+    close(down_tr['win_rate'], 0.412, 0.001,
+          'down-window 13612W win rate')
+
+
 def main():
     verify_or_exit(bw.CACHE)
     with open(bw.CACHE) as f:
@@ -144,12 +197,13 @@ def main():
     bw.log('knob checks OK: %d buys, all mom > 0, all closes > MA200, '
            'buy set differs from D1' % len(buys_tr))
 
+    down_d1 = window_stats(d1, DOWN_START, bw.SIM_END)
+    down_tr = window_stats(tr, DOWN_START, bw.SIM_END)
+    _assert_hist_pins(first_mom_date, d1, tr, down_d1, down_tr)
+
     bw.write_tradelog(
         os.path.join(HERE, 'backtest-issue31-13612w-trades.csv'),
         tr['events'])
-
-    down_d1 = window_stats(d1, DOWN_START, bw.SIM_END)
-    down_tr = window_stats(tr, DOWN_START, bw.SIM_END)
 
     lines = []
     lines.append('## Results')

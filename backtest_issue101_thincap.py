@@ -44,6 +44,7 @@ worktree cache (verify_or_exit proves freshness first); the cache
 must already carry both slices (fetch_thincap_slice.py).
 """
 import argparse
+import math
 import os
 import sys
 
@@ -123,12 +124,25 @@ PRE_REGISTERED_RULE = (
     'mixed read.')
 
 # Scope of the measurement (issue #141 item 2): the 200-name cap by
-# dollar ADV keeps only the liquid end of the $5-50M band.
-TESTED_SLICE_SCOPE = (
-    'Scope: the tested slice is the top 200 band names by dollar '
-    'ADV, $27.6M-$49.5M/day — the liquid end of the $5-50M band. '
-    'The $5.0M-$27.6M/day tail was not tested; extending this '
-    'verdict to that tail is inference, not measurement.')
+# dollar ADV keeps only the liquid end of the $5-50M band. Issue
+# #178: built from the slice figures (defaults are the recorded
+# slice) so a different slice cannot inherit the recorded range.
+def tested_slice_scope(cap=200, adv_min_m=27.6, adv_max_m=49.5,
+                       band_low_m=5.0, band_high_m=50.0):
+    head = (f'Scope: the tested slice is the top {cap} band names '
+            f'by dollar ADV, ${adv_min_m:.1f}M-${adv_max_m:.1f}M/day')
+    if adv_min_m > band_low_m:
+        return (head + f' — the liquid end of the '
+                f'${band_low_m:g}-{band_high_m:g}M band. '
+                f'The ${band_low_m:.1f}M-${adv_min_m:.1f}M/day tail '
+                f'was not tested; extending this verdict to that '
+                f'tail is inference, not measurement.')
+    return (head + f' — reaching the bottom of the '
+            f'${band_low_m:g}-{band_high_m:g}M band, so there is no '
+            f'untested lower tail within the band.')
+
+
+TESTED_SLICE_SCOPE = tested_slice_scope()
 
 
 def displacement_line(baseline_net, expanded_net, band_net, rest_net):
@@ -139,19 +153,296 @@ def displacement_line(baseline_net, expanded_net, band_net, rest_net):
     the band trades' own losses. band_net + rest_net must equal
     expanded_net (the decomposition partitions expanded closed
     trades); the rest-of-book change is rest_net - baseline_net.
+
+    Issue #178: that reading is emitted only when the figures show
+    it (headline down, band trades losing, and the rest-of-book
+    move larger than the band component). Sign-flipped inputs get
+    the decomposition with clauses computed from the signs and
+    magnitudes, not the recorded conclusion.
     """
+    assert abs(band_net + rest_net - expanded_net) < 0.02, (
+        f'band ${band_net:+,.2f} + rest ${rest_net:+,.2f} != '
+        f'expanded ${expanded_net:+,.2f}')
     delta = expanded_net - baseline_net
     rest_delta = rest_net - baseline_net
-    return (
-        f'Displacement dominates the headline delta: expanded D1 '
-        f'net ${expanded_net:+,.2f} vs baseline '
+    figures = (
+        f'expanded D1 net ${expanded_net:+,.2f} vs baseline '
         f'${baseline_net:+,.2f} is a ${delta:+,.2f} change, of '
         f'which band trades themselves are ${band_net:+,.2f} and '
         f'the rest of the book moved from ${baseline_net:+,.2f} to '
-        f'${rest_net:+,.2f} (${rest_delta:+,.2f}). Widening degraded '
-        f'selection/capital allocation on the existing names, not '
-        f'only added losing band trades — do not file this result '
-        f'as band-only.')
+        f'${rest_net:+,.2f} (${rest_delta:+,.2f})')
+    if (delta < 0 and band_net < 0 and rest_delta < 0
+            and abs(rest_delta) > abs(band_net)):
+        return (
+            f'Displacement dominates the headline delta: {figures}. '
+            f'Widening degraded selection/capital allocation on the '
+            f'existing names, not only added losing band trades — '
+            f'do not file this result as band-only.')
+    if abs(rest_delta) > abs(band_net):
+        larger = ('the rest-of-book move (displacement) is the '
+                  'larger component')
+    elif abs(band_net) > abs(rest_delta):
+        larger = 'band trades themselves are the larger component'
+    else:
+        larger = ('the band and rest-of-book components are equal '
+                  'in magnitude')
+    if rest_delta < 0:
+        rest_clause = ('the rest of the book moved against the '
+                       'baseline')
+    elif rest_delta > 0:
+        rest_clause = 'the rest of the book improved on the baseline'
+    else:
+        rest_clause = 'the rest of the book was unchanged'
+    if band_net < 0:
+        band_clause = 'band trades themselves lost money net'
+    elif band_net > 0:
+        band_clause = 'band trades themselves made money net'
+    else:
+        band_clause = 'band trades themselves broke even net'
+    return (f'Decomposition of the headline delta: {figures}. '
+            f'Here {larger}: {rest_clause}, and {band_clause} — '
+            f'do not file this result as band-only.')
+
+
+# Issue #178: the report prose below is built from its figures.
+# Helper defaults are the recorded #101 measurement/selection (the
+# driver does not re-measure spreads or re-select the slice), so a
+# plain re-run reproduces the committed report; different figures
+# passed in recompute the wording instead of inheriting it. Where
+# the driver itself knows a figure (universe/slice/cache counts,
+# run summaries, decomposition, verdict), main() passes the
+# computed value rather than relying on the default.
+
+def universe_line(universe_n=521, smallcap_n=200,
+                  baseline_symbols=722, thincap_n=200,
+                  expanded_symbols=922):
+    return (f'Baseline: current universe, {universe_n} names + the '
+            f'{smallcap_n}-name #92 slice ({baseline_symbols} '
+            f'symbols). Expanded: baseline + the {thincap_n}-name '
+            f'band slice (universe_thincap.txt), '
+            f'{expanded_symbols} symbols. Same merged cache; '
+            f'baseline is that cache with band names dropped, so '
+            f'shared bars are identical.')
+
+
+def spread_measurement_line(cap=200, quoted=416, candidates=422,
+                            band_median_bp=20.8, band_q1_bp=12.6,
+                            band_q3_bp=36.3, kept_median_bp=16.5,
+                            smallcap_median_bp=12.9,
+                            literature_half_bp=15.0,
+                            cs_band_bp=76.1, cs_smallcap_bp=85.8,
+                            stress_half_bp=25.0):
+    # The pre-stated rule (fetch_thincap_slice.thincap_half_spread_bps):
+    # half the band median, rounded up to the nearest 5bp, floored
+    # at 15bp.
+    derived = max(15.0, math.ceil(band_median_bp / 2.0 / 5.0) * 5.0)
+    ratio = (2.0 * literature_half_bp) / smallcap_median_bp
+    if ratio >= 1.0:
+        ratio_clause = (f'so repo spread assumptions run '
+                        f'~{ratio:.0f}x the quoted median')
+    else:
+        ratio_clause = (f'so repo spread assumptions run below the '
+                        f'quoted median (~{ratio:.1f}x it)')
+    cs_ratio = ((cs_band_bp + cs_smallcap_bp) / 2.0
+                / (2.0 * literature_half_bp))
+    cs_clause = (f'~{cs_ratio:.0f}x' if cs_ratio >= 0.5
+                 else f'~{cs_ratio:.1f}x')
+    return (
+        f'Quoted spreads from Alpaca historical SIP quotes, '
+        f'2026-12-11 18:00–18:05Z midday window, per-name median '
+        f'two-sided spread, median across names: band ({quoted} of '
+        f'{candidates} names quoted) {band_median_bp:.1f}bp full '
+        f'(q1 {band_q1_bp:.1f}, q3 {band_q3_bp:.1f}); kept '
+        f'top-{cap} {kept_median_bp:.1f}bp; #92 slice calibration '
+        f'{smallcap_median_bp:.1f}bp full — against the '
+        f'{2.0 * literature_half_bp:g}bp round-trip its literature '
+        f'{literature_half_bp:g}bp half-spread implies, '
+        f'{ratio_clause}. Rule stated before the run: half the '
+        f'band-median quoted full spread, rounded up to the nearest '
+        f'5bp, floored at 15bp → thincap half-spread {derived:g}bp '
+        f'({2.0 * derived:g}bp round-trip vs '
+        f'{band_median_bp:.1f}bp median quoted). Corwin–Schultz '
+        f'cross-check on recent bars read {cs_band_bp:.1f}bp median '
+        f'full for the band and {cs_smallcap_bp:.1f}bp for the #92 '
+        f'slice — volatility-driven, {cs_clause} the literature '
+        f'level, reported but not used to set the level. A '
+        f'{stress_half_bp:g}bp half-spread stress variant is run '
+        f'below.')
+
+
+def reading_line(d1_base, d1_exp, d1_stress, dec, verdict):
+    """'Reading the result' paragraph, clauses computed from the
+    run summaries/decomposition/verdict (issue #178). The recorded
+    wording is emitted only when every clause it asserts holds."""
+    band, rest = dec['band'], dec['rest']
+    stress_bp = STRESS_MODEL.thincap_half_spread_bps
+    if (verdict == 'DEGRADE' and band['gross'] < 0
+            and band['gap_share'] < rest['gap_share']
+            and d1_stress['realized_net'] < d1_exp['realized_net']
+            and d1_exp['n_buys'] < d1_base['n_buys']
+            and d1_exp['max_dd'] < d1_base['max_dd']):
+        return (
+            f'The degradation is not a spread or gap story. Band '
+            f'trades lose money gross (-${abs(band["gross"]):,.2f} '
+            f'on {band["n"]} closed before any cost), so no spread '
+            f'assumption rescues them; the {stress_bp:g}bp stress '
+            f'only deepens the net loss. Gap-loss share on band '
+            f'trades ({band["gap_share"] * 100:.1f}% of gross '
+            f'losses, {band["gap_n"]} exits) is LOWER than on the '
+            f'rest of the universe '
+            f'({rest["gap_share"] * 100:.1f}%, {rest["gap_n"]} '
+            f'exits) — the gap-risk worry that motivated measuring '
+            f'first is not the mechanism. The score simply has no '
+            f'edge on these names in this window, and band '
+            f'candidates also displace better trades: expanded D1 '
+            f'buys fall to {d1_exp["n_buys"]:,} from '
+            f'{d1_base["n_buys"]:,} and max drawdown deepens to '
+            f'{d1_exp["max_dd"] * 100:.1f}% from '
+            f'{d1_base["max_dd"] * 100:.1f}%. Per the '
+            f'pre-registered rule the slice does not ship: '
+            f'screen.py is unchanged and universe_thincap.txt is '
+            f'kept only as the record of the tested slice.')
+    if verdict == 'HOLD':
+        opening = 'The slice holds up on this read.'
+    elif verdict == 'MIXED':
+        opening = ('The read is mixed, so the pre-registered rule '
+                   'does not ship the slice on this evidence.')
+    else:
+        opening = 'The degradation is in the clauses below.'
+    if band['gross'] < 0:
+        gross_clause = (
+            f'Band trades lose money gross '
+            f'(-${abs(band["gross"]):,.2f} on {band["n"]} closed '
+            f'before any cost), so no spread assumption rescues '
+            f'them')
+        edge_clause = ('the score shows no gross edge on these '
+                       'names in this window')
+    elif band['gross'] > 0:
+        gross_clause = (
+            f'Band trades make money gross '
+            f'(+${band["gross"]:,.2f} on {band["n"]} closed before '
+            f'any cost), so the spread assumption matters to '
+            f'whether they stay positive net')
+        edge_clause = ('the score shows a gross edge on these '
+                       'names in this window')
+    else:
+        gross_clause = (
+            f'Band trades break even gross ($0.00 on {band["n"]} '
+            f'closed before any cost), so any spread assumption '
+            f'puts them net negative')
+        edge_clause = ('the score shows no gross edge on these '
+                       'names in this window')
+    if d1_stress['realized_net'] < d1_exp['realized_net']:
+        stress_clause = (f'the {stress_bp:g}bp stress deepens the '
+                         f'net result '
+                         f'(${d1_stress["realized_net"]:+,.2f} vs '
+                         f'${d1_exp["realized_net"]:+,.2f})')
+    elif d1_stress['realized_net'] > d1_exp['realized_net']:
+        stress_clause = (f'the {stress_bp:g}bp stress net is '
+                         f'higher than the base net '
+                         f'(${d1_stress["realized_net"]:+,.2f} vs '
+                         f'${d1_exp["realized_net"]:+,.2f})')
+    else:
+        stress_clause = (f'the {stress_bp:g}bp stress leaves the '
+                         f'net result unchanged '
+                         f'(${d1_exp["realized_net"]:+,.2f})')
+    if band['gap_share'] < rest['gap_share']:
+        gap_word = 'LOWER than'
+    elif band['gap_share'] > rest['gap_share']:
+        gap_word = 'HIGHER than'
+    else:
+        gap_word = 'the same as'
+    gap_clause = (
+        f'Gap-loss share on band trades '
+        f'({band["gap_share"] * 100:.1f}% of gross losses, '
+        f'{band["gap_n"]} exits) is {gap_word} on the rest of the '
+        f'universe ({rest["gap_share"] * 100:.1f}%, '
+        f'{rest["gap_n"]} exits)')
+    if d1_exp['n_buys'] < d1_base['n_buys']:
+        buys_clause = (f'expanded D1 buys fall to '
+                       f'{d1_exp["n_buys"]:,} from '
+                       f'{d1_base["n_buys"]:,}')
+    elif d1_exp['n_buys'] > d1_base['n_buys']:
+        buys_clause = (f'expanded D1 buys rise to '
+                       f'{d1_exp["n_buys"]:,} from '
+                       f'{d1_base["n_buys"]:,}')
+    else:
+        buys_clause = (f'expanded D1 buys stay at '
+                       f'{d1_exp["n_buys"]:,}')
+    if d1_exp['max_dd'] < d1_base['max_dd']:
+        dd_clause = (f'max drawdown deepens to '
+                     f'{d1_exp["max_dd"] * 100:.1f}% from '
+                     f'{d1_base["max_dd"] * 100:.1f}%')
+    elif d1_exp['max_dd'] > d1_base['max_dd']:
+        dd_clause = (f'max drawdown shallows to '
+                     f'{d1_exp["max_dd"] * 100:.1f}% from '
+                     f'{d1_base["max_dd"] * 100:.1f}%')
+    else:
+        dd_clause = (f'max drawdown stays at '
+                     f'{d1_exp["max_dd"] * 100:.1f}%')
+    if verdict == 'HOLD':
+        ship_clause = ('Per the pre-registered rule the slice '
+                       'ships.')
+    else:
+        ship_clause = ('Per the pre-registered rule the slice does '
+                       'not ship: screen.py is unchanged and '
+                       'universe_thincap.txt is kept only as the '
+                       'record of the tested slice.')
+    return (f'{opening} {gross_clause}; {stress_clause}. '
+            f'{gap_clause}. On this evidence {edge_clause}, and '
+            f'{buys_clause} and {dd_clause}. {ship_clause}')
+
+
+def slice_character_line(cap=200, candidates=783, in_band=422,
+                         above=332, failed_floor=23, no_bars=6,
+                         kept_max_m=49.5, kept_min_m=27.6,
+                         band_low_m=5.0, band_high_m=50.0):
+    head = (f'{in_band} of {candidates} candidates fell in the '
+            f'${band_low_m:g}–{band_high_m:g}M band ({above} above '
+            f'it, {failed_floor} failed the floor, {no_bars} no '
+            f'usable bars). ')
+    survivorship = (' Survivorship: constituents are the Dec 2026 '
+                    'Wikipedia lists backfilled over 2024–2026, '
+                    'same caveat as #92.')
+    if in_band > cap and kept_min_m > band_low_m:
+        body = (f'The {cap}-name cap ranked by dollar ADV keeps '
+                f'the liquid end of the band: kept range '
+                f'${kept_max_m:.1f}M down to ${kept_min_m:.1f}M/day, '
+                f'so the ${band_low_m:g}–{int(kept_min_m)}M tail is '
+                f'still untested — the cap, again, is what binds.')
+    elif in_band > cap:
+        body = (f'The {cap}-name cap ranked by dollar ADV binds '
+                f'({in_band} in band), but the kept range '
+                f'${kept_max_m:.1f}M down to ${kept_min_m:.1f}M/day '
+                f'reaches the bottom of the band, so there is no '
+                f'untested lower tail.')
+    else:
+        body = (f'The {cap}-name cap does not bind: all {in_band} '
+                f'in-band candidates were kept (kept range '
+                f'${kept_max_m:.1f}M down to ${kept_min_m:.1f}M/day), '
+                f'so there is no cap-excluded tail within the band.')
+    return head + body + survivorship
+
+
+def control_line(realized, n_buys, recorded_realized=1237.28,
+                 recorded_buys=1169):
+    """Baseline-D1-vs-#92-control bullet: the reproduces-exactly
+    claim is emitted only when the figures match (issue #178);
+    main() additionally asserts the identity before writing."""
+    head = ('- Baseline D1 gross is the #92 expanded control: '
+            'compare realized/buys against '
+            'backtest-issue92-expanded-universe.md '
+            f'(+${recorded_realized:,.2f} gross, '
+            f'{recorded_buys:,} buys) — ')
+    if (round(realized, 2) == round(recorded_realized, 2)
+            and n_buys == recorded_buys):
+        return (head + 'it reproduces exactly, so the re-fetched '
+                'slice bars match the #92 run.')
+    return (head + f'it does NOT reproduce exactly (this run: '
+            f'${realized:+,.2f} gross, {n_buys:,} buys), so this '
+            f'run does not match the #92 run; check for '
+            f'split-adjustment revisions or bar differences before '
+            f'trusting the comparison.')
 
 
 def run_universe(cache, smallcap_set, thincap_set, label):
@@ -185,25 +476,43 @@ def _row(label, s):
             f'{s["n_closed"]} | {s["max_dd"] * 100:.1f}% |')
 
 
-def build_report_lines(base, exp, dec, verdict, verdict_why):
-    """Report lines for the #101 comparison (pure; issue #141)."""
+def build_report_lines(base, exp, dec, verdict, verdict_why,
+                       universe_n=521, smallcap_n=200,
+                       baseline_symbols=722, thincap_n=200,
+                       expanded_symbols=922,
+                       recorded_measurement=True, spread=None,
+                       slice_stats=None):
+    """Report lines for the #101 comparison (pure; issue #141).
+
+    Issue #178: counts come from the caller (main passes the actual
+    slice/cache sizes); the recorded spread measurement and slice
+    selection figures are emitted only when recorded_measurement
+    says this run's slices are the recorded ones (main checks the
+    slice sizes), and their wording is computed from the figures
+    in spread/slice_stats (defaults: the recorded values)."""
     d1_base = base[('D1', 'smallcap-model')]
     d1_exp = exp[('D1', 'thincap-model')]
     ships = verdict == 'HOLD'
+    slice_stats = slice_stats or {}
+    kept_min_m = slice_stats.get('kept_min_m', 27.6)
+    kept_max_m = slice_stats.get('kept_max_m', 49.5)
     lines = []
-    lines.append('# Issue #101 — thin-cap second slice ($5–50M ADV band, '
-                 'tested top-200 at $27.6–49.5M/day) '
-                 'walk-forward comparison')
+    if recorded_measurement:
+        lines.append(
+            f'# Issue #101 — thin-cap second slice ($5–50M ADV '
+            f'band, tested top-{thincap_n} at '
+            f'${kept_min_m:.1f}–{kept_max_m:.1f}M/day) '
+            f'walk-forward comparison')
+    else:
+        lines.append('# Issue #101 — thin-cap second slice '
+                     '($5–50M ADV band) walk-forward comparison')
     lines.append('')
-    lines.append('Baseline: current universe, 521 names + the 200-name '
-                 '#92 slice (722 symbols). Expanded: baseline + the '
-                 '200-name band slice (universe_thincap.txt), 922 '
-                 'symbols. Same merged cache; baseline is that cache '
-                 'with band names dropped, so shared bars are '
-                 'identical.')
-    lines.append('Window: 2024-01-01 → 2026-12-04, $2,000 flat, live '
-                 'V-A rules (Chandelier removed). Score-only entries — '
-                 'no news gate, same rationale as #92.')
+    lines.append(universe_line(universe_n, smallcap_n,
+                               baseline_symbols, thincap_n,
+                               expanded_symbols))
+    lines.append(f'Window: {SIM_START} → {SIM_END}, $2,000 flat, '
+                 f'live V-A rules (Chandelier removed). Score-only '
+                 f'entries — no news gate, same rationale as #92.')
     lines.append('')
     lines.append('## Verdict: %s — slice %s' % (
         verdict, 'ships' if ships else 'does not ship'))
@@ -212,27 +521,27 @@ def build_report_lines(base, exp, dec, verdict, verdict_why):
     lines.append('')
     lines.append(PRE_REGISTERED_RULE)
     lines.append('')
-    lines.append(TESTED_SLICE_SCOPE)
+    if recorded_measurement:
+        lines.append(tested_slice_scope(thincap_n, kept_min_m,
+                                        kept_max_m))
+    else:
+        lines.append(
+            f'Scope: this run tested a {thincap_n}-name band slice '
+            f'whose ADV range was not recorded by this driver; the '
+            f'recorded slice scope does not describe it, so no '
+            f'recorded range is claimed here.')
     lines.append('')
     lines.append('## Spread measurement (before selecting, per #101)')
     lines.append('')
-    lines.append('Quoted spreads from Alpaca historical SIP quotes, '
-                 '2026-12-11 18:00–18:05Z midday window, per-name '
-                 'median two-sided spread, median across names: '
-                 'band (416 of 422 names quoted) 20.8bp full '
-                 '(q1 12.6, q3 36.3); kept top-200 16.5bp; #92 slice '
-                 'calibration 12.9bp full — against the 30bp '
-                 'round-trip its literature 15bp half-spread implies, '
-                 'so repo spread assumptions run ~2x the quoted '
-                 'median. Rule stated before the run: half the '
-                 'band-median quoted full spread, rounded up to the '
-                 'nearest 5bp, floored at 15bp → thincap half-spread '
-                 '15bp (30bp round-trip vs 20.8bp median quoted). '
-                 'Corwin–Schultz cross-check on recent bars read '
-                 '76.1bp median full for the band and 85.8bp for the '
-                 '#92 slice — volatility-driven, ~3x the literature '
-                 'level, reported but not used to set the level. A '
-                 '25bp half-spread stress variant is run below.')
+    if recorded_measurement:
+        lines.append(spread_measurement_line(
+            cap=thincap_n, **(spread or {})))
+    else:
+        lines.append(
+            'Spread measurement for this slice was not recorded by '
+            'this driver (the recorded measurement describes the '
+            'original slice); re-measure before quoting a spread '
+            'level for it.')
     lines.append('')
     lines.append('## D1 (skip over-cap buys — the release-gate variant)')
     lines.append('')
@@ -240,10 +549,16 @@ def build_report_lines(base, exp, dec, verdict, verdict_why):
                  'Realized (net) | PF (net) | Win rate | Buys | '
                  'Closed | Max DD |')
     lines.append('|---|---|---|---|---|---|---|---|---|---|')
-    lines.append(_row('Baseline, small-cap model (slice 15bp)', d1_base))
-    lines.append(_row('Expanded, thin-cap model (band 15bp)', d1_exp))
-    lines.append(_row('Expanded, stress (band 25bp)',
-                      exp[('D1', 'stress-25bp')]))
+    lines.append(_row(
+        'Baseline, small-cap model (slice %gbp)'
+        % SMALLCAP_SPREAD_MODEL.smallcap_half_spread_bps, d1_base))
+    lines.append(_row(
+        'Expanded, thin-cap model (band %gbp)'
+        % THINCAP_SPREAD_MODEL.thincap_half_spread_bps, d1_exp))
+    lines.append(_row(
+        'Expanded, stress (band %gbp)'
+        % STRESS_MODEL.thincap_half_spread_bps,
+        exp[('D1', 'stress-25bp')]))
     lines.append('')
     lines.append('## V1 (live rules — shrink over-cap buys)')
     lines.append('')
@@ -255,8 +570,10 @@ def build_report_lines(base, exp, dec, verdict, verdict_why):
                       base[('V1', 'smallcap-model')]))
     lines.append(_row('Expanded, thin-cap model',
                       exp[('V1', 'thincap-model')]))
-    lines.append(_row('Expanded, stress (band 25bp)',
-                      exp[('V1', 'stress-25bp')]))
+    lines.append(_row(
+        'Expanded, stress (band %gbp)'
+        % STRESS_MODEL.thincap_half_spread_bps,
+        exp[('V1', 'stress-25bp')]))
     lines.append('')
     lines.append('## Decomposition — expanded D1, thin-cap model')
     lines.append('')
@@ -274,22 +591,9 @@ def build_report_lines(base, exp, dec, verdict, verdict_why):
     lines.append('')
     lines.append('## Reading the result')
     lines.append('')
-    lines.append('The degradation is not a spread or gap story. Band '
-                 'trades lose money gross (-$94.40 on 285 closed '
-                 'before any cost), so no spread assumption rescues '
-                 'them; the 25bp stress only deepens the net loss. '
-                 'Gap-loss share on band trades (15.9% of gross '
-                 'losses, 27 exits) is LOWER than on the rest of '
-                 'the universe (29.5%, 81 exits) — the gap-risk '
-                 'worry that motivated measuring first is not the '
-                 'mechanism. The score simply has no edge on these '
-                 'names in this window, and band candidates also '
-                 'displace better trades: expanded D1 buys fall to '
-                 '1,027 from 1,169 and max drawdown deepens to '
-                 '-41.1% from -23.7%. Per the pre-registered rule '
-                 'the slice does not ship: screen.py is unchanged '
-                 'and universe_thincap.txt is kept only as the '
-                 'record of the tested slice.')
+    lines.append(reading_line(d1_base, d1_exp,
+                              exp[('D1', 'stress-25bp')], dec,
+                              verdict))
     lines.append('')
     lines.append(displacement_line(
         d1_base['realized_net'], d1_exp['realized_net'],
@@ -297,32 +601,30 @@ def build_report_lines(base, exp, dec, verdict, verdict_why):
     lines.append('')
     lines.append('## Slice character')
     lines.append('')
-    lines.append('422 of 783 candidates fell in the $5–50M band (332 '
-                 'above it, 23 failed the floor, 6 no usable bars). '
-                 'The 200-name cap ranked by dollar ADV keeps the '
-                 'liquid end of the band: kept range $49.5M down to '
-                 '$27.6M/day, so the $5–27M tail is still untested — '
-                 'the cap, again, is what binds. Survivorship: '
-                 'constituents are the Dec 2026 Wikipedia lists '
-                 'backfilled over 2024–2026, same caveat as #92.')
+    if recorded_measurement:
+        lines.append(slice_character_line(cap=thincap_n,
+                                          **slice_stats))
+    else:
+        lines.append(
+            'Slice selection figures for this slice were not '
+            'recorded by this driver (the recorded figures describe '
+            'the original slice); re-run the selection before '
+            'quoting candidate counts or a kept ADV range for it.')
     lines.append('')
     lines.append('## Method notes')
     lines.append('')
     lines.append('- Selection + spread measurement: '
                  'fetch_thincap_slice.py (Wikipedia S&P 400/600, '
                  'dedupe vs universe + #92 slice, $5.00/$5M floor, '
-                 '$5–50M band, top 200 by 60-bar dollar ADV).')
+                 f'$5–50M band, top {thincap_n} by 60-bar dollar '
+                 f'ADV).')
     lines.append('- Bars: split-adjusted Alpaca 2023-11-01 → '
                  '2026-12-04 for band + #92 slice names, merged into '
                  'the worktree caches; ratio-near gaps in the '
                  'adjusted bars are real moves, left untouched '
                  '(count in the fetch log / PR body).')
-    lines.append('- Baseline D1 gross is the #92 expanded control: '
-                 'compare realized/buys against '
-                 'backtest-issue92-expanded-universe.md '
-                 '(+$1,237.28 gross, 1,169 buys) — it reproduces '
-                 'exactly, so the re-fetched slice bars match the '
-                 '#92 run.')
+    lines.append(control_line(d1_base['realized'],
+                              d1_base['n_buys']))
     lines.append('- Costs are a diagnostic overlay: they change no '
                  'fill, no cash balance and no gross realized P&L.')
     lines.append('')
@@ -368,8 +670,29 @@ def main(argv=None):
                    f"{d1_base['pf_net']:.2f} (gap {pf_gap:+.2f})")
     ships = verdict == 'HOLD'
 
-    lines = build_report_lines(base, exp, dec, verdict,
-                               verdict_why)
+    # Issue #178 identity gate: the report claims the baseline D1
+    # gross reproduces the #92 control exactly, so assert it here
+    # (control_line also flips its wording for other callers).
+    gross_base = base[('D1', 'gross')]
+    assert (round(gross_base['realized'], 2) == 1237.28
+            and gross_base['n_buys'] == 1169), (
+        f"baseline D1 gross ${gross_base['realized']:+,.2f} on "
+        f"{gross_base['n_buys']} buys does not reproduce the #92 "
+        f"control (+$1,237.28, 1,169 buys)")
+    baseline_symbols = len(baseline_cache['symbols'])
+    lines = build_report_lines(
+        base, exp, dec, verdict, verdict_why,
+        # Universe names exclude the slice and the SPY benchmark
+        # symbol the cache carries on top of universe.txt.
+        universe_n=(baseline_symbols - len(smallcap_set)
+                    - (1 if 'SPY' in baseline_cache['symbols']
+                       else 0)),
+        smallcap_n=len(smallcap_set),
+        baseline_symbols=baseline_symbols,
+        thincap_n=len(thincap_set),
+        expanded_symbols=len(cache['symbols']),
+        recorded_measurement=(len(smallcap_set) == 200
+                              and len(thincap_set) == 200))
     with open(args.report, 'w') as f:
         f.write('\n'.join(lines))
     log(f'report written to {args.report}')

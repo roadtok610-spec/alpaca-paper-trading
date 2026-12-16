@@ -82,6 +82,65 @@ def fmt_money(x):
     return f'${x:+,.2f}'
 
 
+def _assert_hist_pins(s1, s2, ext, ext_open):
+    """HIST date-pin (issue #178): the verdict/caveat prose below is the
+    record of the Dec 6, 2026 run (see the dated report title), not a
+    template. Assert the computed stats it cites still match that
+    record; a re-run on different inputs fails loudly here instead of
+    emitting stale conclusions. Output is unchanged when they match.
+    The survivorship-'equally' and chasing-guard marginal-value caveats
+    have no computable input in this script (no delisted universe, no
+    ret5/range fields on ext rows); they are guarded only by this
+    whole-record pin plus the dated header."""
+    def pin(cond, what):
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 ATR-veto record): ' + what)
+
+    def close(got, want, tol, what):
+        pin(got is not None and abs(got - want) <= tol,
+            f'{what} {got!r} != recorded {want!r}')
+
+    n_open = ext_open if isinstance(ext_open, int) else len(ext_open)
+    # Headline / verdict branch: REJECT (worse P&L and win rate), so the
+    # ADOPT and TEST FURTHER wordings must not emit on this record.
+    close(s1['realized'], 613.91, 0.06, 'D1 realized')
+    close(s2['realized'], 310.67, 0.06, 'D1+veto realized')
+    close(s1['win_rate'], 0.481, 0.001, 'D1 win rate')
+    close(s2['win_rate'], 0.455, 0.001, 'D1+veto win rate')
+    pin(s2['realized'] < s1['realized']
+        and s2['win_rate'] < s1['win_rate'],
+        'recorded verdict branch is REJECT, not ADOPT/TEST FURTHER')
+    # Blocked entries were net losers; worst gapped -2R to -3R.
+    close(ext['realized'], -203.44, 0.06, 'extended realized')
+    pin(ext['realized'] < 0, 'extended entries were net losers')
+    pin(ext['n_full_stops'] == 87,
+        f"extended -1R stop-outs {ext['n_full_stops']} != recorded 87")
+    rows = ext['rows']
+    pin(bool(rows), 'extended rows present')
+    close(min(c['R'] for c in rows), -3.04, 0.06, 'worst extended R')
+    # Veto breadth / replacement buys did worse / buys fall by only 63.
+    pin(s2['n_veto_ext'] == 21863,
+        f"candidate-days vetoed {s2['n_veto_ext']} != recorded 21863")
+    close((s1['realized'] - ext['realized']) - s2['realized'], 506.68,
+          0.06, 'replacement-buy shortfall')
+    pin(ext['n'] == 383, f"extended entries {ext['n']} != recorded 383")
+    pin(n_open == 1, f'extended still open {n_open} != recorded 1')
+    pin(s1['n_buys'] == 1078 and s2['n_buys'] == 1015
+        and s1['n_buys'] - s2['n_buys'] == 63,
+        f"buys {s1['n_buys']}->{s2['n_buys']} != recorded 1078->1015 "
+        '(fall of 63, most blocked entries replaced)')
+    pin(s2['n_veto_ext'] > 10 * (ext['n'] + n_open),
+        'most vetoed candidate-days would never have been bought')
+    # Best blocked winners +1.8R to +2.9R (heading needs real winners).
+    winners = sorted((c for c in rows if c['realized'] > 0),
+                     key=lambda c: -c['realized'])[:5]
+    pin(len(winners) == 5, 'best-extended heading needs five winners')
+    for c, want_r in zip(winners, (2.86, 2.70, 2.00, 1.83, 1.80)):
+        close(c['R'], want_r, 0.06, f"best blocked winner {c['sym']} R")
+
+
 def main():
     with open(CACHE) as f:
         cache = json.load(f)
@@ -110,6 +169,7 @@ def main():
     # losers); REJECT if it is worse on BOTH headline criteria — the
     # threshold then fails the comparison the issue pre-registered;
     # TEST FURTHER only when the headline is mixed.
+    _assert_hist_pins(s1, s2, ext, ext_open)
     pnl_better = s2['realized'] > s1['realized']
     win_better = s2['win_rate'] >= s1['win_rate']
     ext_net_loser = ext['realized'] < 0

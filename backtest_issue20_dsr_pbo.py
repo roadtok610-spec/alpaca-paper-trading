@@ -557,8 +557,44 @@ def main():
     log('report: %s' % REPORT)
 
 
+def _assert_hist_pins(results, sr_ann):
+    """HIST date-pin (issue #178): the question prose in write_report
+    is the record of the Dec 6, 2026 run (see the dated report title),
+    not a template. Assert the computed D1 stats it cites still match
+    that record; a re-run on different inputs fails loudly here instead
+    of emitting stale conclusions. Output is unchanged when they
+    match. 'Selected as the best of many variants / trial count never
+    logged' is the historical premise; the computable guards are the
+    D1 figures and the reconstructed 14-trial ledger containing D1."""
+    def pin(cond, what):
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #20 record): ' + what)
+
+    def close(got, want, tol, what):
+        pin(got is not None and abs(got - want) <= tol,
+            f'{what} {got!r} != recorded {want!r}')
+
+    d1_label = 'D1 shell + TP5, skip over $300'
+    pin(d1_label in results, 'D1 result present in re-run set')
+    pin(d1_label in [lab for lab, _, _ in TRIALS],
+        'D1 present in the trial ledger')
+    pin(len(TRIALS) == 14 and len(ADJACENT) == 11,
+        f'trial ledger {len(TRIALS)} primary + {len(ADJACENT)} '
+        'adjacent != recorded 14 + 11')
+    d1 = results[d1_label]
+    close(d1['end_val'], 2613.04, 0.06, 'D1 end value')
+    close(d1['end_val'] / 2000.0 - 1, 0.3065, 0.001,
+          'D1 return (+30.65% on the $2,000 start)')
+    close(sum(c['realized'] for c in d1['closed']), 613.91, 0.06,
+          'D1 realized')
+    close(sr_ann, 0.50, 0.006, 'D1 Sharpe')
+
+
 def write_report(d1_rets, mean, sd, skew, kurt, sr_ann, dsr, pbo,
                  strat_sharpe, results, gated_ok):
+    _assert_hist_pins(results, sr_ann)
     n_primary = len(TRIALS)
     n_total = n_primary + len(ADJACENT)
     d14, sr0_14, sig14, psr0 = dsr[n_primary]

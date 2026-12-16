@@ -221,10 +221,52 @@ def verdict_for(label, s, d1):
     return ('ADOPT' if adopt else 'REJECT', reasons)
 
 
+def _assert_hist_pins(s, ver1, ver2):
+    """HIST date-pin (issue #178): the baseline/SPY/adopt-framing prose
+    in write_report is the record of the Dec 6, 2026 run (see the dated
+    report title), not a template. Assert the computed stats it cites
+    still match that record; a re-run on different inputs fails loudly
+    here instead of emitting stale conclusions. Output is unchanged
+    when they match."""
+    d1, v1, v2 = s['D1'], s['V1'], s['V2']
+
+    def pin(cond, what):
+        # Explicit raise, not bare assert: python -O must not strip
+        # the pin (PR #183 review BLOCK).
+        if not cond:
+            raise AssertionError('HIST pin (Dec 6, 2026 issue #19 record): ' + what)
+
+    def close(got, want, tol, what):
+        pin(got is not None and abs(got - want) <= tol,
+            f'{what} {got!r} != recorded {want!r}')
+
+    # Baseline D1 + SPY buy-and-hold line.
+    close(d1['ret'], 0.3065, 0.001, 'D1 return')
+    close(d1['realized'], 613.91, 0.06, 'D1 realized')
+    close(d1['max_dd'], -0.2793, 0.001, 'D1 max drawdown')
+    close(d1['pf'], 1.08, 0.006, 'D1 profit factor')
+    close(d1.get('spy_ret'), 0.5420, 0.001, 'SPY buy-and-hold return')
+    close(d1.get('spy_max_dd'), -0.1900, 0.001, 'SPY max drawdown')
+    # Adopt framing: recorded verdicts are V1 REJECT (realized
+    # give-back) and V2 ADOPT (risk-adjusted gain, no give-back).
+    pin((ver1, ver2) == ('REJECT', 'ADOPT'),
+        f'recorded verdicts V1 REJECT / V2 ADOPT, got {ver1}/{ver2}')
+    close(v1['realized'], 203.81, 0.06, 'V1 realized')
+    close(v2['realized'], 668.48, 0.06, 'V2 realized')
+    close(d1['sharpe'], 0.50, 0.006, 'D1 Sharpe')
+    close(v1['sharpe'], 0.30, 0.006, 'V1 Sharpe')
+    close(v2['sharpe'], 0.52, 0.006, 'V2 Sharpe')
+    close(v1['max_dd'], -0.1449, 0.001, 'V1 max drawdown')
+    close(v2['max_dd'], -0.2779, 0.001, 'V2 max drawdown')
+    pin(v1['realized'] < d1['realized'] < v2['realized'],
+        'V1 realized give-back, V2 realized gain vs D1')
+
+
 def write_report(s, t10, stats, results, scales):
     d1, v1, v2 = s['D1'], s['V1'], s['V2']
     ver1, why1 = verdict_for('V1', v1, d1)
     ver2, why2 = verdict_for('V2', v2, d1)
+    _assert_hist_pins(s, ver1, ver2)
     lines = []
     lines.append('# Issue #19 — volatility-targeting overlay on the D1 '
                  'book (Barroso & Santa-Clara), Dec 6 2026')

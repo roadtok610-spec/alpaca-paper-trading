@@ -64,12 +64,113 @@ def crypto_breakdown(closed):
     eq = [c for c in closed if c['kind'] != 'crypto']
     return {
         'n_crypto': len(cr),
+        'crypto_symbols': sorted({c['sym'] for c in cr}),
         'n_equity': len(eq),
         'crypto_gross': sum(c['realized'] for c in cr),
         'crypto_cost': sum(c['cost'] for c in cr),
         'crypto_net': sum(c['realized'] - c['cost'] for c in cr),
         'equity_cost': sum(c['cost'] for c in eq),
     }
+
+
+# Issue #178: the pre-registered-spread prose is built from the
+# figures it cites. Defaults are the recorded Kaiko/Aleti readings;
+# the assumed half-spread comes from the cost model in main(), so
+# changing the assumption (or a cited figure) flips the
+# conservatism conclusion instead of leaving it stale.
+
+def source_line(aleti_full_bp=2.98, aleti_pct=0.0298):
+    return ('- **Source:** Aleti & Mizrach (2021), "Bitcoin spot '
+            'and futures market microstructure", Journal of Futures '
+            f'Markets — BTC/USD spot bid-ask spreads average '
+            f'{aleti_pct:g}% ({aleti_full_bp:g}bp full, '
+            f'~{aleti_full_bp / 2.0:.1f}bp half) across Coinbase '
+            'and three other settlement spot exchanges, averaged '
+            'over a multi-year window including volatile periods. '
+            'https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163')
+
+
+def cross_check_line(half_spread_bp=BASE_CRYPTO_HALF_SPREAD_BPS,
+                     coinbase_bp=0.3, kraken_bp=0.1,
+                     bitstamp_bp=1.9, aleti_full_bp=2.98):
+    """Kaiko cross-check bullet. The recorded wording is emitted
+    only for the exact recorded figures; otherwise the
+    below-Aleti and conservative conclusions are recomputed (the
+    half-spread is conservative against the cross-checks when its
+    round-trip exceeds the widest Kaiko full spread)."""
+    if (half_spread_bp, coinbase_bp, kraken_bp, bitstamp_bp,
+            aleti_full_bp) == (1.5, 0.3, 0.1, 1.9, 2.98):
+        return ('- **Cross-checks:** Kaiko (Jun 17, 2024) reported '
+                'BTC-USD bid-ask spreads had fallen to 0.3bp full on '
+                'Coinbase and 0.1bp on Kraken (1.9bp on Bitstamp) '
+                'following the spot-ETF approvals. '
+                'https://www.kaiko.com/resources/'
+                'bitcoins-dwindling-volatility-signals-maturity '
+                'All three sit below the Aleti average (2.98bp '
+                'full), so 1.5bp half is conservative, not a '
+                'calm-day quote. (Earlier unverified sub-figures '
+                'were removed per issue #79; the cross-check now '
+                'rests only on the linked Kaiko reading.)')
+    widest = max(coinbase_bp, kraken_bp, bitstamp_bp)
+    head = (f'- **Cross-checks:** Kaiko (Jun 17, 2024) reported '
+            f'BTC-USD bid-ask spreads had fallen to {coinbase_bp:g}bp '
+            f'full on Coinbase and {kraken_bp:g}bp on Kraken '
+            f'({bitstamp_bp:g}bp on Bitstamp) following the '
+            f'spot-ETF approvals. '
+            f'https://www.kaiko.com/resources/'
+            f'bitcoins-dwindling-volatility-signals-maturity ')
+    tail = (' (Earlier unverified sub-figures were removed per '
+            'issue #79; the cross-check now rests only on the '
+            'linked Kaiko reading.)')
+    if widest < aleti_full_bp and 2.0 * half_spread_bp > widest:
+        conclusion = (f'All three sit below the Aleti average '
+                      f'({aleti_full_bp:g}bp full), so '
+                      f'{half_spread_bp:g}bp half is conservative, '
+                      f'not a calm-day quote.')
+    elif widest < aleti_full_bp:
+        conclusion = (f'All three sit below the Aleti average '
+                      f'({aleti_full_bp:g}bp full), but '
+                      f'{half_spread_bp:g}bp half (a '
+                      f'{2.0 * half_spread_bp:g}bp round-trip) does '
+                      f'not exceed the widest Kaiko reading '
+                      f'({widest:g}bp full), so it cannot be called '
+                      f'conservative against these cross-checks.')
+    else:
+        conclusion = (f'Not all three sit below the Aleti average '
+                      f'({aleti_full_bp:g}bp full) — the widest is '
+                      f'{widest:g}bp full — so the conservatism '
+                      f'argument from these cross-checks does not '
+                      f'hold as stated for {half_spread_bp:g}bp half.')
+    return head + conclusion + tail
+
+
+def scope_line(d1_closed, va_closed):
+    """Scope bullet computed from the closed crypto positions in
+    each run (pairs present and counts), not asserted."""
+    def crypto(closed):
+        return [c for c in closed if c['kind'] == 'crypto']
+    d1, va = crypto(d1_closed), crypto(va_closed)
+    symbols = sorted({c['sym'] for c in d1 + va})
+    counts = f'({len(d1)} D1 / {len(va)} V-A closed crypto positions)'
+    if symbols == ['BTC/USD', 'ETH/USD']:
+        return (f'- **Scope:** BTC/USD and ETH/USD only — the only '
+                f'two crypto pairs in the book {counts}.')
+    if not symbols:
+        return (f'- **Scope:** no crypto pairs in the book '
+                f'{counts}.')
+    noun = 'pair' if len(symbols) == 1 else 'pairs'
+    return (f'- **Scope:** {", ".join(symbols)} — '
+            f'{len(symbols)} crypto {noun} in the book {counts}.')
+
+
+def caveat_line(half_spread_bp=BASE_CRYPTO_HALF_SPREAD_BPS):
+    return ('- **Caveat:** this is the quoted top-of-book spread. '
+            'Alpaca routes crypto orders to market makers and '
+            'publishes no spread figure, so a routed retail fill '
+            'may pay more than top-of-book; spreads also widen to '
+            '5–10bp full in volatile periods. The 2x stress variant '
+            f'({2.0 * half_spread_bp:g}bp crypto half) partially '
+            'covers that.')
 
 
 def verdict(d1_net, d1_net_2x, va_net, va_net_2x):
@@ -155,35 +256,19 @@ def main():
                  'before any run)')
     lines.append('')
     lines.append(f'- **Crypto half-spread: '
-                 f'{BASE_CRYPTO_HALF_SPREAD_BPS}bp per side** (equity '
-                 f'half-spread stays 5bp; impact c=0.75, commission $0).')
-    lines.append('- **Source:** Aleti & Mizrach (2021), "Bitcoin spot '
-                 'and futures market microstructure", Journal of Futures '
-                 'Markets — BTC/USD spot bid-ask spreads average 0.0298% '
-                 '(2.98bp full, ~1.5bp half) across Coinbase and three '
-                 'other settlement spot exchanges, averaged over a '
-                 'multi-year window including volatile periods. '
-                 'https://onlinelibrary.wiley.com/doi/abs/10.1002/fut.22163')
-    lines.append('- **Cross-checks:** Kaiko (Jun 17, 2024) reported '
-                 'BTC-USD bid-ask spreads had fallen to 0.3bp full on '
-                 'Coinbase and 0.1bp on Kraken (1.9bp on Bitstamp) '
-                 'following the spot-ETF approvals. '
-                 'https://www.kaiko.com/resources/'
-                 'bitcoins-dwindling-volatility-signals-maturity '
-                 'All three sit below the Aleti average (2.98bp '
-                 'full), so 1.5bp half is conservative, not a '
-                 'calm-day quote. (Earlier unverified sub-figures '
-                 'were removed per issue #79; the cross-check now '
-                 'rests only on the linked Kaiko reading.)')
-    lines.append('- **Scope:** BTC/USD and ETH/USD only — the only two '
-                 'crypto pairs in the book (80 D1 / 82 V-A closed '
-                 'crypto positions).')
-    lines.append('- **Caveat:** this is the quoted top-of-book spread. '
-                 'Alpaca routes crypto orders to market makers and '
-                 'publishes no spread figure, so a routed retail fill '
-                 'may pay more than top-of-book; spreads also widen to '
-                 '5–10bp full in volatile periods. The 2x stress variant '
-                 '(3bp crypto half) partially covers that.')
+                 f'{CRYPTO_SPREAD_MODEL.crypto_half_spread_bps:g}bp '
+                 f'per side** (equity half-spread stays '
+                 f'{CRYPTO_SPREAD_MODEL.half_spread_bps:g}bp; impact '
+                 f'c={CRYPTO_SPREAD_MODEL.impact_c:g}, commission '
+                 f'${CRYPTO_SPREAD_MODEL.commission_per_side:g}).')
+    lines.append(source_line())
+    lines.append(cross_check_line(
+        half_spread_bp=(
+            CRYPTO_SPREAD_MODEL.crypto_half_spread_bps)))
+    lines.append(scope_line(results['D1'][1]['closed'],
+                            results['V-A'][1]['closed']))
+    lines.append(caveat_line(
+        CRYPTO_SPREAD_MODEL.crypto_half_spread_bps))
     lines.append('')
     lines.append('## Verdict (issue #32 rules, as stated in '
                  'backtest-issue32-costs.md:82-86)')
@@ -206,10 +291,15 @@ def main():
     lines.append('')
     lines.append('### Headline (D1 and V-A, full window Jan 2024 – Dec 2026)')
     lines.append('')
-    lines.append('Cost model: equity half-spread 5bp/side, crypto '
-                 'half-spread 1.5bp/side, impact c=0.75 × ATR(14)% × '
-                 'sqrt(Q/ADV60), commission $0. Base case multiplier 1.0; '
-                 'stress 2.0.')
+    lines.append(
+        f'Cost model: equity half-spread '
+        f'{CRYPTO_SPREAD_MODEL.half_spread_bps:g}bp/side, crypto '
+        f'half-spread '
+        f'{CRYPTO_SPREAD_MODEL.crypto_half_spread_bps:g}bp/side, '
+        f'impact c={CRYPTO_SPREAD_MODEL.impact_c:g} × ATR(14)% × '
+        f'sqrt(Q/ADV60), commission '
+        f'${CRYPTO_SPREAD_MODEL.commission_per_side:g}. Base case '
+        f'multiplier 1.0; stress 2.0.')
     lines.append('')
     lines.append('| Metric | D1 gross | D1 net of costs | V-A gross | '
                  'V-A net of costs |')
@@ -298,7 +388,8 @@ def main():
             ('Crypto gross realized',
              f"${d1s['crypto_gross']:+,.2f}",
              f"${vas['crypto_gross']:+,.2f}"),
-            ('Crypto cost (1.5bp half-spread)',
+            ('Crypto cost (%gbp half-spread)'
+             % CRYPTO_SPREAD_MODEL.crypto_half_spread_bps,
              f"${d1s['crypto_cost']:,.2f}",
              f"${vas['crypto_cost']:,.2f}"),
             ('Crypto cost under issue #32 (5bp half-spread)',

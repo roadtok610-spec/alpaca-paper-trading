@@ -456,6 +456,51 @@ def simulate(cache):
             'last_close': last_close}
 
 
+def _pin178(record, checks):
+    """Issue #178 date-pin for record-only report prose.
+
+    The prose this guards quotes the recorded Dec 2026 run; it is not
+    regenerated from the current inputs. Each check is
+    (name, actual, recorded, tolerance), tolerance None for exact
+    values. Dollar tolerances are $0.10, not $0.01: several recorded
+    prose figures already differ by a few cents from the generated
+    tables (per-trade rounding in the original write-up). A re-run
+    whose computed stats no longer match the recorded ones fails
+    loudly here instead of emitting stale conclusions; matching
+    inputs emit the prose byte-identically.
+    """
+    for name, actual, recorded, tol in checks:
+        ok = (actual == recorded if tol is None
+              else actual is not None
+              and abs(actual - recorded) <= tol)
+        if not ok:
+            raise AssertionError(
+                f'issue #178 pinned record mismatch [{record}]: '
+                f'{name}={actual!r} != recorded {recorded!r} '
+                f'(tolerance {tol!r}); the dated prose for this '
+                f'record must be updated or removed before '
+                f're-running on different inputs')
+
+
+def _held_across_named_gaps178(closed, positions):
+    """Positions held across the split paragraph's named untouched
+    gaps (SNAP 2024-02-07, SMCI 2024-10-30). The paragraph's
+    31-splits / 35-gaps counts come from adjust_splits.py's manifest,
+    which write_report does not receive, so they carry no computable
+    check here; the section heading dates that record instead
+    (issue #178). The 'no simulated position was held across any of
+    those' claim is checked for the two named gaps."""
+    n = 0
+    for sym, gap in (('SNAP', '2024-02-07'), ('SMCI', '2024-10-30')):
+        n += sum(1 for c in closed if c['sym'] == sym
+                 and c['entry_date'] < gap <= c['exit_date'])
+        pos = positions.get(sym)
+        if pos is not None and pos.get('entry_date') \
+                and pos['entry_date'] < gap:
+            n += 1
+    return n
+
+
 def write_report(res, cache):
     closed = res['closed']
     events = res['events']
@@ -644,7 +689,7 @@ def write_report(res, cache):
                  'sample, not a verdict. Do not tune thresholds on this '
                  'window to make the number look better.')
     lines.append('')
-    lines.append('## First run (unadjusted data) — the split artifact, fixed')
+    lines.append('## First run (unadjusted data, Dec 2026) — the split artifact, fixed')
     lines.append('')
     lines.append('The first run of this simulation used Alpaca bars as '
                  'returned, which are NOT adjusted for splits. It reported '
@@ -656,6 +701,10 @@ def write_report(res, cache):
                  'split (ORLY 15:1 on 2025-06-10, WRB 3:2 on 2024-07-11). '
                  'The "gap" was the split, not a market move.')
     lines.append('')
+    _pin178('walkforward split-adjust paragraph, Dec 2026', [
+        ('held_across_named_gaps',
+         _held_across_named_gaps178(closed, res['positions']), 0, None),
+    ])
     lines.append('`adjust_splits.py` detects splits mechanically '
                  '(overnight open/prev-close within 3% of a standard split '
                  'ratio) and adjusts all earlier bars. It found and fixed '
@@ -691,12 +740,27 @@ def write_report(res, cache):
                         if res['positions'][sym].get('trimmed'))
         trim_note = (f'; {n_trimmed} of them trimmed once, banking '
                      f'${vd["banked_open"]:+,.2f}' if n_trimmed else '')
-        headline_part = (
-            f'The old headline — {total_ret_pct:+.2f}% final value — was '
-            f'mostly UNREALIZED: {len(open_pos)} open position'
-            f'{"s" if len(open_pos) != 1 else ""} ({open_syms}) rode the '
-            f'window to its end still open, marked at their last close'
-            f'{trim_note}. ')
+        # Issue #178: 'mostly UNREALIZED' is gated on the computed
+        # unrealized share, not asserted for any run with open
+        # positions. The recorded Dec 2026 run (unrealized +$460.79
+        # vs realized -$72.87) takes the first branch unchanged.
+        if vd['unrealized'] > 0 and \
+                vd['unrealized'] >= abs(vd['realized']):
+            headline_part = (
+                f'The old headline — {total_ret_pct:+.2f}% final value — was '
+                f'mostly UNREALIZED: {len(open_pos)} open position'
+                f'{"s" if len(open_pos) != 1 else ""} ({open_syms}) rode the '
+                f'window to its end still open, marked at their last close'
+                f'{trim_note}. ')
+        else:
+            headline_part = (
+                f'The old headline — {total_ret_pct:+.2f}% final value — was '
+                f'not mostly unrealized: {len(open_pos)} open position'
+                f'{"s" if len(open_pos) != 1 else ""} ({open_syms}) '
+                f'{"were" if len(open_pos) != 1 else "was"} still open at '
+                f'the end, marked at their last close{trim_note}, but '
+                f'unrealized P&L was ${vd["unrealized"]:+,.2f} against '
+                f'${vd["realized"]:+,.2f} realized banked. ')
     else:
         headline_part = (
             f'The headline — {total_ret_pct:+.2f}% final value — is fully '
@@ -731,11 +795,32 @@ def write_report(res, cache):
                    f'single most important finding: the system needs a time '
                    f'stop / exit discipline, not a better entry score.')
     else:
-        finding = (f'The headline and the realized record diverge because '
-                   f'there is no time stop: capital sits in open positions '
-                   f'for years{quiet}. That is the single most important '
-                   f'finding: the system needs a time stop / exit '
-                   f'discipline, not a better entry score.')
+        # Issue #178: 'diverge ... capital sits in open positions for
+        # years' is gated on a material unrealized gap (>=5% of start
+        # cash) and an open position actually held >=1 year; smaller
+        # or younger gaps get the neutral generated wording.
+        _oldest_open = min(
+            (res['positions'][sym].get('entry_date') or '9999-12-31'
+             for sym, *_ in open_pos), default='9999-12-31')
+        _sat_year = bool(res['spy_dates']) and (
+            datetime.date.fromisoformat(res['spy_dates'][-1])
+            - datetime.date.fromisoformat(_oldest_open)).days >= 365
+        if abs(vd['unrealized']) >= 0.05 * START_CASH and _sat_year:
+            finding = (f'The headline and the realized record diverge because '
+                       f'there is no time stop: capital sits in open positions '
+                       f'for years{quiet}. That is the single most important '
+                       f'finding: the system needs a time stop / exit '
+                       f'discipline, not a better entry score.')
+        else:
+            finding = (f'The headline and the realized record differ by '
+                       f'${vd["unrealized"]:+,.2f} of unrealized P&L on '
+                       f'{len(open_pos)} open position'
+                       f'{"s" if len(open_pos) != 1 else ""}{quiet}; a gap '
+                       f'that size is not, on its own, evidence about '
+                       f'holding period or exit discipline. That is the '
+                       f'single most important finding: judge the system '
+                       f'on the realized record above, not the marked '
+                       f'headline.')
     lines.append(
         f'{headline_part}The realized trading record is {record_word}: '
         f'{len(closed)} closed positions, '

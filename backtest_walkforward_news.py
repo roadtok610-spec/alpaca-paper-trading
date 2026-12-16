@@ -51,10 +51,6 @@ from analyze import score_bars
 from cache_freshness import verify_or_exit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, 'bars_cache_2024_2026.json')
-UNIVERSE = os.path.join(HERE, 'universe.txt')
-REPORT = os.path.join(HERE, 'backtest-walkforward-2024-2026.md')
-TRADELOG = os.path.join(HERE, 'backtest-walkforward-2024-2026-trades.csv')
 
 START_CASH = 2000.0
 POS_SIZE_STOCK = 250.0
@@ -63,8 +59,6 @@ RESERVE = 150.0
 MAX_POS = 6
 MAX_BUYS_PER_DAY = 2
 BANNED = {'TSLA', 'NVDA'}
-FETCH_START = '2023-11-01T00:00:00Z'
-FETCH_END = '2026-12-05T00:00:00Z'
 SIM_START = '2024-01-01'
 SIM_END = '2026-12-04'
 COV_START = '2026-06-01'  # coverage-window restart: safely inside the
@@ -104,56 +98,6 @@ def _req(url, tries=4):
                 continue
             raise SystemExit(f'API {url} -> {e.code}: '
                              f'{e.read().decode()[:300]}')
-
-
-def fetch_stock_bars(symbols, feed=None):
-    """Multi-symbol daily bars; follows next_page_token (endpoint paginates
-    by TOTAL bars per page, so limit=10000 and page through)."""
-    out = {}
-    n_chunks = (len(symbols) + 49) // 50
-    for ci in range(0, len(symbols), 50):
-        chunk = symbols[ci:ci + 50]
-        token = None
-        while True:
-            path = ('/v2/stocks/bars?symbols='
-                    + urllib.parse.quote(','.join(chunk))
-                    + '&timeframe=1Day&limit=10000&start=' + FETCH_START
-                    + '&end=' + FETCH_END)
-            if feed:
-                path += '&feed=' + feed
-            if token:
-                path += '&page_token=' + urllib.parse.quote(token)
-            data = _req(trade.DATA_HOST + path)
-            for sym, bars in (data.get('bars', {}) or {}).items():
-                out.setdefault(sym, []).extend(bars)
-            token = data.get('next_page_token')
-            if not token:
-                break
-            time.sleep(0.2)
-        time.sleep(0.5)
-        log(f'  stocks chunk {ci // 50 + 1}/{n_chunks} done '
-            f'({len(out)} symbols so far)')
-    return out
-
-
-def fetch_crypto_bars(symbols):
-    out = {}
-    token = None
-    while True:
-        path = ('/v1beta3/crypto/us/bars?symbols='
-                + urllib.parse.quote(','.join(symbols))
-                + '&timeframe=1Day&limit=10000&start=' + FETCH_START
-                + '&end=' + FETCH_END)
-        if token:
-            path += '&page_token=' + urllib.parse.quote(token)
-        data = _req(trade.DATA_HOST + path)
-        for sym, bars in (data.get('bars', {}) or {}).items():
-            out.setdefault(sym, []).extend(bars)
-        token = data.get('next_page_token')
-        if not token:
-            break
-        time.sleep(0.2)
-    return out
 
 
 # --- News gate (Alpaca News API, /v1beta1/news) -------------------------
@@ -270,60 +214,6 @@ def gate_check(symbols, decision_date, cache, edgar_cache=None):
                     'edgar_freshest_age_h':
                         min(edgar_ages) if edgar_ages else None}
     return out
-
-
-def compact(bars):
-    """Bars -> sorted, de-duplicated [date, o, h, l, c, v] lists."""
-    by_date = {}
-    for b in bars:
-        by_date[b['t'][:10]] = [b['t'][:10], b['o'], b['h'], b['l'],
-                                b['c'], b['v']]
-    return [by_date[d] for d in sorted(by_date)]
-
-
-def coverage(symbols, feed=None):
-    """Fetch one feed and count usable symbols (>=21 bars in-window and a
-    bar on/after 2026-11-01, i.e. not stale). Returns (compacted, usable)."""
-    stocks = [s for s in symbols if '/' not in s]
-    cryptos = [s for s in symbols if '/' in s]
-    raw = fetch_stock_bars(stocks, feed)
-    raw.update(fetch_crypto_bars(cryptos))
-    comp = {s: compact(b) for s, b in raw.items()}
-    usable = 0
-    for s in symbols:
-        bars = [b for b in comp.get(s, [])
-                if SIM_START <= b[0] <= SIM_END]
-        if len(bars) >= 21 and bars and bars[-1][0] >= '2026-11-01':
-            usable += 1
-    return comp, usable
-
-
-def fetch_all():
-    syms = []
-    for line in open(UNIVERSE):
-        line = line.strip()
-        if line and not line.startswith('#'):
-            syms.append(line)
-    syms = sorted(set(syms) | {'SPY'})
-    log(f'fetching {len(syms)} symbols (default feed/IEX) ...')
-    comp, usable = coverage(syms)
-    feed = 'iex (default)'
-    if usable < 0.90 * len(syms):
-        log(f'  default-feed usable only {usable}/{len(syms)}; '
-            f'retrying with feed=sip ...')
-        comp2, usable2 = coverage(syms, feed='sip')
-        if usable2 > usable:
-            comp, usable, feed = comp2, usable2, 'sip'
-            log(f'  sip usable {usable2}/{len(syms)} - using sip')
-        else:
-            log(f'  sip usable {usable2}/{len(syms)} - keeping default')
-    cache = {'feed': feed, 'fetched_at': datetime.datetime.now(
-        datetime.timezone.utc).isoformat(), 'symbols': comp}
-    with open(CACHE, 'w') as f:
-        json.dump(cache, f)
-    log(f'cache written: {CACHE} ({os.path.getsize(CACHE) / 1e6:.1f} MB), '
-        f'feed={feed}, usable {usable}/{len(syms)}')
-    return cache
 
 
 def simulate(cache, news_gate=False, sim_start=SIM_START,
@@ -584,252 +474,6 @@ def simulate(cache, news_gate=False, sim_start=SIM_START,
             'sim_start': sim_start, 'sim_end': sim_end}
 
 
-def write_report(res, cache):
-    closed = res['closed']
-    events = res['events']
-    curve = res['equity_curve']
-    end_val = res['end_val']
-    strat_ret = end_val / START_CASH - 1
-
-    buys = [e for e in events if e[2] == 'BUY']
-    sells = [e for e in events if e[2] in ('STOP', 'STOP-GAP', 'TRIM')]
-    stops = [e for e in events if e[2] in ('STOP', 'STOP-GAP')]
-    trims = [e for e in events if e[2] == 'TRIM']
-    wins = [c for c in closed if c['realized'] > 0]
-    losses = [c for c in closed if c['realized'] <= 0]
-    win_rate = len(wins) / len(closed) if closed else 0.0
-    avg_win = sum(c['realized'] for c in wins) / len(wins) if wins else 0.0
-    avg_loss = sum(c['realized'] for c in losses) / len(losses) if losses else 0.0
-    avg_win_r = sum(c['R'] for c in wins) / len(wins) if wins else 0.0
-    avg_loss_r = sum(c['R'] for c in losses) / len(losses) if losses else 0.0
-    gross_p = sum(c['realized'] for c in wins)
-    gross_l = abs(sum(c['realized'] for c in losses))
-    pf = gross_p / gross_l if gross_l else float('inf')
-    win_sells = sum(1 for e in sells if e[6] > 0)
-
-    # Per-year breakdown (realized P&L attributed to exit year). Show every
-    # year in the window even when nothing happened (2025: the portfolio
-    # sat full on six 2024 entries all year - no exits, no new buys).
-    years = {}
-    for y in ('2024', '2025', '2026'):
-        years[y] = {'realized': 0.0, 'closed': 0, 'entered': 0}
-    for c in closed:
-        y = c['exit_date'][:4]
-        years.setdefault(y, {'realized': 0.0, 'closed': 0, 'entered': 0})
-        years[y]['realized'] += c['realized']
-        years[y]['closed'] += 1
-    for e in buys:
-        y = e[0][:4]
-        years.setdefault(y, {'realized': 0.0, 'closed': 0, 'entered': 0})
-        years[y]['entered'] += 1
-    year_end_eq = {}
-    for d, v in curve:
-        year_end_eq[d[:4]] = v
-
-    best = sorted(closed, key=lambda c: -c['realized'])[:5]
-    worst = sorted(closed, key=lambda c: c['realized'])[:5]
-
-    open_pos = []
-    for sym, pos in res['positions'].items():
-        lc = res['last_close'].get(sym, pos['entry'])
-        open_pos.append((sym, pos['qty'], pos['entry'], lc,
-                         pos['qty'] * lc, pos['realized']))
-
-    n_universe = len([s for s in cache['symbols'] if s != 'SPY'])
-    lines = []
-    lines.append('# Walk-forward simulation — current algorithm, '
-                 'Jan 1 2024 to Dec 4 2026')
-    lines.append('')
-    lines.append('Simulation of the STRATEGY.md rules as of Dec 4, 2026, '
-                 'pretending to start with $2,000 on Jan 1, 2024 with no '
-                 'knowledge of the future. Decisions once per trading day '
-                 'at the close, executed at the next day\'s open. Pure '
-                 'simulation on historical bars — no orders were placed.')
-    lines.append('')
-    lines.append('## Headline')
-    lines.append('')
-    lines.append(f'- Strategy: ${START_CASH:.0f} -> **${end_val:,.2f}** '
-                 f'({strat_ret * 100:+.2f}%)')
-    lines.append(f'- SPY buy-and-hold, same window: '
-                 f'{res["spy_ret"] * 100:+.2f}% '
-                 f'(${START_CASH * (1 + res["spy_ret"]):,.2f})')
-    lines.append(f'- Max drawdown: strategy {res["max_dd"] * 100:.2f}%, '
-                 f'SPY {res["spy_max_dd"] * 100:.2f}%')
-    lines.append(f'- Trades: {len(buys)} buys, {len(sells)} sells '
-                 f'({len(stops)} stops, {len(trims)} trims), '
-                 f'{len(closed)} closed positions; '
-                 f'win rate {len(wins)}/{len(closed)} '
-                 f'({win_rate * 100:.1f}%) on closed positions; '
-                 f'winning sells {win_sells}/{len(sells)}')
-    lines.append(f'- Average win: ${avg_win:,.2f} ({avg_win_r:+.2f}R); '
-                 f'average loss: ${avg_loss:,.2f} ({avg_loss_r:+.2f}R); '
-                 f'profit factor {pf:.2f}')
-    lines.append(f'- Open positions at end: {len(open_pos)} '
-                 f'(marked at last close, unrealized)')
-    lines.append(f'- Loser-bench triggers: {res["bench_events"]}; '
-                 f'days with a buy-bar candidate: {res["cand_days"]}; '
-                 f'total candidate signals >= buy bar: {res["cand_total"]}')
-    lines.append('')
-    lines.append('## By year (realized P&L attributed to exit year)')
-    lines.append('')
-    lines.append('| Year | Entered | Closed | Realized P&L | Year-end equity |')
-    lines.append('|-----:|--------:|-------:|-------------:|----------------:|')
-    for y in sorted(years):
-        lines.append(f'| {y} | {years[y]["entered"]} | {years[y]["closed"]} | '
-                     f'${years[y]["realized"]:+,.2f} | '
-                     f'${year_end_eq.get(y, 0):,.2f} |')
-    lines.append('')
-    lines.append('## Top 5 best closed positions (by realized P&L)')
-    lines.append('')
-    for c in best:
-        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
-                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
-                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
-                     f'{c["reason"]}, score {c["score"]}/5')
-    lines.append('')
-    lines.append('## Top 5 worst closed positions (by realized P&L)')
-    lines.append('')
-    for c in worst:
-        lines.append(f'- {c["sym"]}: {c["entry_date"]} -> {c["exit_date"]}, '
-                     f'${c["entry"]:.2f} -> ${c["exit"]:.2f}, '
-                     f'${c["realized"]:+,.2f} ({c["R"]:+.2f}R), '
-                     f'{c["reason"]}, score {c["score"]}/5')
-    lines.append('')
-    lines.append('## Ending open positions (marked at last close)')
-    lines.append('')
-    if open_pos:
-        for sym, qty, entry, lc, val, real in sorted(open_pos):
-            lines.append(f'- {sym}: {qty:.4f} sh @ ${entry:.2f} entry, '
-                         f'last ${lc:.2f}, value ${val:,.2f}, '
-                         f'realized so far ${real:+,.2f}')
-    else:
-        lines.append('- none')
-    lines.append('')
-    lines.append('## Data coverage')
-    lines.append('')
-    lines.append(f'- Universe: {n_universe} symbols + SPY; '
-                 f'usable (>=21 in-window bars, last bar >= Nov 1, 2026): '
-                 f'{len(res["usable"])}; stale: {len(res["stale"])}; '
-                 f'no bars at all: {len(res["missing"])}; '
-                 f'feed used: {res["feed"]}')
-    if res['stale']:
-        lines.append('- Stale (last bar date shown): ' + ', '.join(
-            f'{s} ({n} bars, last {d})' for s, n, d in res['stale'][:25])
-            + (' ...' if len(res['stale']) > 25 else ''))
-    if res['missing']:
-        lines.append('- No bars: ' + ', '.join(res['missing'][:25])
-                     + (' ...' if len(res['missing']) > 25 else ''))
-    lines.append(f'- Trading days simulated: {len(res["spy_dates"])} '
-                 f'({res["spy_dates"][0]} to {res["spy_dates"][-1]})')
-    lines.append('')
-    lines.append('## Model assumptions (chosen where the rules were ambiguous)')
-    lines.append('')
-    lines.append('- Decisions once per day at the close; the live bot runs '
-                 'hourly, but every signal comes from daily bars, so the '
-                 'daily step is the faithful model. Buys execute at the '
-                 'next bar\'s open (the live bot waits until 07:00 PT; '
-                 'the open is the clean approximation).')
-    lines.append('- One position per symbol at a time; the live bot can add '
-                 'to a holding, the simulation does not.')
-    lines.append('- A position trims at most once (+10% at the close); the '
-                 'remaining half then runs to its stop or the end.')
-    lines.append('- "SPY down >1% on the day" is measured at the decision '
-                 'close (close vs prior close); "below MA5" is close vs '
-                 'the 5-day moving average of closes, both known at the '
-                 'decision close.')
-    lines.append('- Crypto (BTC/USD, ETH/USD) is scored and traded on the '
-                 'stock trading calendar at $100 notional, same stop/trim '
-                 'rules, executed at the next day\'s open.')
-    lines.append('- No commissions/fees; no slippage except the gap-aware '
-                 'stop (open below the stop fills at the open).')
-    lines.append('')
-    lines.append('## Caveats — read before trusting the number')
-    lines.append('')
-    lines.append('- **Score-only: no news catalyst.** The live system buys '
-                 'only after real-world research (fresh catalyst required); '
-                 'that gate cannot be replicated historically. This '
-                 'simulation buys every score-qualified name, so it is an '
-                 'UPPER BOUND on trade frequency — the live bot would trade '
-                 'less, and (if the catalyst gate works) better.')
-    lines.append('- **Survivorship bias.** universe.txt is today\'s S&P 500 '
-                 '(Dec 2025) applied to 2024-2026. Names that were delisted, '
-                 'acquired, or dropped from the index since 2024 are '
-                 'missing, which flatters the result.')
-    lines.append('- **Warm-up data.** Bars from Nov-Dec 2023 are used only '
-                 'to compute MA20/RSI for early Jan 2024 decisions. No '
-                 'trade is placed before Jan 2024 and no future data is '
-                 'used at any decision.')
-    lines.append('- **No look-ahead.** Every signal uses closes through the '
-                 'decision day only; execution is at the next open.')
-    lines.append('- The 2024-2026 window includes a strong bull market and '
-                 'the 2025-2026 drawdown; a single 3-year window is one '
-                 'sample, not a verdict. Do not tune thresholds on this '
-                 'window to make the number look better.')
-    lines.append('')
-    lines.append('## First run (unadjusted data) — the split artifact, fixed')
-    lines.append('')
-    lines.append('The first run of this simulation used Alpaca bars as '
-                 'returned, which are NOT adjusted for splits. It reported '
-                 '+3.22% ($2,064.32), 42 buys, 36 closed positions, win '
-                 'rate 25%, profit factor 0.16 — but two of its worst '
-                 'trades were fake: ORLY showed a -$100.81 (-8.06R) '
-                 '"STOP-GAP" loss (entered $991.14, exited $90.00) and WRB '
-                 'a -$19.46 (-1.56R) loss, both on the morning of a stock '
-                 'split (ORLY 15:1 on 2025-06-10, WRB 3:2 on 2024-07-11). '
-                 'The "gap" was the split, not a market move.')
-    lines.append('')
-    lines.append('`adjust_splits.py` detects splits mechanically '
-                 '(overnight open/prev-close within 3% of a standard split '
-                 'ratio) and adjusts all earlier bars. It found and fixed '
-                 '31 splits in the window (including CMG 50:1, NVDA 10:1, '
-                 'AVGO 10:1, SMCI 10:1, WMT 3:1, BKNG 25:1). The numbers '
-                 'above are the re-run on split-adjusted bars. 35 other '
-                 'overnight gaps were left untouched because they are not '
-                 'near a clean split ratio — genuine earnings gaps and '
-                 'crashes (e.g. SNAP -31% on 2024-02-07, SMCI -29% on '
-                 '2024-10-30), plus a few spinoffs (DD) that cannot be '
-                 'adjusted from price data alone; no simulated position was '
-                 'held across any of those, so they do not affect the '
-                 'result. The live bot reads the same unadjusted bars, so '
-                 'it has the same exposure: a split in a held name looks '
-                 'like a -90% gap to the live stop check.')
-    lines.append('')
-    lines.append('## How to read the headline (+19.40%)')
-    lines.append('')
-    lines.append('The +19.40% is mostly UNREALIZED: four positions bought '
-                 'in Jan 2024 (LLY, MCK, WRB, ORLY) trimmed once each and '
-                 'then never hit their -5% stop, plus two 2026 entries '
-                 '(CAH, TSCO), rode the bull market to Dec 2026 still '
-                 'open. The realized trading '
-                 'record is negative: 20 closed positions, -$145.12 '
-                 'realized, win rate 25%, profit factor 0.19, average loss '
-                 '-1.04R vs average win +0.56R. In other words the rules as '
-                 'written do not make money by trading; the headline gain '
-                 'comes from NOT selling — there is no time stop, so '
-                 'capital sits in a handful of winners for years (and the '
-                 'portfolio sat full with zero trades in all of 2025). '
-                 'That is the single most important finding: the system '
-                 'needs a time stop / exit discipline, not a better entry '
-                 'score.')
-    lines.append('')
-    text = '\n'.join(lines)
-    with open(REPORT, 'w') as f:
-        f.write(text + '\n')
-
-    with open(TRADELOG, 'w', newline='') as f:
-        w = csv.writer(f)
-        w.writerow(['date', 'symbol', 'action', 'qty', 'price', 'notional',
-                    'realized_pnl_usd', 'entry_date', 'entry_price',
-                    'score_at_entry', 'R'])
-        for e in events:
-            w.writerow([e[0], e[1], e[2], f'{e[3]:.6f}', f'{e[4]:.4f}',
-                        f'{e[5]:.2f}', f'{e[6]:.2f}', e[7], f'{e[8]:.4f}',
-                        e[9], f'{e[10]:.2f}'])
-    print(text)
-    log(f'report: {REPORT}')
-    log(f'trade log: {TRADELOG} ({len(events)} events)')
-
-
 def summarize(res):
     closed = res['closed']
     events = res['events']
@@ -906,55 +550,129 @@ def write_gatelog(path, gate_log):
                         and row[7] is not None else ''])
 
 
-def write_comparison(a_off, a_on, b_off, b_on, news_cache):
-    """Head-to-head report: Run A = full window Jan 2024-Dec 2026,
+def render_comparison(a_off, a_on, b_off, b_on, news_cache):
+    """Head-to-head report text: Run A = full window Jan 2024-Dec 2026,
     Run B = coverage window Jun-Dec 2026 (both variants restarted flat).
-    a_off/a_on and b_off/b_on are summarize() dicts; the gated result
-    dicts are passed separately for gate stats and trade lists."""
+    a_off/a_on and b_off/b_on are simulate() result dicts. Coverage and
+    gate verdicts are computed from the gate logs, the supp-edgar mode
+    flag, and the news cache actually passed in, so a re-run under
+    different conditions cannot republish the recorded conclusions."""
     sa_off, sa_on = summarize(a_off), summarize(a_on)
     sb_off, sb_on = summarize(b_off), summarize(b_on)
     g = a_on  # full-window gated result carries the gate stats
     gb = b_on
+    supp_edgar = bool(g.get('supp_edgar'))
+    gate_log = g.get('gate_log') or []
+    pre_may = [r for r in gate_log if r[0] < '2026-05-01']
+    pre_may_passes = sum(1 for r in pre_may if r[3])
+    pre_may_edgar = sum(1 for r in pre_may
+                        if len(r) > 6 and r[6] and r[3])
+    article_dates = [a['created_at'][:10]
+                     for articles in (news_cache or {}).values()
+                     for a in (articles or []) if a.get('created_at')]
+    earliest_article = min(article_dates) if article_dates else None
+    total_vetoes = g.get('gate_vetoes', 0) + gb.get('gate_vetoes', 0)
     lines = []
     lines.append('# Walk-forward simulation WITH news gate — Jan 1 2024 to '
                  'Dec 4 2026')
     lines.append('')
     lines.append('Same model as backtest-walkforward-2024-2026.md (same '
-                 'window, $2,000 start, $250 positions, max 6, -5% stop, '
-                 '+10% trim once, chasing guard, SPY-direction check, '
-                 'loser bench, buys at next open, stops at open/low/close, '
-                 'no look-ahead) with ONE change: the news gate. On a day '
-                 'a buy is considered, the top 5 candidates are checked '
-                 'against the Alpaca News API; a candidate passes only if '
-                 'at least one article for that symbol was created within '
-                 '48 hours before the decision close (21:00 UTC). Only '
-                 'passing candidates can be bought (max 2 per day, as in '
-                 'the first run). No orders were placed.')
+                 f'window, ${START_CASH:,.0f} start, '
+                 f'${POS_SIZE_STOCK:,.0f} positions, max {MAX_POS}, '
+                 '-5% stop, +10% trim once, chasing guard, '
+                 'SPY-direction check, loser bench, buys at next open, '
+                 'stops at open/low/close, no look-ahead) with ONE '
+                 'change: the news gate. On a day a buy is considered, '
+                 'the top 5 candidates are checked against the Alpaca '
+                 'News API; a candidate passes only if at least one '
+                 'article for that symbol was created within 48 hours '
+                 'before the decision close (21:00 UTC). Only passing '
+                 f'candidates can be bought (max {MAX_BUYS_PER_DAY} per '
+                 'day, as in the first run). No orders were placed.')
     lines.append('')
     lines.append('## The coverage finding — read this first')
     lines.append('')
-    lines.append('The News API holds **no articles before ~April 2026**. '
-                 'Verified Dec 5, 2026: AAPL returns 0 articles for every '
-                 'month Jan 2024 through Mar 2026 (and 0 for MSFT Jan 2024 '
-                 'and multi-symbol Jan 2024 windows), while May–Dec 2026 '
-                 'returns dense coverage (AAPL Dec 1–4, 2026 alone: 10 '
-                 'articles). The Dec 1, 2026 Wells Fargo SNAP price-target '
-                 'note is also absent from the feed — it is a press-wire '
-                 'feed that misses analyst actions. Consequences:')
+    if earliest_article is not None and earliest_article < '2026-04-01':
+        lines.append('The news cache passed to this run contains '
+                     f'articles from {earliest_article}, before April '
+                     '2026, so the recorded Dec 5, 2026 coverage '
+                     'finding (no News API articles before ~April 2026) '
+                     'does not describe this cache. Consequences:')
+    else:
+        lines.append('The News API holds **no articles before ~April '
+                     '2026**. Verified Dec 5, 2026: AAPL returns 0 '
+                     'articles for every month Jan 2024 through Mar 2026 '
+                     '(and 0 for MSFT Jan 2024 and multi-symbol Jan 2024 '
+                     'windows), while May–Dec 2026 returns dense coverage '
+                     '(AAPL Dec 1–4, 2026 alone: 10 articles). The Dec 1, '
+                     '2026 Wells Fargo SNAP price-target note is also '
+                     'absent from the feed — it is a press-wire feed that '
+                     'misses analyst actions. Consequences:')
     lines.append('')
-    lines.append('- In the full-window gated run, the gate vetoes '
-                 'everything before ~May 2026 **because the feed has no '
-                 'history there**, not because the candidates lacked '
-                 'catalysts. Run A therefore measures the feed\'s absence '
-                 'as much as the gate.')
-    lines.append('- The meaningful head-to-head is **Run B**: both '
-                 'variants restarted Jun 1, 2026 from $2,000 flat with no '
-                 'positions, over the window where news actually exists.')
-    lines.append('- The 48-hour window is a proxy for the live "fresh '
-                 'catalyst" judgment, and the feed misses analyst actions, '
-                 'so the gated result is a **lower bound** on how often a '
-                 'real catalyst exists — the live bot\'s web search would '
-                 'pass more candidates.')
+    if (pre_may and pre_may_passes == 0
+            and not (earliest_article
+                     and earliest_article < '2026-05-01')):
+        # 0 pre-May passes keeps the recorded veto wording even in
+        # --supp-edgar mode: the alternate wording below is gated on
+        # passes > 0, not on the mode flag alone (PR #183 BLOCK).
+        lines.append('- In the full-window gated run, the gate vetoes '
+                     'everything before ~May 2026 **because the feed has '
+                     'no history there**, not because the candidates '
+                     'lacked catalysts. Run A therefore measures the '
+                     'feed\'s absence as much as the gate.')
+    elif supp_edgar and pre_may_passes > 0:
+        lines.append('- In the full-window gated run with --supp-edgar, '
+                     'the gate does not veto everything before ~May '
+                     f'2026: {pre_may_passes} of {len(pre_may)} '
+                     'pre-May-2026 candidate checks passed '
+                     f'({pre_may_edgar} of them with a fresh 8-K), '
+                     'because EDGAR history exists there even though '
+                     'the news feed does not. Run A therefore measures '
+                     'the combined gate, not only the feed\'s absence.')
+    elif pre_may and pre_may_passes == 0:
+        lines.append('- In the full-window gated run, the gate vetoed '
+                     'everything before ~May 2026 on this input: '
+                     f'0 of {len(pre_may)} pre-May-2026 candidate '
+                     'checks passed, and the earliest cached article '
+                     f'is {earliest_article}, so the recorded '
+                     'feed-absence explanation does not describe '
+                     'this cache.')
+    else:
+        lines.append('- In the full-window gated run, the gate did not '
+                     'veto everything before ~May 2026 on this input: '
+                     f'{pre_may_passes} of {len(pre_may)} '
+                     'pre-May-2026 candidate checks passed'
+                     + (f', and the earliest cached article is '
+                        f'{earliest_article}' if earliest_article
+                        else '')
+                     + '. Run A therefore does not measure only the '
+                       'feed\'s absence.')
+    if gb.get('gate_passes', 0) > 0:
+        lines.append('- The meaningful head-to-head is **Run B**: both '
+                     'variants restarted Jun 1, 2026 from '
+                     f'${START_CASH:,.0f} flat with no positions, over '
+                     'the window where news actually exists.')
+    else:
+        lines.append('- **Run B** restarted both variants Jun 1, 2026 '
+                     f'from ${START_CASH:,.0f} flat with no positions, '
+                     'but the '
+                     'coverage-window gate passed no candidate on this '
+                     'input, so it is not a window where the gate had '
+                     'news to pass on.')
+    if total_vetoes > 0:
+        lines.append('- The 48-hour window is a proxy for the live '
+                     '"fresh catalyst" judgment, and the feed misses '
+                     'analyst actions, so the gated result is a **lower '
+                     'bound** on how often a real catalyst exists — the '
+                     'live bot\'s web search would pass more '
+                     'candidates.')
+    else:
+        lines.append('- The 48-hour window is a proxy for the live '
+                     '"fresh catalyst" judgment, and the feed misses '
+                     'analyst actions, but no candidate was vetoed in '
+                     'these runs, so the lower-bound caveat did not '
+                     'bind here: a web search could not have passed '
+                     'more of the checked candidates.')
     lines.append('')
     lines.append('## Run A — full window (Jan 1, 2024 to Dec 4, 2026)')
     lines.append('')
@@ -1038,20 +756,32 @@ def write_comparison(a_off, a_on, b_off, b_on, news_cache):
         lines.append(f'- Veto rate: '
                      f'{g["gate_vetoes"] / g["gate_checks"] * 100:.1f}% of '
                      f'checked candidates had no fresh article')
-    lines.append(f'- News API calls made: {g["gate_api_calls"]} '
-                 f'(the rest were served from news_cache_2024_2026.json); '
-                 f'no 429s encountered')
+    if g['gate_api_calls'] == 0:
+        lines.append(f'- News API calls made: {g["gate_api_calls"]} '
+                     f'(the rest were served from '
+                     f'news_cache_2024_2026.json); no 429s encountered')
+    else:
+        lines.append(f'- News API calls made: {g["gate_api_calls"]} '
+                     f'(the rest were served from '
+                     f'news_cache_2024_2026.json); 429s are retried '
+                     f'inside _req and not counted here')
     if g.get('supp_edgar'):
+        if earliest_article is None or earliest_article >= '2026-04-01':
+            edgar_tail = ('In the pre-Apr-2026 part of the window the '
+                          'news feed is empty, so these are the passes '
+                          'the supplementary source rescues.')
+        else:
+            edgar_tail = (f'The cache contains articles from '
+                          f'{earliest_article}, so these EDGAR-only '
+                          f'passes are not all rescues from an empty '
+                          f'pre-Apr-2026 feed.')
         lines.append(f'- Supplementary EDGAR source (--supp-edgar): '
                      f'{g["gate_edgar_passes"]} candidates passed on a '
                      f'fresh 8-K but not on news, out of '
                      f'{g["gate_checks"]} checks; '
                      f'{g["gate_edgar_calls"]} SEC submissions fetches '
                      f'(one per symbol, cached to '
-                     f'edgar_filings_cache.json). In the pre-Apr-2026 '
-                     f'part of the window the news feed is empty, so '
-                     f'these are the passes the supplementary source '
-                     f'rescues.')
+                     f'edgar_filings_cache.json). {edgar_tail}')
         lines.append(f'- Coverage-window gated run with EDGAR: '
                      f'{gb["gate_edgar_passes"]} EDGAR-only passes, '
                      f'{gb["gate_edgar_calls"]} SEC fetches')
@@ -1107,9 +837,15 @@ def write_comparison(a_off, a_on, b_off, b_on, news_cache):
                  'run so the gate is the only variable that differs '
                  '(the task\'s "buy only the best-scoring candidate that '
                  'passes" is applied per buy slot, in rank order).')
-    lines.append('- The gate cannot create an edge the score lacks: it '
-                 'only removes buys. Whether it helps depends on whether '
-                 'fresh-news buys beat stale/no-news buys — see Run B.')
+    if total_vetoes > 0:
+        lines.append('- The gate cannot create an edge the score lacks: '
+                     'it only removes buys. Whether it helps depends on '
+                     'whether fresh-news buys beat stale/no-news buys '
+                     '— see Run B.')
+    else:
+        lines.append('- The gate removed no buys in these runs (no '
+                     'candidate was vetoed), so it neither created nor '
+                     'removed any edge here — see Run B.')
     lines.append('- Same caveats as the first run: today\'s S&P 500 '
                  'universe applied to the past (survivorship bias); warm-up '
                  'bars from Nov-Dec 2023 only for early Jan 2024 '
@@ -1117,7 +853,11 @@ def write_comparison(a_off, a_on, b_off, b_on, news_cache):
                  'the decision day, execution at the next open, news '
                  'filtered to created_at <= decision close).')
     lines.append('')
-    text = '\n'.join(lines)
+    return '\n'.join(lines)
+
+
+def write_comparison(a_off, a_on, b_off, b_on, news_cache):
+    text = render_comparison(a_off, a_on, b_off, b_on, news_cache)
     with open(NEWS_REPORT, 'w') as f:
         f.write(text + '\n')
     print(text)
@@ -1186,22 +926,6 @@ def main():
         f'({len(b_on["events"])} events)')
     log(f'gate log (full window): {len(a_on["gate_log"])} rows; '
         f'(coverage window): {len(b_on["gate_log"])} rows')
-
-
-def main_old():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--fetch', action='store_true')
-    ap.add_argument('--simulate', action='store_true')
-    ap.add_argument('--cache', default=CACHE,
-                    help='bars cache to simulate on (default: %(default)s)')
-    args = ap.parse_args()
-    if args.fetch or (not args.simulate and not os.path.exists(CACHE)):
-        fetch_all()
-    if args.simulate or not args.fetch:
-        with open(args.cache) as f:
-            cache = json.load(f)
-        res = simulate(cache)
-        write_report(res, cache)
 
 
 if __name__ == '__main__':

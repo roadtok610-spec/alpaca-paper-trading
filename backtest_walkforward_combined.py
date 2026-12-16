@@ -1017,6 +1017,32 @@ def cache_provenance_lines(news_day_keys, news_sha256, bars_sha256):
     ]
 
 
+def _pin178(record, checks):
+    """Issue #178 date-pin for record-only report prose.
+
+    The prose this guards quotes the recorded Dec 2026 run; it is not
+    regenerated from the current inputs. Each check is
+    (name, actual, recorded, tolerance), tolerance None for exact
+    values. Dollar tolerances are $0.10, not $0.01: several recorded
+    prose figures already differ by a few cents from the generated
+    tables (per-trade rounding in the original write-up). A re-run
+    whose computed stats no longer match the recorded ones fails
+    loudly here instead of emitting stale conclusions; matching
+    inputs emit the prose byte-identically.
+    """
+    for name, actual, recorded, tol in checks:
+        ok = (actual == recorded if tol is None
+              else actual is not None
+              and abs(actual - recorded) <= tol)
+        if not ok:
+            raise AssertionError(
+                f'issue #178 pinned record mismatch [{record}]: '
+                f'{name}={actual!r} != recorded {recorded!r} '
+                f'(tolerance {tol!r}); the dated prose for this '
+                f'record must be updated or removed before '
+                f're-running on different inputs')
+
+
 def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  provenance=None):
     """s: dict label -> summarize(); tp5: dict label -> analyze_tp5()."""
@@ -1115,6 +1141,17 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  f'{v1["n_open"]} |')
     lines.append('| Peak simultaneous positions | 6 | 6 | '
                  f'{v1["peak_pos"]} |')
+    # Issue #178: the two prose lines below quote the recorded
+    # Dec 2026 baseline/SPY figures (the labelled comparator table
+    # above is untouched); pin the window and the SPY figures this
+    # run does compute. The banked-figure split itself is not
+    # computed by this generator.
+    _pin178('combined baseline/SPY prose, Dec 2026', [
+        ('SIM_START', SIM_START, '2024-01-01', None),
+        ('SIM_END', SIM_END, '2026-12-04', None),
+        ('v1_spy_ret', v1['spy_ret'], 0.5420, 0.0001),
+        ('v1_spy_max_dd', v1['spy_max_dd'], -0.1900, 0.0001),
+    ])
     lines.append('- Baseline realized P&L is the banked figure: closed '
                  'positions -$145.12 plus $+72.25 of trims banked on the '
                  'six still-open positions (see '
@@ -1151,6 +1188,12 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  f'this report printed 93,057 here, which was a counter '
                  f'that fired per candidate evaluation, not per buy; '
                  f'corrected Dec 5.')
+    _pin178('combined V1 skip-count prose, Dec 5 2026', [
+        ('v1_n_skip_small', v1['n_skip_small'], 93, None),
+        ('v1_n_skip_cash', v1['n_skip_cash'], 109073, None),
+        ('cash_dominates', v1['n_skip_cash'] > v1['n_skip_small'],
+         True, None),
+    ])
     lines.append(f'- Candidate evaluations skipped (the buy loop scans the '
                  f'ranked candidate list each day, so these count '
                  f'evaluations, not distinct buy attempts): sized notional '
@@ -1202,6 +1245,12 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  f'{v2["n_open"]} |')
     lines.append('| Peak simultaneous positions | 6 | '
                  f'{v2["peak_pos"]} |')
+    _pin178('combined gated-window SPY prose, Dec 2026', [
+        ('COV_START', COV_START, '2026-06-01', None),
+        ('SIM_END', SIM_END, '2026-12-04', None),
+        ('v2_spy_ret', v2['spy_ret'], -0.0361, 0.0001),
+        ('v2_spy_max_dd', v2['spy_max_dd'], -0.1146, 0.0001),
+    ])
     lines.append('- SPY buy-and-hold, same window: -3.61% '
                  '(max drawdown -11.46%).')
     lines.append('')
@@ -1232,6 +1281,11 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
     if v2['gate_checks']:
         lines.append(f'- Unknown share of checks: '
                      f'{v2["gate_unknowns"] / v2["gate_checks"] * 100:.1f}%')
+    _pin178('combined V2 lower-bound prose, Dec 5 2026', [
+        ('v2_gate_unknowns', v2['gate_unknowns'], 442, None),
+        ('v2_gate_checks', v2['gate_checks'], 635, None),
+        ('cache_gaps_exist', v2['gate_unknowns'] > 0, True, None),
+    ])
     lines.append('- As in the quick-profit runs, the gated variant is a '
                  'lower bound on buying activity: the true gated system '
                  'would have bought more often, because some vetoes are '
@@ -1295,6 +1349,13 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  f'{v1["pf"]:.2f} | {d1["pf"]:.2f} | {d2["pf"]:.2f} |')
     lines.append('| Peak simultaneous positions | '
                  f'{v1["peak_pos"]} | {d1["peak_pos"]} | {d2["peak_pos"]} |')
+    _pin178('combined D1/D2 diagnostic prose, Dec 5 2026', [
+        ('d1_n_skip_cap', d1['n_skip_cap'], 60502, None),
+        ('v1_n_shrunk', v1['n_shrunk'], 277, None),
+        ('d2_n_cap_blocked', d2['n_cap_blocked'], 271, None),
+        ('d2_peak_pos', d2['peak_pos'], 6, None),
+        ('v1_peak_pos', v1['peak_pos'], 10, None),
+    ])
     lines.append(f'- D1 skipped {d1["n_skip_cap"]:,} candidate evaluations '
                  f'whose sized notional exceeded $300 (V1 shrunk '
                  f'{v1["n_shrunk"]} actual buys instead). The V1-minus-D1 '
@@ -1340,6 +1401,16 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
             if label.startswith('V1'):
                 # V1-specific: the losing side included the huge 2025
                 # runners the Chandelier rode (verified Dec 5, 2026).
+                # Issue #178: MU/SNDK figures are from the recorded
+                # shell-only run, not computed here; pin the TP5
+                # counterfactual stats this clause is attached to.
+                _pin178('combined TP5 huge-runners clause, Dec 5 2026', [
+                    ('tp5_v1_n', a['n'], 282, None),
+                    ('tp5_v1_better', a['better'], 119, None),
+                    ('tp5_v1_worse', a['worse'], 162, None),
+                    ('tp5_v1_net', net, -344.50, 0.10),
+                    ('tp5_v1_median_diff', a['median_diff'], -4.49, 0.10),
+                ])
                 line += (' — and the {b} included the huge runners the '
                          'Chandelier rode (in the shell-only run, MU +$156 '
                          'and SNDK +$153 were TIME-21 / CHAND exits; +5% '
@@ -1479,11 +1550,48 @@ def write_report(s, tp5, d1, d2, res_v1, res_v2, cache, pre,
                  'bot also does real-world research (fresh catalyst) '
                  'before buying; V1 buys every score-qualified name, so '
                  'it is an upper bound on trade frequency.')
+    # Issue #178: 'only 40 query dates' is not computable from the
+    # inputs here (provenance counts every news-cache day-key, not
+    # the Jun-Dec 2026 subset); pin the gate stats the rest of the
+    # bullet cites ('most gate checks unknown', lower bound).
+    _pin178('combined V2 gate-coverage caveat, Dec 5 2026', [
+        ('v2_gate_unknowns', v2['gate_unknowns'], 442, None),
+        ('v2_gate_checks', v2['gate_checks'], 635, None),
+        ('most_unknown', v2['gate_unknowns'] * 2 > v2['gate_checks'],
+         True, None),
+    ])
     lines.append('- **V2 gate coverage.** The news cache holds only 40 '
                  'query dates in Jun–Dec 2026; most gate checks in V2 are '
                  'unknown and counted as vetoes. V2 is a lower bound on '
                  'gated buying activity, not a clean read on the gate.')
     lines.append('')
+    # Issue #178: the verdict below is the recorded Dec 5, 2026
+    # combination test; assert every computed stat it cites.
+    # Shell-only / +5%-only comparator figures are not computed here
+    # and ride on the window pins above.
+    _pin178('combined verdict, Dec 5 2026', [
+        ('v1_ret', v1['ret'], -0.0840, 0.0001),
+        ('v1_realized_total', v1['realized_total'], -167.73, 0.10),
+        ('v1_pf', v1['pf'], 0.97, 0.01),
+        ('v2_ret', v2['ret'], 0.0012, 0.0001),
+        ('v2_realized_total', v2['realized_total'], 3.14, 0.10),
+        ('v2_pf', v2['pf'], 1.01, 0.01),
+        ('d1_ret', d1['ret'], 0.3065, 0.0001),
+        ('d1_realized_total', d1['realized_total'], 613.91, 0.10),
+        ('d1_n_wins', d1['n_wins'], 514, None),
+        ('d1_avg_win', d1['avg_win'], 16.16, 0.10),
+        ('d1_peak_pos', d1['peak_pos'], 13, None),
+        ('d2_ret', d2['ret'], -0.0054, 0.0001),
+        ('tp5_v1_n', tp5['V1']['n'], 282, None),
+        ('tp5_v1_net', tp5['V1']['actual'] - tp5['V1']['cf'],
+         -344.50, 0.10),
+        ('tp5_v1_worse', tp5['V1']['worse'], 162, None),
+        ('tp5_v1_better', tp5['V1']['better'], 119, None),
+        ('tp5_v1_median_diff', tp5['V1']['median_diff'], -4.49, 0.10),
+        ('tp5_v2_n', tp5['V2']['n'], 26, None),
+        ('tp5_v2_net', tp5['V2']['actual'] - tp5['V2']['cf'],
+         143.91, 0.10),
+    ])
     lines.append('## Verdict')
     lines.append('')
     lines.append('**The combination as written in STRATEGY.md is worse than both '

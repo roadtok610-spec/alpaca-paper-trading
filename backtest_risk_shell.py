@@ -504,6 +504,51 @@ def simulate(cache):
             'last_close': last_close}
 
 
+def _pin178(record, checks):
+    """Issue #178 date-pin for record-only report prose.
+
+    The prose this guards quotes the recorded Dec 2026 run; it is not
+    regenerated from the current inputs. Each check is
+    (name, actual, recorded, tolerance), tolerance None for exact
+    values. Dollar tolerances are $0.10, not $0.01: several recorded
+    prose figures already differ by a few cents from the generated
+    tables (per-trade rounding in the original write-up). A re-run
+    whose computed stats no longer match the recorded ones fails
+    loudly here instead of emitting stale conclusions; matching
+    inputs emit the prose byte-identically.
+    """
+    for name, actual, recorded, tol in checks:
+        ok = (actual == recorded if tol is None
+              else actual is not None
+              and abs(actual - recorded) <= tol)
+        if not ok:
+            raise AssertionError(
+                f'issue #178 pinned record mismatch [{record}]: '
+                f'{name}={actual!r} != recorded {recorded!r} '
+                f'(tolerance {tol!r}); the dated prose for this '
+                f'record must be updated or removed before '
+                f're-running on different inputs')
+
+
+def _held_across_named_gaps178(closed, positions):
+    """Positions held across the split paragraph's named untouched
+    gaps (SNAP 2024-02-07, SMCI 2024-10-30). The paragraph's
+    31-splits / 35-gaps counts come from adjust_splits.py's manifest,
+    which write_report does not receive, so they carry no computable
+    check here; the section heading dates that record instead
+    (issue #178). The 'no simulated position was held across any of
+    those' claim is checked for the two named gaps."""
+    n = 0
+    for sym, gap in (('SNAP', '2024-02-07'), ('SMCI', '2024-10-30')):
+        n += sum(1 for c in closed if c['sym'] == sym
+                 and c['entry_date'] < gap <= c['exit_date'])
+        pos = positions.get(sym)
+        if pos is not None and pos.get('entry_date') \
+                and pos['entry_date'] < gap:
+            n += 1
+    return n
+
+
 def write_report(res, cache):
     closed = res['closed']
     events = res['events']
@@ -559,6 +604,15 @@ def write_report(res, cache):
                          pos['qty'] * lc, pos['realized']))
 
     n_universe = len([s for s in cache['symbols'] if s != 'SPY'])
+    # Issue #178: the intro's baseline comparator figures are the
+    # recorded Dec 2026 baseline run, not computed by this generator;
+    # pin the window and the one comparator figure this run does
+    # compute (SPY, same window) so a different-window re-run fails.
+    _pin178('risk-shell intro baseline comparator, Dec 2026', [
+        ('SIM_START', SIM_START, '2024-01-01', None),
+        ('SIM_END', SIM_END, '2026-12-04', None),
+        ('spy_ret', res['spy_ret'], 0.5420, 0.0001),
+    ])
     lines = []
     lines.append('# Walk-forward simulation — ATR risk shell (Design 1), '
                  'Jan 1 2024 to Dec 4 2026')
@@ -696,7 +750,7 @@ def write_report(res, cache):
                  'sample, not a verdict. Do not tune thresholds on this '
                  'window to make the number look better.')
     lines.append('')
-    lines.append('## First run (unadjusted data) — the split artifact, fixed')
+    lines.append('## First run (unadjusted data, Dec 2026) — the split artifact, fixed')
     lines.append('')
     lines.append('The first run of this simulation used Alpaca bars as '
                  'returned, which are NOT adjusted for splits. It reported '
@@ -708,6 +762,10 @@ def write_report(res, cache):
                  'split (ORLY 15:1 on 2025-06-10, WRB 3:2 on 2024-07-11). '
                  'The "gap" was the split, not a market move.')
     lines.append('')
+    _pin178('risk-shell split-adjust paragraph, Dec 2026', [
+        ('held_across_named_gaps',
+         _held_across_named_gaps178(closed, res['positions']), 0, None),
+    ])
     lines.append('`adjust_splits.py` detects splits mechanically '
                  '(overnight open/prev-close within 3% of a standard split '
                  'ratio) and adjusts all earlier bars. It found and fixed '
@@ -724,6 +782,44 @@ def write_report(res, cache):
                  'it has the same exposure: a split in a held name looks '
                  'like a -90% gap to the live stop check.')
     lines.append('')
+    # Issue #178: every figure/conclusion below is the recorded
+    # Dec 2026 shell run; assert the computed stats it cites.
+    _pin178('risk-shell how-to-read/verdict, Dec 2026', [
+        ('end_val', end_val, 1957.74, 0.10),
+        ('total_return', vd['total_return'], -0.0211, 0.0001),
+        ('spy_ret', res['spy_ret'], 0.5420, 0.0001),
+        ('realized', vd['realized'], -90.56, 0.10),
+        ('n_closed', len(closed), 390, None),
+        ('pf', pf, 0.98, 0.01),
+        ('win_rate', win_rate, 0.305, 0.001),
+        ('avg_win_r', avg_win_r, 1.53, 0.01),
+        ('avg_loss_r', avg_loss_r, -0.69, 0.01),
+        ('2025_entered', years['2025']['entered'], 124, None),
+        ('2025_closed', years['2025']['closed'], 124, None),
+        ('2025_realized', years['2025']['realized'], 407.67, 0.10),
+        ('2025_best_year', years['2025']['realized'] ==
+         max(y['realized'] for y in years.values()), True, None),
+        ('time_exits', sum(1 for e in events
+                           if e[2] in ('TIME-10', 'TIME-21')), 97, None),
+        ('time10_exits', sum(1 for e in events if e[2] == 'TIME-10'),
+         35, None),
+        ('time21_exits', sum(1 for e in events if e[2] == 'TIME-21'),
+         62, None),
+        ('chand_exits', sum(1 for e in events
+                            if e[2] in ('CHAND', 'CHAND-GAP')), 224, None),
+        ('n_sells', len(sells), 390, None),
+        ('atr_stops', len(stops), 69, None),
+        ('2026_realized', years['2026']['realized'], -423.33, 0.10),
+        ('max_dd', res['max_dd'], -0.2959, 0.0001),
+        ('worst_sym', worst[0]['sym'] if worst else None, 'RBLX', None),
+        ('worst_realized', worst[0]['realized'] if worst else None,
+         -65.97, 0.10),
+        ('worst_r', worst[0]['R'] if worst else None, -3.30, 0.01),
+        ('worst_exit_month',
+         worst[0]['exit_date'][:7] if worst else None, '2024-05', None),
+        ('gap_stops', sum(1 for e in events if e[2] == 'STOP-ATR-GAP'),
+         26, None),
+    ])
     lines.append('## How to read the headline (-2.11%)')
     lines.append('')
     lines.append('The headline is worse than the baseline\'s +19.40% — and the baseline\'s')
