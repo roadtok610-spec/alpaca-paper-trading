@@ -362,7 +362,7 @@ def write_slice_file(symbols, stats, spread, path=SLICE_FILE):
 
 # --- Main ---------------------------------------------------------------
 
-def main(argv=None):
+def main(argv=None, clock=None):
     ap = argparse.ArgumentParser(
         description='Build the issue #101 $5-50M ADV band slice.')
     ap.add_argument('--select-only', action='store_true',
@@ -396,7 +396,12 @@ def main(argv=None):
     recent = fss.fetch_bars(candidates + smallcap, start)
 
     log('4. Floor + band + top %d ...' % SLICE_SIZE)
-    selected, stats, band = select_band(candidates, recent)
+    # Pin now ONCE for the whole selection (issue #195), as in
+    # fetch_smallcap_slice.main: every symbol's floor/band split uses
+    # this instant even if the run straddles the 16:00 ET close.
+    now = clock() if clock is not None else datetime.datetime.now(
+        datetime.timezone.utc)
+    selected, stats, band = select_band(candidates, recent, now=now)
     log(f"  in band: {stats['band']}; above band: "
         f"{stats['above_band']}; failed floor: "
         f"{stats['failed_floor']}; no usable bars: {stats['no_data']}")

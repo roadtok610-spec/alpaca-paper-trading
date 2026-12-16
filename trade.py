@@ -521,6 +521,17 @@ def _bar_date(bar):
     return bar['t'][:10]
 
 
+def _require_symbol(symbol):
+    """Reject a missing/blank symbol legibly (issue #195): None used
+    to raise TypeError from the crypto '/' check and '' was silently
+    treated as a stock. Neither is reachable from current callers;
+    a direct caller who forgets the symbol gets told so."""
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError(
+            f'symbol must be a non-empty string, got {symbol!r}')
+    return symbol
+
+
 def bar_is_complete(bar, symbol, now=None):
     """Is this daily bar complete as of `now` (aware UTC datetime)?
 
@@ -530,6 +541,7 @@ def bar_is_complete(bar, symbol, now=None):
     today's in-progress bar, so it counts as complete (Alpaca never
     emits one — this keeps historical fixtures usable as decision bars).
     """
+    _require_symbol(symbol)
     if now is None:
         now = datetime.datetime.now(datetime.timezone.utc)
     d = datetime.date.fromisoformat(_bar_date(bar))
@@ -551,6 +563,7 @@ def split_completed_bars(bars, symbol, now=None):
     everything before it is complete. Returns (completed_bars,
     in_progress_bar or None). Pure — no network, no state.
     """
+    _require_symbol(symbol)
     if not bars:
         return [], None
     if bar_is_complete(bars[-1], symbol, now):
