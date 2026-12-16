@@ -20,6 +20,7 @@ Offline: no network, no orders, no live state. Run from the repo
 root: python3 -m unittest discover -s tests -t .
 """
 import os
+import re
 import sys
 import unittest
 
@@ -31,8 +32,12 @@ from cost_model import BASE_SMALLCAP_HALF_SPREAD_BPS
 
 class NovyMarxReadingTestCase(unittest.TestCase):
     def _cost_model_text(self):
+        # Normalized (issue #148): strip comment markers and
+        # collapse whitespace so the asserts guard the wording,
+        # not the comment's line-wrapping.
         with open(os.path.join(HERE, 'cost_model.py')) as f:
-            return f.read()
+            lines = [re.sub(r'^\s*#\s?', '', line) for line in f]
+        return re.sub(r'\s+', ' ', ' '.join(lines))
 
     def test_reading_is_stated_explicitly(self):
         text = self._cost_model_text()
@@ -45,7 +50,7 @@ class NovyMarxReadingTestCase(unittest.TestCase):
         self.assertIn('as a ~30bp round-trip (full) spread, '
                       'halved to 15bp per side', text)
         # And it rules out the literal alternative explicitly.
-        self.assertIn('not\n# as 30bp charged on each side', text)
+        self.assertIn('not as 30bp charged on each side', text)
 
     def test_half_spread_value_unchanged(self):
         # Documentation fix only: the pre-registered 15bp stands.

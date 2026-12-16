@@ -67,8 +67,13 @@ BASE_CRYPTO_HALF_SPREAD_BPS = 1.5
 # (issue #105): the summary's "30bp one-way costs" figure is read here
 # as a ~30bp round-trip (full) spread, halved to 15bp per side — not
 # as 30bp charged on each side, which would be a 60bp round trip.
-# Corroborated by Frazzini et al. (2014), ~20bp realized one-way
-# costs for small caps vs ~10bp for large caps. The repo's large-cap
+# Frazzini et al. (2014) is read literally, not halved the same
+# way (issue #148): its ~20bp realized one-way costs for small
+# caps vs ~10bp for large caps are per-side total realized costs.
+# Read that way it does not corroborate 15bp as a conservative
+# total — 20bp sits above the 15bp spread component alone, with
+# market impact modelled separately in side_cost_dollars(). The
+# 15bp here is the spread component only. The repo's large-cap
 # base (5bp half = 10bp round-trip) already sits below Novy-Marx's
 # 20bp large-cap figure (read the same way, as a round-trip figure),
 # so 15bp half (30bp round-trip) for small caps is conservative on
