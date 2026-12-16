@@ -30,9 +30,23 @@ tests that already passed pre-change, not 5 red/green tests.
 Offline and synthetic throughout: a tiny 3-symbol cache is built in a
 temp dir, so no test touches the real 22 MB cache or any live state.
 Run from the repo root: python3 -m unittest discover -s tests -t .
+
+Issue #157 (PR #155 review nit): the doc half used to pin the exact
+phrases 'harness takes the SQLite path' / 'No live component reads'
+and block only the exact old wording 'live bot runs on'. That fails a
+synonymous reword/rewrap and passes a variant of the old claim (e.g.
+'live bot is on SQLite'). The guard below is concept-level instead:
+within a sentence it looks for the actor (harness/driver/gate, or a
+live component), the store (SQLite/bars.db) and a use-verb, with
+negation deciding the live half. It is a regex concept guard, not
+NLP: the synthetic variants in DocGuardWordingTestCase are the
+rewordings/evasion forms it is pinned to handle, and a sufficiently
+indirect paraphrase (pronouns, cross-sentence claims) can still slip
+past it — the mechanism half above is what actually proves the path.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -76,6 +90,99 @@ def _copy_list_paragraph():
     return flat[start:end]
 
 
+# --- Issue #157: concept-level doc guard (see module docstring) ---
+
+_STORE = r'(?:sqlite|bars\.db)'
+_USE_VERB = (r'(?:takes?|uses?|using|reads?|reading|loads?|loading|'
+             r'opens?|opening|exercises?|exercising|runs? on|'
+             r'is on|depends? on|touches?|access(?:es)?|'
+             r'(?:is )?(?:backed|powered) by|comes? from|sourced from)')
+_NEGATION = r"(?:no|not|never|nothing|none|doesn't|does not|don't|isn't|is not)"
+
+
+def _sentences(text):
+    """Lowercased, backtick-free, whitespace-collapsed sentences."""
+    flat = ' '.join(text.replace('`', ' ').replace('’', "'").split())
+    return [s.strip().lower()
+            for s in re.split(r'(?<=[.!?])\s+', flat) if s.strip()]
+
+
+def _clauses(text):
+    for s in _sentences(text):
+        yield from re.split(r';|,?\s+but\s+|\s+—\s+|\s+–\s+', s)
+
+
+def _states_harness_sqlite_path(text):
+    """True if a sentence ties the harness/driver/gate to SQLite use.
+
+    Actor + store + use-verb (or 'sqlite path/route') in one sentence,
+    in either order, so a synonymous reword still counts. A negated
+    sentence ('the harness does not use SQLite') does not count.
+    """
+    actor = r'(?:harness|combined driver|gate driver|driver|gate)'
+    for s in _clauses(text):
+        if not re.search(r'\b' + actor + r'\b', s):
+            continue
+        if not re.search(r'\b' + _STORE + r'\b', s):
+            continue
+        if re.search(r'\b' + _NEGATION + r'\b[^.!?]*\b' + _USE_VERB +
+                     r'\b[^.!?]*\b' + _STORE + r'\b', s):
+            continue
+        if (re.search(r'\b' + _USE_VERB + r'\b', s)
+                or re.search(r'\b' + _STORE + r'\s+(?:path|route)\b', s)):
+            return True
+    return False
+
+
+def _states_no_live_reader(text):
+    """True if a sentence says no live component uses the store."""
+    live = r'(?:live (?:component|bot|code|system|path|trading)|trade\.py)'
+    for s in _clauses(text):
+        if not re.search(r'\b' + _STORE + r'\b', s):
+            continue
+        # 'No live component reads bars.db' / 'nothing live opens it'
+        if re.search(r'\b(?:no|nothing|none)\b[^.!?]*\b' + live +
+                     r'\b[^.!?]*\b' + _USE_VERB + r'\b', s):
+            return True
+        if re.search(r'\bnothing\b[^.!?]*\blive\b[^.!?]*\b' +
+                     _USE_VERB + r'\b', s):
+            return True
+        # 'the live bot never touches SQLite' / 'does not read ...'
+        if re.search(r'\b' + live + r'\b[^.!?]*\b' + _NEGATION +
+                     r'\b[^.!?]*\b' + _USE_VERB + r'\b', s):
+            return True
+    return False
+
+
+def _claims_live_uses_sqlite(text):
+    """True if a sentence affirmatively claims a live component uses
+    SQLite/bars.db — the old issue-#111 claim in any of its forms
+    ('live bot runs on SQLite', 'live bot is on SQLite', 'SQLite
+    powers the live bot', 'bars.db is what the live bot reads').
+    Negated clauses are the correct wording, not the claim.
+    """
+    live = r'(?:live (?:component|bot|code|system|path|trading)|trade\.py)'
+    # Clause-level, so a negated clause cannot mask an affirmative
+    # claim later in the same sentence ('No live component reads
+    # bars.db, but trade.py uses SQLite').
+    for clause in _clauses(text):
+        if not re.search(r'\b' + _STORE + r'\b', clause):
+            continue
+        if _states_no_live_reader(clause):
+            continue
+        if re.search(r'\b' + live + r'\b[^.!?]*\b' + _USE_VERB +
+                     r'\b[^.!?]*\b' + _STORE + r'\b', clause):
+            return True
+        # Store-first forms: 'SQLite powers/back the live bot',
+        # 'bars.db is what the live bot reads', 'SQLite is the
+        # live bot's bar store'.
+        if re.search(r'\b' + _STORE + r'\b[^.!?]*\b(?:powers?|'
+                     r'backs?|serves?|is what|is)\b[^.!?]*\b' +
+                     live + r'\b', clause):
+            return True
+    return False
+
+
 class ReleasesCopyListTestCase(unittest.TestCase):
     def test_copy_list_names_bars_db(self):
         para = _copy_list_paragraph()
@@ -88,11 +195,19 @@ class ReleasesCopyListTestCase(unittest.TestCase):
         # bars.db has been built. If this rationale is dropped in a
         # later edit, the copy list looks like dead weight and someone
         # will "clean it up" — the rationale is the guard. The old
-        # "live bot runs on SQLite" wording (issue #111) must not
-        # return: no live component reads bars.db.
-        self.assertIn('harness takes the SQLite path', para)
-        self.assertIn('No live component reads', para)
-        self.assertNotIn('live bot runs on', para)
+        # "live bot runs on SQLite" claim (issue #111) must not return
+        # in any form: no live component reads bars.db. Issue #157:
+        # concept-level checks, not exact phrases, so a synonymous
+        # reword passes and a variant of the old claim is blocked.
+        self.assertTrue(_states_harness_sqlite_path(para),
+                        'copy-list rationale (harness/driver uses '
+                        'SQLite) missing from RELEASES.md paragraph')
+        self.assertTrue(_states_no_live_reader(para),
+                        'no-live-reader statement missing from '
+                        'RELEASES.md paragraph')
+        self.assertFalse(_claims_live_uses_sqlite(para),
+                         'RELEASES.md paragraph claims a live '
+                         'component uses SQLite/bars.db')
 
     def test_copy_list_still_names_the_json_caches(self):
         para = _copy_list_paragraph()
@@ -103,6 +218,62 @@ class ReleasesCopyListTestCase(unittest.TestCase):
                      'bars_cache_2024_2026_adj.manifest.json',
                      'news_cache_2024_2026.json'):
             self.assertIn(name, para)
+
+
+class DocGuardWordingTestCase(unittest.TestCase):
+    """Issue #157: the guard tracks concepts, not exact phrases."""
+
+    def test_synonymous_rewordings_pass(self):
+        for text in (
+                # The current wording.
+                'the harness takes the SQLite path in any checkout '
+                'where bars.db has been built. No live component '
+                'reads bars.db.',
+                # Synonyms + rewrap for both halves.
+                'the backtest harness reads bars.db through SQLite '
+                'whenever it sits next to the JSON.\nNothing in the '
+                'live system opens bars.db.',
+                'without it the gate exercises the JSON route instead '
+                'of the SQLite path the driver normally uses. The '
+                'live bot never touches SQLite.',
+                'the combined driver loads bars from SQLite. '
+                'trade.py does not read bars.db.',
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_states_harness_sqlite_path(text))
+                self.assertTrue(_states_no_live_reader(text))
+                self.assertFalse(_claims_live_uses_sqlite(text))
+
+    def test_old_claim_variants_are_blocked(self):
+        for text in (
+                'the live bot runs on SQLite.',
+                'the live bot is on SQLite.',  # the issue's example
+                'live trading depends on bars.db.',
+                'SQLite powers the live bot.',
+                'bars.db is what the live bot reads.',
+                'trade.py loads bars from bars.db.',
+                'the live system is backed by SQLite.',
+                "the live bot's bars come from SQLite.",
+                "SQLite is the live bot's bar store.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(_claims_live_uses_sqlite(text))
+                self.assertFalse(_states_no_live_reader(text))
+        # A negated clause must not mask a later affirmative claim
+        # in the same sentence.
+        self.assertTrue(_claims_live_uses_sqlite(
+            'No live component reads bars.db, but trade.py '
+            'uses SQLite.'))
+
+    def test_negated_or_dropped_rationale_does_not_pass(self):
+        # Negation must not satisfy the positive rationale half.
+        self.assertFalse(_states_harness_sqlite_path(
+            'the harness does not use SQLite.'))
+        # Dropping either half fails that half.
+        self.assertFalse(_states_harness_sqlite_path(
+            'copy bars.db into the worktree.'))
+        self.assertFalse(_states_no_live_reader(
+            'the harness takes the SQLite path.'))
 
 
 class WorktreeCopySwitchesPathTestCase(unittest.TestCase):
