@@ -133,11 +133,19 @@ def fmt(sym, s):
             f'range {s["range"]:4.0f}%  score {s["score"]}/5 {s["read"]}{flags}')
 
 
-def main():
+def main(argv=None, clock=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--top', type=int, default=25)
     ap.add_argument('--min-score', type=int, default=4)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    # Pin now ONCE for the whole screen (issue #195): the liquidity
+    # floor and every score split completed bars on this instant, so
+    # a run straddling the 16:00 ET close (stocks) or UTC midnight
+    # (crypto) cannot split early and late symbols on different bar
+    # sets. `clock` is injectable so tests can advance it across
+    # both boundaries.
+    now = clock() if clock is not None else datetime.datetime.now(
+        datetime.timezone.utc)
 
     here = os.path.dirname(os.path.abspath(__file__))
     syms = load_universe(os.path.join(here, 'universe.txt'))
@@ -149,7 +157,10 @@ def main():
     bars = fetch_stock_bars(stocks)
 
     rows, missing, stale, illiquid = [], [], [], []
-    today = datetime.date.today()
+    # Stale check reads the same pinned instant (issue #195), not a
+    # second wall-clock read; the 4-day tolerance makes the UTC-vs-
+    # local date difference immaterial.
+    today = now.date()
     for s in stocks:
         blist = bars.get(s) or []
         if blist:
@@ -164,14 +175,15 @@ def main():
         # Slice names are admitted conditionally (issue #92): a name
         # whose liquidity has decayed below the floor is not scored
         # as a candidate this run. S&P 500 names are not floor-checked.
-        if s in slice_set and not passes_liquidity_floor(blist, symbol=s):
+        if s in slice_set and not passes_liquidity_floor(
+                blist, symbol=s, now=now):
             illiquid.append(s)
             continue
         # Score the last 25 COMPLETED bars (issue #36): the in-progress
         # bar's partial close is not a close, and the backtest scored on
         # completed closes — same window the buy-shell uses, so the
         # screen score and the recorded score are the same number.
-        sc = score_symbol_bars(blist, s)
+        sc = score_symbol_bars(blist, s, now)
         if sc is None:
             missing.append(s)
         else:
@@ -183,14 +195,14 @@ def main():
             if (today - last_date).days > 4:
                 stale.append(c)
                 continue
-        sc = score_symbol_bars(blist, c)
+        sc = score_symbol_bars(blist, c, now)
         if sc is None:
             missing.append(c)
         else:
             rows.append((c, sc))
 
     spy_bars = trade.bars('SPY', 26)
-    spy = score_symbol_bars(spy_bars, 'SPY')
+    spy = score_symbol_bars(spy_bars, 'SPY', now)
     counts = {n: sum(1 for _, s in rows if s['score'] == n) for n in range(6)}
     print(f'Universe: {len(syms)} symbols ({len(stocks)} stocks + '
           f'{len(cryptos)} crypto, incl. {len(slice_set)} small/mid-cap '

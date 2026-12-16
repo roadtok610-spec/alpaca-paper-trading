@@ -198,6 +198,23 @@ def to_cache_bars(api_bars):
             for b in api_bars]
 
 
+def dollar_adv_with_reason(api_bars, window, symbol, now=None):
+    """(dollar_adv, reason) — reason distinguishes the two 0.0s
+    (issue #195): 'no_completed_bars' when no completed bar exists
+    (stale/empty feed or only today's in-progress bar) vs 'zero_adv'
+    when completed bars exist but traded zero dollars; 'ok'
+    otherwise. A reason string, not a sentinel float, so the numeric
+    value stays a plain ADV. Selector callers never see the
+    no-completed-bars case (the floor rejects first); direct callers
+    use this to tell illiquidity from a dead feed."""
+    completed, _live = trade.split_completed_bars(api_bars, symbol, now)
+    recent = completed[-window:]
+    if not recent:
+        return 0.0, 'no_completed_bars'
+    value = sum(b['v'] * b['c'] for b in recent) / len(recent)
+    return value, ('zero_adv' if value == 0.0 else 'ok')
+
+
 def dollar_adv(api_bars, window, symbol, now=None):
     """Trailing-`window`-completed-bar mean daily dollar volume
     (v x c). Completed bars only (issue #154): ranking on the
@@ -206,12 +223,10 @@ def dollar_adv(api_bars, window, symbol, now=None):
     even though the liquidity floor already used completed bars
     (issue #108). `symbol` is required for the same reason as in
     screen.passes_liquidity_floor; `now` pins "today" for tests.
-    0.0 when no completed bar exists."""
-    completed, _live = trade.split_completed_bars(api_bars, symbol, now)
-    recent = completed[-window:]
-    if not recent:
-        return 0.0
-    return sum(b['v'] * b['c'] for b in recent) / len(recent)
+    0.0 when no completed bar exists — indistinguishable from a
+    genuine zero ADV; use dollar_adv_with_reason when the
+    distinction matters (issue #195)."""
+    return dollar_adv_with_reason(api_bars, window, symbol, now)[0]
 
 
 # --- Selection --------------------------------------------------------
@@ -365,7 +380,7 @@ def write_slice_file(symbols, stats, path=SLICE_FILE):
 
 # --- Main -------------------------------------------------------------
 
-def main(argv=None):
+def main(argv=None, clock=None):
     ap = argparse.ArgumentParser(
         description='Build the issue #92 small/mid-cap slice.')
     ap.add_argument('--select-only', action='store_true',
@@ -399,7 +414,14 @@ def main(argv=None):
     recent = fetch_bars(candidates, start)
 
     log('4. Floor + rank + top %d ...' % SLICE_SIZE)
-    selected, stats = select_slice(candidates, recent)
+    # Pin now ONCE for the whole selection (issue #195): floor and
+    # ranking split completed bars on this instant for every symbol,
+    # so a run straddling the 16:00 ET close cannot split early and
+    # late symbols on different bar sets. `clock` is injectable so
+    # tests can advance it across the boundary.
+    now = clock() if clock is not None else datetime.datetime.now(
+        datetime.timezone.utc)
+    selected, stats = select_slice(candidates, recent, now=now)
     log(f"  passed floor: {stats['passed']}; failed: "
         f"{stats['failed_floor']}; no usable bars: {stats['no_data']}")
     log(f"  kept dollar-ADV range: ${stats['adv_max']:,.0f} down to "
