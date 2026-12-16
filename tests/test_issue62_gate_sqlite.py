@@ -16,16 +16,24 @@ these tests guard both halves of it:
    actually what switches the gate driver to SQLite — load_cache()
    returns 'sqlite' and precompute() is identical to the JSON path.
 
-Red/green scope (issue #113, PR #109 review nit): only 2 of the 5
-tests in this file fail without PR #109's RELEASES.md copy-list
-change — the two doc tests naming bars.db and its rationale. The
-other three pass on pre-#109 main because the mechanism predates
-that PR: the JSON caches were already in the copy list, and
-load_cache()'s sqlite preference / no-copy json fallback is pinned
-by the pre-existing test_issue46_sqlite.py
+Red/green scope (issue #113, PR #109 review nit; guard
+strengthened in issue #160): only 2 of the 5 tests PR #109 added
+fail without its RELEASES.md copy-list change, and they are the
+red/green pair test_copy_list_names_bars_db and
+test_copy_list_states_the_sqlite_path_rationale — the two doc tests
+naming bars.db and its rationale. The other three pass on pre-#109
+main — test_copy_list_still_names_the_json_caches,
+test_bars_db_next_to_json_switches_load_to_sqlite and
+test_sqlite_path_precompute_matches_json_path — because the
+mechanism predates that PR: the JSON caches were already in the
+copy list, and load_cache()'s sqlite preference / no-copy json
+fallback is pinned by the pre-existing test_issue46_sqlite.py
 (test_load_cache_prefers_sqlite_then_falls_back_to_json), not by
 this file. Read "5 new tests" as 2 red/green doc guards plus 3
-tests that already passed pre-change, not 5 red/green tests.
+tests that already passed pre-change, not 5 red/green tests. The
+file has since grown past those five (issue #157's wording tests),
+so the counts above scope to PR #109's five, not the file's
+current total.
 
 Offline and synthetic throughout: a tiny 3-symbol cache is built in a
 temp dir, so no test touches the real 22 MB cache or any live state.
