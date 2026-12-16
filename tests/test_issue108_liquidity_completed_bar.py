@@ -8,8 +8,8 @@ window included the partial bar's partial volume). The completed-bar
 policy (issue #6) says a partial close is not a close: when the caller
 passes `symbol` (and optionally `now`), the floor is evaluated on
 completed bars only, via trade.split_completed_bars — the same split
-score_symbol_bars uses (issue #36). Callers without a symbol keep the
-legacy all-bars behaviour.
+score_symbol_bars uses (issue #36). Since issue #154 `symbol` is
+required — the symbol-less legacy path failed silent.
 
 Offline: synthetic bars only; no network, no orders, no live state.
 Run from the repo root:
@@ -91,11 +91,13 @@ class TestLiquidityFloorCompletedBars(unittest.TestCase):
         self.assertFalse(screen.passes_liquidity_floor(
             bars, symbol='AAA', now=NOW_CLOSED))
 
-    def test_no_symbol_keeps_legacy_all_bars_behaviour(self):
-        # Without a symbol there is no way to tell which bar is
-        # in-progress, so every bar counts (the pre-#108 behaviour).
+    def test_no_symbol_raises_instead_of_legacy_behaviour(self):
+        # Issue #154: without a symbol there is no way to tell which
+        # bar is in-progress; the old path silently counted every
+        # bar. Omitting it is now a TypeError, not a quiet fallback.
         bars = _bars(20, 20.0, 500_000) + [_today_bar(4.99, 10_000_000)]
-        self.assertFalse(screen.passes_liquidity_floor(bars))
+        with self.assertRaises(TypeError):
+            screen.passes_liquidity_floor(bars)
 
 
 if __name__ == '__main__':

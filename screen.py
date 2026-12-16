@@ -67,26 +67,26 @@ def load_slice(path):
     return load_universe(path)
 
 
-def passes_liquidity_floor(bars, min_price=MIN_SLICE_PRICE,
+def passes_liquidity_floor(bars, symbol, min_price=MIN_SLICE_PRICE,
                            min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                           window=SLICE_ADV_WINDOW, symbol=None, now=None):
+                           window=SLICE_ADV_WINDOW, now=None):
     """True when `bars` (Alpaca bar dicts, oldest first) clear the
     slice liquidity floor: at least `window` bars, last close >=
     `min_price`, and trailing-`window`-bar mean daily dollar volume
     (volume x close per bar) >= `min_dollar_adv`. A name with too
     little history fails rather than passing on a short window.
 
-    Completed bars only (issue #108): when `symbol` is given, the
-    in-progress bar is dropped first (trade.split_completed_bars, the
-    issue #6/#36 policy) — live, the last fetched bar is today's
-    partial bar, and reading its partial close let a name near $5.00
-    flicker in/out of candidacy mid-day, with its partial volume
-    likewise dragging the dollar-ADV window. `now` (aware UTC
-    datetime) pins "today" for the in-progress test. Without `symbol`
-    there is no way to tell which bar is in-progress, so every bar
-    counts (the pre-#108 behaviour, kept for symbol-less callers)."""
-    if symbol is not None:
-        bars, _live = trade.split_completed_bars(bars, symbol, now)
+    Completed bars only (issue #108): the in-progress bar is dropped
+    first (trade.split_completed_bars, the issue #6/#36 policy) —
+    live, the last fetched bar is today's partial bar, and reading
+    its partial close let a name near $5.00 flicker in/out of
+    candidacy mid-day, with its partial volume likewise dragging
+    the dollar-ADV window. `now` (aware UTC datetime) pins "today"
+    for the in-progress test. `symbol` is required (issue #154):
+    without it there is no way to tell which bar is in-progress,
+    and the old symbol-less path silently kept the pre-#108
+    all-bars behaviour for any future caller that forgot it."""
+    bars, _live = trade.split_completed_bars(bars, symbol, now)
     if len(bars) < window:
         return False
     if bars[-1]['c'] < min_price:

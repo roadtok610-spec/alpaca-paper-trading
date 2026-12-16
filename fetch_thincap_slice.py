@@ -14,7 +14,9 @@ Selection rule (stated on issue #101 / here before any fetch):
 - Liquidity floor (screen.passes_liquidity_floor): last completed close >=
   $5.00 and trailing-60-bar mean daily dollar volume >= $5M/day,
   on split-adjusted Alpaca bars (60-bar admission window, as #92).
-- Band: trailing-60-bar dollar ADV between $5M and $50M/day
+- Band: trailing-60-completed-bar dollar ADV (issue #154:
+  in-progress bar excluded, as in the floor) between $5M and
+  $50M/day
   inclusive of the floor, exclusive above $50M. Rank band survivors
   by dollar ADV descending and keep the top SLICE_SIZE = 200 (the
   defined cap; same size as #92 so screen/news load is comparable).
@@ -203,7 +205,7 @@ def median_read(values_bp):
 
 # --- Selection ---------------------------------------------------------
 
-def select_band(candidates, recent_bars):
+def select_band(candidates, recent_bars, now=None):
     """Apply floor + band, rank by dollar ADV, keep top SLICE_SIZE.
 
     Returns (selected, stats, band) where band is every floor-passing
@@ -218,10 +220,11 @@ def select_band(candidates, recent_bars):
         if not passes_liquidity_floor(
                 bars, min_price=MIN_SLICE_PRICE,
                 min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                window=ADMISSION_ADV_WINDOW, symbol=sym):
+                window=ADMISSION_ADV_WINDOW, symbol=sym, now=now):
             failed_floor.append(sym)
             continue
-        adv = fss.dollar_adv(bars, ADMISSION_ADV_WINDOW)
+        adv = fss.dollar_adv(bars, ADMISSION_ADV_WINDOW, sym,
+                             now=now)
         if adv > BAND_MAX_ADV:
             above_band.append(sym)
             continue

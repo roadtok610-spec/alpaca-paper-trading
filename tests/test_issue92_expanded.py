@@ -104,37 +104,39 @@ class TestLiquidityFloor(unittest.TestCase):
     def test_passes_when_liquid(self):
         # $20 close, 500k shares/day -> $10M/day dollar ADV.
         self.assertTrue(screen.passes_liquidity_floor(
-            _api_bars(25, 20.0, 500_000)))
+            _api_bars(25, 20.0, 500_000), symbol='AAA'))
 
     def test_fails_below_price_floor(self):
         self.assertFalse(screen.passes_liquidity_floor(
-            _api_bars(25, 4.99, 10_000_000)))
+            _api_bars(25, 4.99, 10_000_000), symbol='AAA'))
 
     def test_passes_at_exactly_five_dollars(self):
         self.assertTrue(screen.passes_liquidity_floor(
-            _api_bars(25, 5.0, 1_000_000)))
+            _api_bars(25, 5.0, 1_000_000), symbol='AAA'))
 
     def test_fails_below_dollar_adv_floor(self):
         # $20 close, 100k shares/day -> $2M/day, below the $5M floor.
         self.assertFalse(screen.passes_liquidity_floor(
-            _api_bars(25, 20.0, 100_000)))
+            _api_bars(25, 20.0, 100_000), symbol='AAA'))
 
     def test_passes_at_exactly_five_million_adv(self):
         # $10 close, 500k shares/day -> exactly $5M/day.
         self.assertTrue(screen.passes_liquidity_floor(
-            _api_bars(25, 10.0, 500_000)))
+            _api_bars(25, 10.0, 500_000), symbol='AAA'))
 
     def test_fails_on_short_history(self):
         self.assertFalse(screen.passes_liquidity_floor(
-            _api_bars(19, 20.0, 500_000)))
+            _api_bars(19, 20.0, 500_000), symbol='AAA'))
 
     def test_window_uses_last_bars_only(self):
         # First 20 bars illiquid ($2k/day), last 20 liquid ($8M/day):
         # the 20-bar window sees only the liquid tail; the 40-bar
         # window averages both and falls below the $5M floor.
         bars = _api_bars(20, 20.0, 100) + _api_bars(20, 20.0, 400_000)
-        self.assertTrue(screen.passes_liquidity_floor(bars, window=20))
-        self.assertFalse(screen.passes_liquidity_floor(bars, window=40))
+        self.assertTrue(screen.passes_liquidity_floor(
+            bars, symbol='AAA', window=20))
+        self.assertFalse(screen.passes_liquidity_floor(
+            bars, symbol='AAA', window=40))
 
     def test_load_slice_missing_file_is_empty(self):
         self.assertEqual(screen.load_slice('/nonexistent/slice.txt'), [])
@@ -216,7 +218,7 @@ class TestSelection(unittest.TestCase):
     def test_dollar_adv_uses_trailing_window(self):
         bars = _api_bars(60, 10.0, 100_000) + _api_bars(5, 10.0, 900_000)
         # Last 60 bars: 55 x $1M + 5 x $9M -> mean $1.67M/day.
-        self.assertAlmostEqual(fss.dollar_adv(bars, 60),
+        self.assertAlmostEqual(fss.dollar_adv(bars, 60, 'AAA'),
                                (55 * 1_000_000 + 5 * 9_000_000) / 60)
 
 
