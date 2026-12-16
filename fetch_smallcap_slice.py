@@ -16,7 +16,9 @@ Selection rule (pre-registered on issue #92 before any fetch):
   model's ADV convention (issue #32); the live screen enforces the
   same floor with a 20-bar window (screen.SLICE_ADV_WINDOW) because it
   fetches ~25 bars.
-- Rank survivors by trailing-60-bar dollar ADV, keep the top
+- Rank survivors by trailing-60-completed-bar dollar ADV
+  (issue #154: the in-progress bar is excluded, as in the floor),
+  keep the top
   SLICE_SIZE = 200, in rank order.
 - Fetch full split-adjusted bars 2023-11-01 -> 2026-12-04 (the existing
   cache window) for the slice and merge them into the raw and adjusted
@@ -196,15 +198,25 @@ def to_cache_bars(api_bars):
             for b in api_bars]
 
 
-def dollar_adv(api_bars, window):
-    """Trailing-`window`-bar mean daily dollar volume (v x c)."""
-    recent = api_bars[-window:]
+def dollar_adv(api_bars, window, symbol, now=None):
+    """Trailing-`window`-completed-bar mean daily dollar volume
+    (v x c). Completed bars only (issue #154): ranking on the
+    in-progress bar made slice selection time-of-day dependent
+    intraday — a name's partial volume grows through the session —
+    even though the liquidity floor already used completed bars
+    (issue #108). `symbol` is required for the same reason as in
+    screen.passes_liquidity_floor; `now` pins "today" for tests.
+    0.0 when no completed bar exists."""
+    completed, _live = trade.split_completed_bars(api_bars, symbol, now)
+    recent = completed[-window:]
+    if not recent:
+        return 0.0
     return sum(b['v'] * b['c'] for b in recent) / len(recent)
 
 
 # --- Selection --------------------------------------------------------
 
-def select_slice(candidates, recent_bars):
+def select_slice(candidates, recent_bars, now=None):
     """Apply the floor, rank by dollar ADV, keep the top SLICE_SIZE.
 
     Returns (selected, stats) with stats counting floor failures and
@@ -218,10 +230,11 @@ def select_slice(candidates, recent_bars):
         if not passes_liquidity_floor(
                 bars, min_price=MIN_SLICE_PRICE,
                 min_dollar_adv=MIN_SLICE_DOLLAR_ADV,
-                window=ADMISSION_ADV_WINDOW, symbol=sym):
+                window=ADMISSION_ADV_WINDOW, symbol=sym, now=now):
             failed_floor.append(sym)
             continue
-        passed.append((sym, dollar_adv(bars, ADMISSION_ADV_WINDOW)))
+        passed.append((sym, dollar_adv(bars, ADMISSION_ADV_WINDOW,
+                                       sym, now=now)))
     passed.sort(key=lambda x: -x[1])
     selected = [sym for sym, _ in passed[:SLICE_SIZE]]
     stats = {'candidates': len(candidates), 'passed': len(passed),
