@@ -194,15 +194,15 @@ def write_report(path, section):
     appended, so a re-run left two Results sections and the reviewer
     had to strip one before comparing). The preamble before the
     first '## Results' heading is kept byte-for-byte, as is any
-    content after the Results section (e.g. an appendix under its
-    own level-2 heading — issue #75: the old replace path kept only
+    later section that starts at its own level-2 heading (e.g. an
+    appendix — issue #75: the old replace path kept only
     existing[:idx] and silently deleted the tail). Preservation
     starts at that next level-2 heading, so an appendix must use a
-    '## ' heading to survive regeneration: a plain paragraph or a
-    '### Appendix' after Results is part of the Results section
-    and is dropped (issue #119). A stale duplicate '## Results'
-    section is dropped wherever it sits, including after a real
-    appendix (issue #120). If the report
+    level-2 ('## ') heading to survive regeneration: a plain
+    paragraph or a '### Appendix' after Results is part of the
+    Results section and is dropped (issue #119). A stale
+    duplicate '## Results' section is dropped wherever it sits,
+    including after a real appendix (issue #120). If the report
     has no Results section yet, the section is appended after a
     blank line."""
     existing = ''
