@@ -1,0 +1,62 @@
+name: Release tests
+
+# Ben, Slack #ops 2026-12-17: run the test suite automatically on every
+# GitHub release so the result is visible to the whole team, instead of
+# only Primary Muse holding the local run. Issue #226.
+# Distinct from #225 (failure-to-Slack notifier, needs a webhook secret):
+# this workflow needs no secrets and reads no market data.
+# Note: a release-published run certifies the tagged tree; it does not
+# replace the daily backtest-gated major release that updates the live
+# checkout (see RELEASES.md).
+
+"on":
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit suite on released tree
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the released tree
+        uses: actions/checkout@v4
+        with:
+          # For a release event this is the tag; the exact commit is
+          # printed below so the run can be tied to the tree it certifies.
+          ref: ${{ github.event.release.tag_name || github.sha }}
+
+      - name: Show tree identity
+        run: |
+          echo "event=${{ github.event_name }}"
+          echo "ref=${{ github.ref }}"
+          echo "tag=${{ github.event.release.tag_name }}"
+          echo "sha=$(git rev-parse HEAD)"
+          echo "github_sha=${{ github.sha }}"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit suite
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s tests -q 2>&1 | tee test-output.txt
+
+      - name: Publish summary
+        if: always()
+        run: |
+          {
+            echo "## Release tests"
+            echo ""
+            echo "- Event: ${{ github.event_name }}"
+            echo "- Ref: ${{ github.ref }}"
+            echo "- Tag: ${{ github.event.release.tag_name }}"
+            echo "- Commit SHA: $(git rev-parse HEAD)"
+            echo "- Suite: $(grep -E '^Ran [0-9]+ tests' test-output.txt || echo 'count not found')"
+            echo "- Verdict: $(grep -E '^(OK|FAILED)' test-output.txt || echo 'no verdict line')"
+          } >> "$GITHUB_STEP_SUMMARY"
