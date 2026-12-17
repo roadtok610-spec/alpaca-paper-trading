@@ -22,26 +22,23 @@ still pins line-wrapping. It passes once both are fixed.
 Offline: no network, no orders, no live state. Run from the repo
 root: python3 -m unittest discover -s tests -t .
 """
+import ast
 import os
-import re
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from cost_model import BASE_SMALLCAP_HALF_SPREAD_BPS
-
-
-def normalized(path):
-    with open(path) as f:
-        lines = [re.sub(r'^\s*#\s?', '', line) for line in f]
-    return re.sub(r'\s+', ' ', ' '.join(lines))
+from reading_helpers import normalized_file_text
 
 
 class FrazziniReadingTestCase(unittest.TestCase):
     def test_frazzini_reading_is_stated_explicitly(self):
-        text = normalized(os.path.join(HERE, 'cost_model.py'))
+        text = normalized_file_text(
+            os.path.join(HERE, 'cost_model.py'))
         # The reading: literal per-side, NOT halved like Novy-Marx.
         self.assertIn('Frazzini et al. (2014) is read literally, '
                       'not halved', text)
@@ -58,7 +55,22 @@ class FrazziniReadingTestCase(unittest.TestCase):
             guard = f.read()
         # No assert may pin a literal newline + comment marker.
         self.assertNotIn(r"'not\n# as 30bp", guard)
-        self.assertIn('normalized', guard.lower())
+        # Issue #189: pin the actual mechanism in code, not the
+        # word 'normalized' appearing anywhere (a comment would
+        # satisfy that). AST nodes cannot come from a comment:
+        # the guard must import and call the shared helper.
+        tree = ast.parse(guard)
+        self.assertTrue(any(
+            isinstance(node, ast.ImportFrom)
+            and node.module == 'reading_helpers'
+            and any(alias.name == 'normalized_file_text'
+                    for alias in node.names)
+            for node in ast.walk(tree)))
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == 'normalized_file_text'
+            for node in ast.walk(tree)))
 
     def test_half_spread_value_unchanged(self):
         self.assertEqual(BASE_SMALLCAP_HALF_SPREAD_BPS, 15.0)
