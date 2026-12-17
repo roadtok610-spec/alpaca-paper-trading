@@ -159,6 +159,49 @@ def render_results(rows, d_real, d_pf, d_dd, verdict):
     return '\n'.join(lines) + '\n'
 
 
+def _fence_marker(line):
+    """(char, length, rest) if line opens/closes a fenced code
+    block (``` or ~~~, up to 3 leading spaces), else None. A
+    backtick fence's info string may not contain backticks."""
+    stripped = line.lstrip(' ')
+    if len(line) - len(stripped) > 3 or len(stripped) < 3:
+        return None
+    char = stripped[0]
+    if char not in '`~':
+        return None
+    length = 0
+    while length < len(stripped) and stripped[length] == char:
+        length += 1
+    if length < 3:
+        return None
+    rest = stripped[length:]
+    if char == '`' and '`' in rest:
+        return None
+    return char, length, rest
+
+
+def _level2_heading_starts(existing):
+    """Offsets of every level-2 heading line outside a fenced
+    code block. A heading inside a fence is quoted text, not a
+    section boundary (issue #166)."""
+    starts = []
+    fence = None  # (char, length) of the open fence
+    pos = 0
+    for line in existing.splitlines(keepends=True):
+        marker = _fence_marker(line.rstrip('\n'))
+        if fence is not None:
+            if (marker and marker[0] == fence[0]
+                    and marker[1] >= fence[1]
+                    and not marker[2].strip()):
+                fence = None
+        elif marker:
+            fence = (marker[0], marker[1])
+        elif line.startswith('## '):
+            starts.append(pos)
+        pos += len(line)
+    return starts
+
+
 def _tail_after_results(existing, idx):
     """Return the content after the Results section starting at idx:
     every later level-2 section except stale '## Results'
@@ -169,21 +212,27 @@ def _tail_after_results(existing, idx):
     (issue #75) or after one (issue #120: the old search stopped
     at the first non-Results heading and preserved a duplicate
     sitting behind an appendix, leaving two Results sections
-    stable across re-runs)."""
-    starts = []
-    pos = idx
-    while True:
-        nxt = existing.find('\n## ', pos)
-        if nxt == -1:
-            break
-        starts.append(nxt + 1)
-        pos = nxt + 1
+    stable across re-runs). Headings inside fenced code blocks
+    are quoted text, not sections (issue #166): a fenced
+    '## Results' in an appendix is preserved with it, and a
+    fenced heading inside a dropped duplicate does not resurrect
+    part of it. The one byte-level change: where a dropped
+    duplicate sat between two kept sections and the earlier one
+    has no trailing blank line, one blank line is inserted at
+    the seam so the next heading does not join its last line."""
+    starts = [s for s in _level2_heading_starts(existing) if s > idx]
     kept = []
+    dropped_between = False
     for i, start in enumerate(starts):
         end = starts[i + 1] if i + 1 < len(starts) else len(existing)
         section = existing[start:end]
-        if section.split('\n', 1)[0].strip() != '## Results':
-            kept.append(section)
+        if section.split('\n', 1)[0].strip() == '## Results':
+            dropped_between = bool(kept)
+            continue
+        if dropped_between and kept and not kept[-1].endswith('\n\n'):
+            kept[-1] += '\n' if kept[-1].endswith('\n') else '\n\n'
+        dropped_between = False
+        kept.append(section)
     return ''.join(kept)
 
 
@@ -202,14 +251,19 @@ def write_report(path, section):
     paragraph or a '### Appendix' after Results is part of the
     Results section and is dropped (issue #119). A stale
     duplicate '## Results' section is dropped wherever it sits,
-    including after a real appendix (issue #120). If the report
-    has no Results section yet, the section is appended after a
-    blank line."""
+    including after a real appendix (issue #120). Headings
+    inside fenced code blocks are quoted text, not sections
+    (issue #166). If the report has no Results section yet, the
+    section is appended after a blank line."""
     existing = ''
     if os.path.exists(path):
         with open(path) as f:
             existing = f.read()
-    idx = existing.find('## Results')
+    idx = -1
+    for start in _level2_heading_starts(existing):
+        if existing[start:].split('\n', 1)[0].strip() == '## Results':
+            idx = start
+            break
     if idx == -1:
         head = existing
         if head and not head.endswith('\n'):

@@ -308,6 +308,77 @@ class TestReportWrite(unittest.TestCase):
                     if line.strip():
                         self.assertNotIn(line.strip(), text)
 
+    def test_fenced_results_in_appendix_is_preserved(self):
+        # Issue #166 nit 1: a '## Results' line inside a fenced
+        # code block in an appendix (quoting an old report) is
+        # quoted text, not a stale duplicate section, so the whole
+        # appendix survives byte-for-byte and a re-run is stable.
+        for fence in ('```', '~~~'):
+            appendix = ('## Appendix\n\nQuoted old report:\n\n'
+                        + fence + 'markdown\n## Results\n\nQUOTED.\n'
+                        + fence + '\n\nAfter the quote.\n')
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, 'report.md')
+                with open(path, 'w') as f:
+                    f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                            + appendix)
+                section = render_results(
+                    _fake_rows(), -482.32, -0.06, 0.1369,
+                    'REJECT — keep the cap')
+                write_report(path, section)
+                with open(path) as f:
+                    text = f.read()
+                self.assertNotIn('OLD ONE', text)
+                self.assertIn(appendix, text)
+                write_report(path, section)  # re-run: stable
+                with open(path) as f:
+                    self.assertEqual(f.read(), text)
+
+    def test_fenced_heading_inside_stale_duplicate_stays_dropped(self):
+        # Issue #166 nit 1, converse: a fenced '## Appendix' inside
+        # a stale duplicate does not resurrect part of the dropped
+        # section as a kept appendix.
+        appendix = '## Appendix\n\nKeep me.\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                        + appendix
+                        + '\n## Results\n\nOLD TWO.\n\n```\n'
+                        '## Appendix\n\nQUOTED ONLY.\n```\n')
+            write_report(path, render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap'))
+            with open(path) as f:
+                text = f.read()
+            self.assertEqual(text.count('## Results'), 1)
+            self.assertNotIn('OLD TWO', text)
+            self.assertNotIn('QUOTED ONLY', text)
+            self.assertIn(appendix, text)
+
+    def test_blank_line_seam_after_dropped_duplicate(self):
+        # Issue #166 nit 2: when the appendix before a dropped
+        # duplicate has no trailing blank line, the next kept
+        # section must not join directly after its last line.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w') as f:
+                f.write('# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                        '## Appendix\n\nKeep me.\n'
+                        '## Results\n\nOLD TWO.\n\n'
+                        '## Notes\n\nSecond notes.\n')
+            section = render_results(
+                _fake_rows(), -482.32, -0.06, 0.1369,
+                'REJECT — keep the cap')
+            write_report(path, section)
+            with open(path) as f:
+                text = f.read()
+            self.assertIn('Keep me.\n\n## Notes\n', text)
+            self.assertNotIn('OLD TWO', text)
+            write_report(path, section)  # re-run: no extra blank
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
+
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'report.md')
