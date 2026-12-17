@@ -95,6 +95,13 @@ class BarsDbGuardEdgesTestCase(unittest.TestCase):
             load_cache(self.cache_path)
         self.assertIn('cache_to_sqlite.py', str(ctx.exception))
 
+    def test_null_feed_falls_back_to_unknown(self):
+        # Issue #218: the NULL meta.feed fallback claimed in PR #216
+        # (meta.get('feed') or 'unknown') was unpinned.
+        self._set_meta('feed', None)
+        self.assertIsNone(self._meta_value('feed'))
+        self.assertEqual(load_bars(self.db_path)['feed'], 'unknown')
+
     def test_null_splits_adjusted_refused_with_remedy(self):
         self._set_meta('splits_adjusted', None)
         self.assertIsNone(self._meta_value('splits_adjusted'))
