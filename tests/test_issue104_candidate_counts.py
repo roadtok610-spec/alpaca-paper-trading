@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Tests for issue #104 — PR #102 review nit: "954 of 977 candidates"
 (PR body) vs "Candidates: 983" (universe_smallcap.txt header).
+(Those three figures are as recorded when #104 was filed, issue
+#185; the assertions below derive the current counts from the
+header, so a regenerated universe does not need this docstring
+edited — only its historical context dated.)
 
 The floor-tested subset is the total candidate count minus those with
 no usable bars. The issue-#92 report and its driver must spell out that
@@ -55,6 +59,9 @@ def flat(text):
     Both quote characters are stripped (issue #146): the driver builds
     the sentence from adjacent literals, and a formatter flipping them
     between single and double quotes must not break the comparison.
+    Accepted side effect (issue #185): an apostrophe inside a word is
+    also stripped, so a contraction flattens to two words ("don't" ->
+    "don t"); harmless for the denominator phrase, pinned by test.
     """
     return ' '.join(text.replace("'", ' ').replace('"', ' ').split())
 
@@ -87,6 +94,24 @@ class TestCandidateCounts(unittest.TestCase):
     def test_flat_strips_both_quote_styles(self):
         self.assertEqual(flat("\"23 of the \" '977 floor-tested'"),
                          '23 of the 977 floor-tested')
+
+    def test_parse_counts_rejects_malformed_or_missing_header(self):
+        # Issue #185: only the real header was exercised; a missing,
+        # malformed, or field-reordered header must raise, not
+        # silently parse the wrong numbers.
+        for bad in ('# no counts here',
+                    '# Candidates: 983; passed floor: 954.',
+                    '# passed floor: 954; Candidates: 983; '
+                    'failed floor: 23; no usable bars: 6.',
+                    '# Candidates: x; passed floor: 954; '
+                    'failed floor: 23; no usable bars: 6.'):
+            with self.assertRaises(AssertionError, msg=bad):
+                parse_counts(bad)
+
+    def test_flat_contraction_behaviour_pinned(self):
+        # Issue #185: accepted behaviour, pinned so a change is a
+        # deliberate one.
+        self.assertEqual(flat("don't"), 'don t')
 
     def test_report_clarifies_denominator(self):
         self.assertIn(self.phrase(), flat(read(

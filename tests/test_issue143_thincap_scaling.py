@@ -11,14 +11,16 @@ The fix bakes the factor into every component field and resets
 `multiplier` to 1.0, so the fields read as the stressed values and
 side_cost_dollars() does not apply the factor a second time.
 These tests pin both halves: the thincap component scales in the
-field, and the effective thincap cost is exactly the multiplier
-times base (not double-counted).
+field, and the effective thincap cost is the multiplier times base
+(bitwise exact at 2x, float-rounding otherwise — issue #180; not
+double-counted).
 
 Offline, synthetic inputs only. Run from the repo root:
 
     python3 -m unittest discover -s tests -t .
     python3 tests/test_issue143_thincap_scaling.py
 """
+import dataclasses
 import math
 import os
 import sys
@@ -73,6 +75,28 @@ class TestThincapScaling(unittest.TestCase):
                 2.0 * side_cost_dollars(200.0, 2.0, 0.05, 1000.0, model,
                                         kind=kind),
                 places=6, msg=kind)
+
+    def test_every_dataclass_field_is_classified(self):
+        # Issue #180: with_multiplier and test_every_component_scales
+        # both hand-enumerate the component fields, so a future field
+        # missed in both would slip through unscaled (the #143 shape
+        # again). Pin the full field set with its classification:
+        # adding a field fails here until it is classified scaled
+        # (and added to with_multiplier + the scales test) or
+        # unscaled (like multiplier itself).
+        scaled = {'half_spread_bps', 'crypto_half_spread_bps',
+                  'smallcap_half_spread_bps',
+                  'thincap_half_spread_bps', 'impact_c',
+                  'commission_per_side'}
+        unscaled = {'multiplier'}
+        fields = {f.name for f in dataclasses.fields(CostModel)}
+        self.assertEqual(fields, scaled | unscaled)
+        # Every scaled field actually moves under a 2x stress.
+        model = CostModel(**{name: 1.0 for name in scaled})
+        stressed = model.with_multiplier(2.0)
+        for name in scaled:
+            self.assertEqual(getattr(stressed, name), 2.0, name)
+        self.assertEqual(stressed.multiplier, 1.0)
 
     def test_chained_multipliers_compound(self):
         model_6x = THINCAP_SPREAD_MODEL.with_multiplier(2.0) \

@@ -55,7 +55,6 @@ and the expanded cache is the worktree's bars_cache_2024_2026_adj.json
 """
 import argparse
 import hashlib
-import inspect
 import json
 import os
 import statistics
@@ -170,6 +169,15 @@ SURVIVORSHIP_BULLET = (
     "- Survivorship bias: both universes are today's constituent lists backfilled over 2024-2026 — the baseline is today's S&P 500 and the slice was selected from the Dec 2026 Wikipedia S&P MidCap 400 / S&P SmallCap 600 lists, ranked by current dollar ADV. Names that were delisted, acquired, or dropped from the indices since 2024 are missing, which flatters the absolute results; the liquidity ranking adds a further look-ahead favouring the slice. The direction of the expanded-vs-baseline comparison stands, but its magnitude is flattered by an unquantified amount: the liquidity ranking is differential bias favouring the slice, and small/mid-cap delisting and index-drop rates need not match large-cap, so the delta should not be read as clean, and neither level as achievable in real time.")
 
 
+# Issue #182: the recorded Dec 10, 2026 measurement, as a deliberate
+# second copy used ONLY to gate the Dec-10 conclusions below. The
+# signature defaults remain the single source for the figures a plain
+# re-run emits; this tuple exists so editing those defaults to a fresh
+# measurement cannot re-emit the Dec-10 conclusions attached to new
+# figures (the gate compares against the record, not the defaults).
+DEC10_SCREEN_MEASUREMENT = (8.5, 'Dec 10, 2026', 721, 706, 11, 2, 0, 2)
+
+
 def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
                           screened=706, no_data=11, stale=2,
                           below_floor=0, banned=2):
@@ -192,6 +200,16 @@ def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
     consequences of the figures, so they are emitted only for the
     exact Dec 10 measurement; a fresh measurement gets the figures
     alone rather than stale conclusions (issue #144)."""
+    # Issue #182: a negative count can satisfy the identity below
+    # (e.g. screened=718, no_data=-1) and emit nonsense; reject any
+    # negative count before checking the sum.
+    counts = {'symbols': symbols, 'screened': screened,
+              'no_data': no_data, 'stale': stale,
+              'below_floor': below_floor, 'banned': banned}
+    negative = {k: v for k, v in counts.items() if v < 0}
+    if negative:
+        raise ValueError(
+            f'screen counts must be non-negative: {negative}')
     accounted = screened + no_data + stale + below_floor + banned
     if accounted != symbols:
         raise ValueError(
@@ -205,13 +223,11 @@ def screen_runtime_bullet(seconds=8.5, date='Dec 10, 2026', symbols=721,
               f'no-data, {stale} stale, {below_floor} below the '
               f'liquidity floor, {banned} banned excluded)')
     # Dec 10, 2026 conclusions — see docstring. Gated on the exact
-    # default measurement (read from the signature, not a second copy
-    # of the figures) so reuse with fresh figures cannot emit them.
-    defaults = tuple(p.default for p in
-                     inspect.signature(screen_runtime_bullet)
-                     .parameters.values())
+    # recorded measurement (DEC10_SCREEN_MEASUREMENT, issue #182):
+    # comparing against the signature defaults would let an edit to
+    # those defaults re-emit these conclusions on new figures.
     if (seconds, date, symbols, screened, no_data, stale,
-            below_floor, banned) == defaults:
+            below_floor, banned) == DEC10_SCREEN_MEASUREMENT:
         bullet += (' — the 200 extra names cost nothing measurable; '
                    'the fetch is batched and the scoring is '
                    'per-symbol. All 200 slice names returned fresh '

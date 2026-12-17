@@ -76,11 +76,52 @@ class TestBakedConclusions(unittest.TestCase):
         self.assertNotIn('All 200 slice names', bullet)
 
 
+class TestDec10GatePinnedToRecord(unittest.TestCase):
+    # Issue #182: the conclusions gate compares against the recorded
+    # Dec-10 tuple, not the signature defaults, so editing the
+    # defaults to a fresh measurement cannot re-emit the conclusions.
+
+    def test_recorded_tuple_matches_current_defaults(self):
+        # While the defaults still carry the Dec-10 measurement, the
+        # two copies agree; a deliberate defaults edit must update
+        # (or consciously not update) the recorded tuple too.
+        import inspect
+        defaults = tuple(
+            p.default for p in
+            inspect.signature(driver.screen_runtime_bullet)
+            .parameters.values())
+        self.assertEqual(driver.DEC10_SCREEN_MEASUREMENT, defaults)
+
+    def test_fresh_measurement_matching_no_record_gets_no_conclusions(self):
+        bullet = driver.screen_runtime_bullet(
+            *driver.DEC10_SCREEN_MEASUREMENT[:1],
+            date='Dec 11, 2026',
+            symbols=721, screened=706, no_data=11, stale=2,
+            below_floor=0, banned=2)
+        self.assertNotIn('cost nothing measurable', bullet)
+
+
 class TestCountConsistency(unittest.TestCase):
     def test_default_counts_account_for_banned_names(self):
         # 706 + 11 + 2 + 0 + 2 banned (TSLA/NVDA) = 721.
         bullet = driver.screen_runtime_bullet()
         self.assertIn('2 banned excluded', bullet)
+
+    def test_negative_counts_rejected_even_when_identity_holds(self):
+        # Issue #182: 718 + (-1) + 2 + 0 + 2 == 721 satisfies the
+        # identity but is nonsense; non-negativity is checked first.
+        with self.assertRaises(ValueError):
+            driver.screen_runtime_bullet(
+                symbols=721, screened=718, no_data=-1, stale=2,
+                below_floor=0, banned=2)
+
+    def test_cli_partial_override_with_inconsistent_counts_raises(self):
+        # Issue #182: a partial --screen-* override that breaks the
+        # count identity raises through the CLI path, not only when
+        # the function is called directly.
+        args = driver.parse_args(['--screen-screened', '700'])
+        with self.assertRaises(ValueError):
+            driver.screen_bullet_from_args(args)
 
     def test_inconsistent_counts_rejected(self):
         with self.assertRaises(ValueError):
