@@ -82,6 +82,27 @@ def run(**kw):
     return [e[1] for e in res['events'] if e[2] == 'BUY']
 
 
+def _states_level2_preservation_rule(doc):
+    """Proximity pin for the write_report docstring (issue #164
+    nit 2): whitespace-normalized, so a rewrap or rephrasing of
+    the connective words does not break it, unlike the old exact
+    substring. It only checks that the level-2 requirement sits
+    next to 'survive regeneration' and that '### Appendix' sits
+    next to 'dropped' — a proximity check, not a semantic proof;
+    the behaviour asserts in the test are the ground truth."""
+    flat = ' '.join((doc or '').split())
+    i = flat.find('survive regeneration')
+    if i == -1:
+        return False
+    before = flat[max(0, i - 120):i]
+    if 'level-2' not in before or "'## '" not in before:
+        return False
+    j = flat.find("'### Appendix'")
+    if j == -1:
+        return False
+    return 'dropped' in flat[j:j + 160]
+
+
 class TestMaxBuysPerDay(unittest.TestCase):
     def test_default_cap_buys_top_two(self):
         # No parameter passed: the D1-tested default (2) is unchanged.
@@ -256,8 +277,17 @@ class TestReportWrite(unittest.TestCase):
         # paragraph or a ### Appendix is part of the Results section
         # and is dropped on regeneration. The docstring must say so,
         # and the behaviour must match the documentation.
-        self.assertIn("'## ' heading to survive regeneration",
-                      write_report.__doc__)
+        self.assertTrue(
+            _states_level2_preservation_rule(write_report.__doc__))
+        # The pin survives a rewrap but fails if the level-2
+        # qualification or the dropped-consequence is removed
+        # (issue #164 nit 2).
+        rewrapped = write_report.__doc__.replace(' ', '\n')
+        self.assertTrue(_states_level2_preservation_rule(rewrapped))
+        self.assertFalse(_states_level2_preservation_rule(
+            write_report.__doc__.replace('level-2', 'any')))
+        self.assertFalse(_states_level2_preservation_rule(
+            write_report.__doc__.replace('dropped', 'kept')))
         for tail in ('A plain paragraph after Results.\n',
                      '### Appendix\n\nLevel-3 notes.\n'):
             with tempfile.TemporaryDirectory() as d:
@@ -270,7 +300,13 @@ class TestReportWrite(unittest.TestCase):
                 with open(path) as f:
                     text = f.read()
                 self.assertEqual(text.count('## Results'), 1)
-                self.assertNotIn(tail.strip().split('\n')[0], text)
+                # Every line of the tail must be gone, not just
+                # its first: 'Level-3 notes.' surviving without
+                # its heading would pass a first-line-only check
+                # (issue #164 nit 1).
+                for line in tail.splitlines():
+                    if line.strip():
+                        self.assertNotIn(line.strip(), text)
 
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
