@@ -69,8 +69,10 @@ CREATE TABLE bars (
     PRIMARY KEY (symbol_id, date)
 ) WITHOUT ROWID;
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
--- meta keys: feed, fetched_at, source_sha256 (sha256 of the source JSON,
---   stamped at build time for the load_cache staleness guard, issue #158),
+-- meta keys: feed, fetched_at, source_sha256 (sha256 of the exact source
+--   JSON bytes parsed, stamped at build time for the load_cache staleness
+--   guard, issues #158/#202; byte-exact, so a manual reformat of the JSON
+--   refuses and demands a rebuild — no routine writer reformats it),
 --   source, splits_adjusted (JSON), generated_at
 ```
 

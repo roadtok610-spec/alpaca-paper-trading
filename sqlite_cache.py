@@ -100,8 +100,14 @@ def build_db(json_path, db_path, source=DEFAULT_SOURCE):
     its per-date score lists by iterating the symbols dict, so order is
     part of the precompute input, not just cosmetic.
     """
-    with open(json_path) as f:
-        cache = json.load(f)
+    # Read once and hash the exact bytes parsed (issue #202): hashing
+    # the file again after the parse would let a rewrite in between
+    # stamp the new file's hash over the old bars, and the load_cache
+    # guard would pass on bars it never verified.
+    with open(json_path, 'rb') as f:
+        raw = f.read()
+    cache = json.loads(raw)
+    source_sha256 = hashlib.sha256(raw).hexdigest()
     symbols = cache['symbols']
     if os.path.exists(db_path):
         os.remove(db_path)
@@ -131,7 +137,7 @@ def build_db(json_path, db_path, source=DEFAULT_SOURCE):
             # #158): fetched_at alone proves the same raw fetch, not
             # the same adjusted content — adjust_splits.py preserves
             # the stamp while changing symbols/splits_adjusted.
-            'source_sha256': _file_sha256(json_path),
+            'source_sha256': source_sha256,
             'source': source,
             'splits_adjusted': json.dumps(cache.get('splits_adjusted', [])),
             'generated_at': datetime.datetime.now(
@@ -155,8 +161,13 @@ def load_bars(db_path):
     whether its bars came from JSON or SQLite. Read-only: the DB is
     never written by a load.
     """
-    conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    conn = None
     try:
+        # Connect inside the wrap (issue #202): a DB path that is a
+        # directory or unreadable raises here, and it gets the same
+        # rebuild remedy as a foreign/corrupt DB, not a raw sqlite
+        # error.
+        conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
         meta = dict(conn.execute('SELECT key, value FROM meta').fetchall())
         symbols = {}
         for sid, symbol in conn.execute(
@@ -176,12 +187,28 @@ def load_bars(db_path):
             'Rebuild it with cache_to_sqlite.py before simulating.'
             % (db_path, e)) from e
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+    # A NULL/corrupt meta.splits_adjusted is a corrupt DB, not a raw
+    # TypeError/JSONDecodeError (issue #202): same rebuild remedy.
+    try:
+        splits_adjusted = json.loads(meta.get('splits_adjusted', '[]'))
+    except (TypeError, ValueError) as e:
+        raise ValueError(
+            'bars.db at %s has a corrupt meta.splits_adjusted (%s). '
+            'Rebuild it with cache_to_sqlite.py before simulating.'
+            % (db_path, e)) from e
+    if not isinstance(splits_adjusted, list):
+        raise ValueError(
+            'bars.db at %s has a corrupt meta.splits_adjusted '
+            '(not a JSON list: %r). Rebuild it with '
+            'cache_to_sqlite.py before simulating.'
+            % (db_path, meta.get('splits_adjusted')))
     return {
-        'feed': meta.get('feed', 'unknown'),
+        'feed': meta.get('feed') or 'unknown',
         'fetched_at': meta.get('fetched_at') or '',
         'symbols': symbols,
-        'splits_adjusted': json.loads(meta.get('splits_adjusted', '[]')),
+        'splits_adjusted': splits_adjusted,
     }
 
 
@@ -284,8 +311,10 @@ def _json_fetched_at(cache_path):
 
 
 def _db_meta(db_path):
-    conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    conn = None
     try:
+        # Connect inside the wrap (issue #202), as in load_bars.
+        conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
         return dict(conn.execute(
             'SELECT key, value FROM meta').fetchall())
     except sqlite3.Error as e:
@@ -296,7 +325,8 @@ def _db_meta(db_path):
             'Rebuild it with cache_to_sqlite.py before simulating.'
             % (db_path, e)) from e
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def load_cache(cache_path, db_path=None):
@@ -317,6 +347,13 @@ def load_cache(cache_path, db_path=None):
     and any mismatch all refuse with the rebuild remedy. With no JSON
     alongside there is nothing to compare against and the DB loads as
     before.
+
+    The hash is byte-exact (issue #202): a formatting-only JSON
+    rewrite refuses and demands a rebuild. No routine writer
+    reformats the bars JSON without a content change — every writer
+    stamps fresh provenance or is byte-deterministic on unchanged
+    input — so the only churn case is a manual reformat, and
+    fail-closed stands.
     """
     if db_path is None:
         db_path = db_path_for(cache_path)
