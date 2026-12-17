@@ -44,7 +44,7 @@ phrases 'harness takes the SQLite path' / 'No live component reads'
 and block only the exact old wording 'live bot runs on'. That fails a
 synonymous reword/rewrap and passes a variant of the old claim (e.g.
 'live bot is on SQLite'). The guard below is concept-level instead:
-within a sentence it looks for the actor (harness/driver/gate, or a
+within a clause it looks for the actor (harness/driver/gate, or a
 live component), the store (SQLite/bars.db) and a use-verb, with
 negation deciding the live half. It is a regex concept guard, not
 NLP: the synthetic variants in DocGuardWordingTestCase are the
@@ -117,15 +117,30 @@ def _sentences(text):
 
 def _clauses(text):
     for s in _sentences(text):
-        yield from re.split(r';|,?\s+but\s+|\s+—\s+|\s+–\s+', s)
+        for part in re.split(r';|,?\s+but\s+|\s+—\s+|\s+–\s+', s):
+            # 'and' also separates clauses (issue #199 nit 1:
+            # 'No live component reads bars.db and trade.py uses
+            # SQLite' must not let the negated half mask the
+            # claim), but only when the left side is already a
+            # complete store/verb clause — splitting a compound
+            # subject ('the live bot and harness use SQLite')
+            # would sever actor from verb.
+            start = 0
+            for m in re.finditer(r',?\s+and\s+', part):
+                left = part[start:m.start()]
+                if (re.search(r'\b' + _STORE + r'\b', left)
+                        or re.search(r'\b' + _USE_VERB + r'\b', left)):
+                    yield left
+                    start = m.end()
+            yield part[start:]
 
 
 def _states_harness_sqlite_path(text):
-    """True if a sentence ties the harness/driver/gate to SQLite use.
+    """True if a clause ties the harness/driver/gate to SQLite use.
 
-    Actor + store + use-verb (or 'sqlite path/route') in one sentence,
+    Actor + store + use-verb (or 'sqlite path/route') in one clause,
     in either order, so a synonymous reword still counts. A negated
-    sentence ('the harness does not use SQLite') does not count.
+    clause ('the harness does not use SQLite') does not count.
     """
     actor = r'(?:harness|combined driver|gate driver|driver|gate)'
     for s in _clauses(text):
@@ -133,8 +148,15 @@ def _states_harness_sqlite_path(text):
             continue
         if not re.search(r'\b' + _STORE + r'\b', s):
             continue
-        if re.search(r'\b' + _NEGATION + r'\b[^.!?]*\b' + _USE_VERB +
-                     r'\b[^.!?]*\b' + _STORE + r'\b', s):
+        # Negation binds to the store it negates (issue #199
+        # nit 3): 'the harness never uses JSON, it uses SQLite'
+        # negates JSON, not SQLite, so the negated verb must
+        # reach the store within a few words and without crossing
+        # a comma or another store name.
+        if re.search(r'\b' + _NEGATION + r'\b\s+(?:\w+ly\s+)?'
+                     r'(?:' + _USE_VERB + r')\b'
+                     r'(?:\s+(?!,|\bjson\b)[\w.-]+){0,3}?\s+'
+                     + _STORE + r'\b', s):
             continue
         if (re.search(r'\b' + _USE_VERB + r'\b', s)
                 or re.search(r'\b' + _STORE + r'\s+(?:path|route)\b', s)):
@@ -143,7 +165,7 @@ def _states_harness_sqlite_path(text):
 
 
 def _states_no_live_reader(text):
-    """True if a sentence says no live component uses the store."""
+    """True if a clause says no live component uses the store."""
     live = r'(?:live (?:component|bot|code|system|path|trading)|trade\.py)'
     for s in _clauses(text):
         if not re.search(r'\b' + _STORE + r'\b', s):
@@ -159,11 +181,19 @@ def _states_no_live_reader(text):
         if re.search(r'\b' + live + r'\b[^.!?]*\b' + _NEGATION +
                      r'\b[^.!?]*\b' + _USE_VERB + r'\b', s):
             return True
+        # Store-first negation (issue #199 nit 2): 'SQLite is not
+        # used by the live bot' / 'bars.db is never read by live
+        # code' — the passive participles used/read are not in
+        # _USE_VERB's active forms, so name them here.
+        if re.search(r'\b' + _STORE + r'\b[^.!?]*\b' + _NEGATION +
+                     r'\b[^.!?]*\b(?:used|read|opened|loaded|touched|'
+                     + _USE_VERB + r')\b[^.!?]*\b' + live + r'\b', s):
+            return True
     return False
 
 
 def _claims_live_uses_sqlite(text):
-    """True if a sentence affirmatively claims a live component uses
+    """True if a clause affirmatively claims a live component uses
     SQLite/bars.db — the old issue-#111 claim in any of its forms
     ('live bot runs on SQLite', 'live bot is on SQLite', 'SQLite
     powers the live bot', 'bars.db is what the live bot reads').
@@ -183,10 +213,14 @@ def _claims_live_uses_sqlite(text):
             return True
         # Store-first forms: 'SQLite powers/back the live bot',
         # 'bars.db is what the live bot reads', 'SQLite is the
-        # live bot's bar store'.
-        if re.search(r'\b' + _STORE + r'\b[^.!?]*\b(?:powers?|'
-                     r'backs?|serves?|is what|is)\b[^.!?]*\b' +
-                     live + r'\b', clause):
+        # live bot's bar store'. A negation between store and
+        # live actor makes it the correct wording, not the claim
+        # (issue #199 nit 2: 'SQLite is not used by the live
+        # bot'), so skip matches whose span contains one.
+        m = re.search(r'\b' + _STORE + r'\b[^.!?]*\b(?:powers?|'
+                      r'backs?|serves?|is what|is)\b[^.!?]*\b' +
+                      live + r'\b', clause)
+        if m and not re.search(r'\b' + _NEGATION + r'\b', m.group(0)):
             return True
     return False
 
@@ -272,6 +306,29 @@ class DocGuardWordingTestCase(unittest.TestCase):
         self.assertTrue(_claims_live_uses_sqlite(
             'No live component reads bars.db, but trade.py '
             'uses SQLite.'))
+
+    def test_issue199_paraphrase_edges(self):
+        # Nit 1: 'and' must not let a negated clause mask an
+        # affirmative claim later in the same sentence.
+        self.assertTrue(_claims_live_uses_sqlite(
+            'No live component reads bars.db and trade.py '
+            'uses SQLite.'))
+        # Nit 2: store-first negation is the correct wording, not
+        # the claim, and satisfies the no-live half.
+        for text in ('SQLite is not used by the live bot.',
+                     'bars.db is never read by live code.'):
+            with self.subTest(text=text):
+                self.assertTrue(_states_no_live_reader(text))
+                self.assertFalse(_claims_live_uses_sqlite(text))
+        # The affirmative store-first passive is still the claim.
+        self.assertTrue(_claims_live_uses_sqlite(
+            'SQLite is used by the live bot.'))
+        # Nit 3: harness negation binds to the store it negates;
+        # negating JSON does not negate a later SQLite use.
+        self.assertTrue(_states_harness_sqlite_path(
+            'the harness never uses JSON, it uses SQLite.'))
+        self.assertFalse(_states_harness_sqlite_path(
+            'the harness never uses SQLite, it uses JSON.'))
 
     def test_negated_or_dropped_rationale_does_not_pass(self):
         # Negation must not satisfy the positive rationale half.
