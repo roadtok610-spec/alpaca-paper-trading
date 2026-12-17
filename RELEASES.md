@@ -137,18 +137,29 @@ PR review covers it; the daily gate covers the live system.
      the gate's own executed count on that tree — a match figure only,
      never carried forward and never a substitute for the sha (equal
      counts cannot distinguish different trees).
-   - `live-tree` must equal the gated sha; the local-commit sha is
-     corroboration only.
+   - `live-tree` must equal the gated sha, with one exception: a
+     hotfix appends `| hotfix <sha> [-—–] <reason>` and `live-tree`
+     then names the hotfix tree. Inequality without that field is a
+     mechanical defect, and an empty hotfix reason fails. The
+     local-commit sha is corroboration only.
+   - A blocked release uses the blocked/none form instead:
+     `Release YYYY-MM-DD: blocked/none [-—–] <reason>` — no
+     live-tree field, and the equality check does not apply.
    - `gate <HH:MM MST>` is the measured gate-completion time, recorded
      in `releases.md` by the release job. If the exact time was not
      recorded, disclose that gap in the line — never fabricate a time.
+     Template (2026-12-16): `gate ~13:30 MST (UTC-7; live commit
+     14:32 MST, exact gate-completion time not recorded in
+     releases.md — disclosed gap, not a fabricated time)`.
    - `state.json` is always explicit, `unchanged` or `changed`; omitting
      the field is missing evidence, never "unchanged by default".
    - `5b:` is conditional. It is required — `done` or `no-op`, never
      `n/a` and never missing — on the first release whose gated HEAD
-     includes #201. After that it reads `no-op` while step 5b is live,
-     and `n/a` only once step 5b is retired, with the stamp/retirement
-     noted. `done` means the rebuild ran against the named live DB in
+     includes #201. After that it carries as `no-op` (with its stamp)
+     until Primary retires it explicitly — no auto-drop, so a missing
+     field is never ambiguous between retirement and omission — and
+     `n/a` only once Primary has retired step 5b, with the
+     stamp/retirement noted. `done` means the rebuild ran against the named live DB in
      the live checkout AND a guarded load then passed on that same DB;
      `no-op` means a stamped DB already existed AND the guarded load
      passed on it, and the line owes the stamp's when/where. A rebuild
