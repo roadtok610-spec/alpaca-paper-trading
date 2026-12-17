@@ -115,6 +115,19 @@ class TestCountConsistency(unittest.TestCase):
                 symbols=721, screened=718, no_data=-1, stale=2,
                 below_floor=0, banned=2)
 
+    def test_cli_consistent_partial_override_emits_no_dec10_conclusions(self):
+        # Issue #221: a consistent partial override through the CLI
+        # (date only; every count stays at its Dec-10 default) must
+        # reach the bullet without re-emitting the Dec-10
+        # conclusions — the wiring pin the inconsistent-counts raise
+        # above does not provide.
+        args = driver.parse_args(['--screen-date', 'Dec 11, 2026'])
+        bullet = driver.screen_bullet_from_args(args)
+        self.assertIn('Dec 11, 2026', bullet)
+        self.assertIn('706 screened', bullet)
+        self.assertNotIn('cost nothing measurable', bullet)
+        self.assertNotIn('All 200 slice names', bullet)
+
     def test_cli_partial_override_with_inconsistent_counts_raises(self):
         # Issue #182: a partial --screen-* override that breaks the
         # count identity raises through the CLI path, not only when
