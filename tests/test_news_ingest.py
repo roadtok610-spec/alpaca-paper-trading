@@ -466,6 +466,10 @@ class CryptoNewsSymbolsCase(unittest.TestCase):
                 'BTC/USD — no catalyst in store (no crypto '
                 'coverage; nothing was checked)', ranked)
             self.assertIn('META — no catalyst', ranked)
+            # Issue #221: the equity pin must not be prefix-only — if
+            # the equity ranked line ever gains the crypto
+            # qualification, that is the drift #172 exists to catch.
+            self.assertNotIn('META — no catalyst in store', ranked)
             if not kw:
                 self.assertIn('news + 8-K + grades checked',
                               meta_section)
