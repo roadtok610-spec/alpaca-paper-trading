@@ -110,7 +110,9 @@ PR review covers it; the daily gate covers the live system.
    guarded load succeeds. This is a planned step in the sequence, not
    discovery at run time; fail-closed refusal before the rebuild is
    expected behaviour, not a release failure. Once a stamped DB exists
-   this step is a no-op check. **Failure path:** if the rebuild or the
+   this step is a no-op check, and the check is named: a guarded load
+   succeeding against that DB — a stamped-but-stale or corrupt DB does
+   not satisfy it. **Failure path:** if the rebuild or the
    verify-load fails, hold before the next trading run and escalate to
    Ben as a blocked release — do not retry in a loop and do not proceed
    on the stale DB.
@@ -124,7 +126,45 @@ PR review covers it; the daily gate covers the live system.
    (date, main HEAD released, gate results, live HEAD before/after) and
    append one line to the daily log `~/memory/YYYY-MM-DD.md`. The release
    outcome goes in the 21:00 EOD report (batched, like PR news) — do not
-   message Ben immediately for a routine release.
+   message Ben immediately for a routine release. The EOD report carries
+   the release outcome as one fixed-format line (adopted 2026-12-16,
+   issue #205 nit 1), so the audit reads evidence, not absence:
+
+   `Release YYYY-MM-DD: gated <sha> | gated-suite <n>/<n> | live-tree <sha> (local commit <sha>) | gate <HH:MM MST> | state.json unchanged|changed | 5b: done|no-op|n/a on <named live DB path> (<evidence>)`
+
+   Field rules:
+   - `gated <sha>` is the sole tree-identity evidence. `gated-suite` is
+     the gate's own executed count on that tree — a match figure only,
+     never carried forward and never a substitute for the sha (equal
+     counts cannot distinguish different trees).
+   - `live-tree` must equal the gated sha, with one exception: a
+     hotfix appends `| hotfix <sha> [-—–] <reason>` and `live-tree`
+     then names the hotfix tree. Inequality without that field is a
+     mechanical defect, and an empty hotfix reason fails. The
+     local-commit sha is corroboration only.
+   - A blocked release uses the blocked/none form instead:
+     `Release YYYY-MM-DD: blocked/none [-—–] <reason>` — no
+     live-tree field, and the equality check does not apply.
+   - `gate <HH:MM MST>` is the measured gate-completion time, recorded
+     in `releases.md` by the release job. If the exact time was not
+     recorded, disclose that gap in the line — never fabricate a time.
+     Template (2026-12-16): `gate ~13:30 MST (UTC-7; live commit
+     14:32 MST, exact gate-completion time not recorded in
+     releases.md — disclosed gap, not a fabricated time)`.
+   - `state.json` is always explicit, `unchanged` or `changed`; omitting
+     the field is missing evidence, never "unchanged by default".
+   - `5b:` is conditional. It is required — `done` or `no-op`, never
+     `n/a` and never missing — on the first release whose gated HEAD
+     includes #201. After that it carries as `no-op` (with its stamp)
+     until Primary retires it explicitly — no auto-drop, so a missing
+     field is never ambiguous between retirement and omission — and
+     `n/a` only once Primary has retired step 5b, with the
+     stamp/retirement noted. `done` means the rebuild ran against the named live DB in
+     the live checkout AND a guarded load then passed on that same DB;
+     `no-op` means a stamped DB already existed AND the guarded load
+     passed on it, and the line owes the stamp's when/where. A rebuild
+     or verify-load failure is neither value — it is the blocked-release
+     path in step 5b, reported as such.
 
 ## Failure handling (a blocked release is a failure, not PR news)
 
