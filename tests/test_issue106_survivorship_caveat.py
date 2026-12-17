@@ -18,21 +18,81 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _driver_tree():
-    with open(os.path.join(ROOT, 'backtest_issue92_expanded.py')) as f:
-        return ast.parse(f.read())
+def _driver_tree(source=None):
+    if source is None:
+        with open(os.path.join(ROOT, 'backtest_issue92_expanded.py')) as f:
+            source = f.read()
+    return ast.parse(source)
 
 
-def _driver_bullets():
-    """Every module-level SURVIVORSHIP_BULLET assignment, in order."""
-    bullets = []
-    for node in _driver_tree().body:
-        if (isinstance(node, ast.Assign)
-                and any(isinstance(t, ast.Name)
-                        and t.id == 'SURVIVORSHIP_BULLET'
-                        for t in node.targets)):
-            bullets.append(ast.literal_eval(node.value))
-    return bullets
+def _target_binds_bullet(target):
+    """True if an assignment target binds SURVIVORSHIP_BULLET,
+    including inside a tuple/list unpack or starred target."""
+    if isinstance(target, ast.Name):
+        return target.id == 'SURVIVORSHIP_BULLET'
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_target_binds_bullet(elt) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_binds_bullet(target.value)
+    return False
+
+
+def _module_scope_nodes(node):
+    """Every node at module scope, descending into compound
+    statements (if/try/with/for/...) but not into function, class,
+    or lambda bodies, whose assignments are not module-level."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                              ast.ClassDef, ast.Lambda)):
+            continue
+        yield child
+        yield from _module_scope_nodes(child)
+
+
+def _literal_or_none(node):
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError):
+        return None
+
+
+def _driver_bullets(source=None):
+    """Every module-level SURVIVORSHIP_BULLET binding, in order
+    (issue #191 nit 2: conditional redefinitions, AugAssign,
+    tuple-unpack, and AnnAssign must not evade the count).
+    A binding whose value is not a plain literal — AugAssign, a
+    valueless AnnAssign, a non-literal expression — is recorded as
+    None so the exactly-once/content asserts fail cleanly instead
+    of raising TypeError from literal_eval."""
+    found = []
+    for node in _module_scope_nodes(_driver_tree(source)):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if not _target_binds_bullet(target):
+                    continue
+                value = node.value
+                if (isinstance(target, (ast.Tuple, ast.List))
+                        and isinstance(value, ast.Tuple)
+                        and len(target.elts) == len(value.elts)):
+                    idx = next(i for i, elt in enumerate(target.elts)
+                               if _target_binds_bullet(elt))
+                    value = value.elts[idx]
+                found.append((node.lineno, node.col_offset,
+                              _literal_or_none(value)))
+        elif isinstance(node, ast.AnnAssign):
+            if _target_binds_bullet(node.target):
+                found.append((node.lineno, node.col_offset,
+                              _literal_or_none(node.value)
+                              if node.value is not None else None))
+        elif isinstance(node, ast.AugAssign):
+            if _target_binds_bullet(node.target):
+                found.append((node.lineno, node.col_offset, None))
+        elif isinstance(node, ast.NamedExpr):
+            if _target_binds_bullet(node.target):
+                found.append((node.lineno, node.col_offset,
+                              _literal_or_none(node.value)))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [value for _, _, value in found]
 
 
 def _driver_bullet():
@@ -96,6 +156,16 @@ class TestSurvivorshipCaveat(unittest.TestCase):
         func, args, idx = emitting[0]
         self.assertEqual(len(idx), 1)
         i = idx[0]
+        # Bounds guard (issue #191 nit 3): without it, an emission
+        # first/last in the append list wraps to the last statement
+        # or IndexErrors, both with misleading messages.
+        self.assertGreater(
+            i, 0, 'SURVIVORSHIP_BULLET is the first lines.append; '
+                  'the Selection bullet must precede it')
+        self.assertLess(
+            i, len(args) - 1,
+            'SURVIVORSHIP_BULLET is the last lines.append; '
+            'the Bars bullet must follow it')
         # Immediately after the Selection bullet it qualifies, and
         # immediately before the Bars bullet (adjacency, issue #150).
         self.assertIsInstance(args[i - 1], ast.Name)
@@ -119,12 +189,57 @@ class TestSurvivorshipCaveat(unittest.TestCase):
         self.assertIn(bullet, report)
         lines = report.splitlines()
         bullet_at = lines.index(bullet)
+        self.assertGreater(
+            bullet_at, 0, 'caveat is the first report line; the '
+                           'Selection bullet must precede it')
+        self.assertLess(
+            bullet_at, len(lines) - 1,
+            'caveat is the last report line; the Bars bullet must '
+            'follow it')
         # Adjacent to the Selection bullet, in the Method notes
-        # section (issue #150 nit 3: order alone was not enough).
+        # section (issue #150 nit 3: order alone was not enough),
+        # and immediately before the Bars bullet (issue #191 nit 1:
+        # a hand-edited report moving Selection+bullet after Bars
+        # must not pass).
         self.assertTrue(lines[bullet_at - 1].startswith('- Selection:'))
+        self.assertTrue(lines[bullet_at + 1].startswith('- Bars:'))
         headings = [ln for ln in lines[:bullet_at]
                     if ln.startswith('## ')]
         self.assertEqual(headings[-1], '## Method notes')
+
+
+class TestDriverBulletsEvasion(unittest.TestCase):
+    """Issue #191 nit 2: redefinition forms that must not evade the
+    exactly-once count in _driver_bullets."""
+
+    def test_conditional_redefinition_counts(self):
+        src = ("SURVIVORSHIP_BULLET = 'a'\n"
+               "if True:\n"
+               "    SURVIVORSHIP_BULLET = 'b'\n")
+        self.assertEqual(_driver_bullets(src), ['a', 'b'])
+
+    def test_augassign_counts_as_binding(self):
+        src = ("SURVIVORSHIP_BULLET = 'a'\n"
+               "SURVIVORSHIP_BULLET += 'b'\n")
+        self.assertEqual(_driver_bullets(src), ['a', None])
+
+    def test_tuple_unpack_counts(self):
+        src = ("SURVIVORSHIP_BULLET = 'a'\n"
+               "SURVIVORSHIP_BULLET, other = 'b', 1\n")
+        self.assertEqual(_driver_bullets(src), ['a', 'b'])
+
+    def test_annassign_with_and_without_value(self):
+        self.assertEqual(
+            _driver_bullets("SURVIVORSHIP_BULLET: str = 'a'\n"), ['a'])
+        # Valueless AnnAssign: recorded, no TypeError (nit 2).
+        self.assertEqual(
+            _driver_bullets('SURVIVORSHIP_BULLET: str\n'), [None])
+
+    def test_function_local_assignment_not_counted(self):
+        src = ("SURVIVORSHIP_BULLET = 'a'\n"
+               "def f():\n"
+               "    SURVIVORSHIP_BULLET = 'b'\n")
+        self.assertEqual(_driver_bullets(src), ['a'])
 
 
 if __name__ == '__main__':
