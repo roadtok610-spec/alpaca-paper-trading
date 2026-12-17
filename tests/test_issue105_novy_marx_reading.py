@@ -20,27 +20,24 @@ Offline: no network, no orders, no live state. Run from the repo
 root: python3 -m unittest discover -s tests -t .
 """
 import os
-import re
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from cost_model import BASE_SMALLCAP_HALF_SPREAD_BPS
+from reading_helpers import normalized_file_text
 
 
 class NovyMarxReadingTestCase(unittest.TestCase):
-    def _cost_model_text(self):
-        # Normalized (issue #148): strip comment markers and
-        # collapse whitespace so the asserts guard the wording,
-        # not the comment's line-wrapping.
-        with open(os.path.join(HERE, 'cost_model.py')) as f:
-            lines = [re.sub(r'^\s*#\s?', '', line) for line in f]
-        return re.sub(r'\s+', ' ', ' '.join(lines))
-
     def test_reading_is_stated_explicitly(self):
-        text = self._cost_model_text()
+        # Normalized (issues #148/#189, shared helper): comment
+        # markers stripped, whitespace collapsed, so the asserts
+        # guard the wording, not the comment's line-wrapping.
+        text = normalized_file_text(
+            os.path.join(HERE, 'cost_model.py'))
         # The old wording presented the interpretation as an "i.e."
         self.assertNotIn('one-way costs vs ~20bp for large caps '
                          'since 2000, i.e. a ~30bp', text)
