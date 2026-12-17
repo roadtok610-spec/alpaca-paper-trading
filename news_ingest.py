@@ -428,7 +428,16 @@ def write_digest(store, symbols, start, end, now, path, stats):
              '']
     for n, (sym, item, age, status) in enumerate(ranked, 1):
         if item is None:
-            lines.append('%d. %s — no catalyst' % (n, sym))
+            # Issue #172: the ranked line carries the same coverage
+            # qualification as the per-symbol section — a slash
+            # (crypto) symbol was not checked, so its ranked line
+            # must not read as a checked-and-empty result.
+            if '/' in sym:
+                lines.append(
+                    '%d. %s — no catalyst in store (no crypto '
+                    'coverage; nothing was checked)' % (n, sym))
+            else:
+                lines.append('%d. %s — no catalyst' % (n, sym))
         elif age is not None:
             lines.append('%d. %s — "%s" (%s, %.1fh ago) — %s'
                          % (n, sym, item['headline'],
@@ -461,6 +470,11 @@ def write_digest(store, symbols, start, end, now, path, stats):
                 # crypto news (#97), EDGAR skips slash symbols and
                 # FMP grades are equity-only — so this line must not
                 # claim anything was checked, in either mode.
+                # Slash=crypto is the convention throughout this file
+                # (issue #172); the universe spells class shares
+                # BRK.B, so a BRK/B-form symbol would be mislabelled
+                # here — inherited heuristic, named rather than
+                # silently relied on.
                 checked = ('no coverage for crypto symbols — the '
                            'Alpaca feed carries none and EDGAR/FMP '
                            'are equity-only, so nothing was checked')

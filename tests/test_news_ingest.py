@@ -450,12 +450,30 @@ class CryptoNewsSymbolsCase(unittest.TestCase):
             meta_section = text.split('## META', 1)[1] \
                 .split('\n## ', 1)[0]
             self.assertIn('No fresh items', btc_section)
-            self.assertIn('no coverage', btc_section)
+            # Issue #172: pin the whole coverage sentence, not only
+            # 'no coverage' — the EDGAR/FMP/nothing-was-checked half
+            # could drift or be deleted with the old pin green.
+            self.assertIn(
+                'no coverage for crypto symbols — the Alpaca feed '
+                'carries none and EDGAR/FMP are equity-only, so '
+                'nothing was checked', btc_section)
             self.assertNotIn('news + 8-K + grades checked',
                              btc_section)
+            # Issue #172: the ranked line is qualified the same way.
+            ranked = text.split('## Freshest catalysts (ranked)', 1)[1] \
+                .split('\n## ', 1)[0]
+            self.assertIn(
+                'BTC/USD — no catalyst in store (no crypto '
+                'coverage; nothing was checked)', ranked)
+            self.assertIn('META — no catalyst', ranked)
             if not kw:
                 self.assertIn('news + 8-K + grades checked',
                               meta_section)
+            else:
+                # Issue #172: pin the digest-only equity wording too.
+                self.assertIn(
+                    'from stored items; not re-checked this run',
+                    meta_section)
 
     def test_digest_no_crypto_note_for_equity_only(self):
         tmp = tempfile.TemporaryDirectory()

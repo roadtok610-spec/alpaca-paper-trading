@@ -151,8 +151,10 @@ class CostModel:
         the factor in makes the fields themselves the stressed
         values; resetting `multiplier` to 1.0 keeps
         side_cost_dollars() from applying the factor a second
-        time, so effective costs are exactly `multiplier` times
-        this model's — no component double-counted. A model built
+        time, so effective costs are `multiplier` times this
+        model's — bitwise exact at powers of two (including the
+        published 2x stress), float-rounding (~1e-16 relative)
+        otherwise (issue #180) — no component double-counted. A model built
         directly with multiplier != 1.0 is folded in the same way,
         so with_multiplier(1.0) returns an equivalent model.
         """
