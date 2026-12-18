@@ -408,6 +408,94 @@ class TestReportWrite(unittest.TestCase):
             with open(path) as f:
                 self.assertEqual(f.read(), text)
 
+    def _write_and_read(self, initial, section=None):
+        # newline='' so boundary characters (lone CR etc.) survive
+        # the test's own file I/O byte-for-byte.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'report.md')
+            with open(path, 'w', newline='') as f:
+                f.write(initial)
+            if section is None:
+                section = render_results(
+                    _fake_rows(), -482.32, -0.06, 0.1369,
+                    'REJECT — keep the cap')
+            write_report(path, section)
+            with open(path, newline='') as f:
+                text = f.read()
+            write_report(path, section)  # re-run must be stable
+            with open(path, newline='') as f:
+                self.assertEqual(f.read(), text)
+            return text
+
+    def test_fenced_results_in_preamble_is_preserved(self):
+        # Issue #211 nit 1: a fenced '## Results' quote in the
+        # preamble (before the real section) is quoted text, not
+        # the section start — preamble survives byte-for-byte.
+        preamble = ('# Preamble\n\nQuoted old report:\n\n'
+                    '```markdown\n## Results\n\nQUOTED.\n```\n\n')
+        text = self._write_and_read(
+            preamble + '## Results\n\nOLD ONE.\n\n'
+            '## Appendix\n\nKeep me.\n')
+        self.assertTrue(text.startswith(preamble))
+        self.assertNotIn('OLD ONE', text)
+        self.assertIn('## Appendix\n\nKeep me.\n', text)
+        self.assertEqual(text.count('## Results'), 2)  # quote + new
+
+    def test_closing_fence_rules(self):
+        # Issue #211 nit 1: a fence closes only on a marker of the
+        # same character, at least as long as the opener, with no
+        # info string. Each fake close below leaves the quoted
+        # '## Results' inside the fence, so the appendix holding
+        # it is preserved whole.
+        cases = [
+            # mismatched character does not close
+            '```\n~~~\n## Results\n\nQUOTED.\n```\n',
+            # shorter marker does not close a longer opener
+            '````\n```\n## Results\n\nQUOTED.\n````\n',
+            # a marker with an info string does not close
+            '```\n```markdown\n## Results\n\nQUOTED.\n```\n',
+        ]
+        for quoted in cases:
+            appendix = '## Appendix\n\n' + quoted + '\nAfter.\n'
+            text = self._write_and_read(
+                '# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                + appendix)
+            self.assertIn(appendix, text, quoted)
+            self.assertNotIn('OLD ONE', text)
+
+    def test_results_heading_must_match_exactly(self):
+        # Issue #211 nit 2: the Results lookup is an exact
+        # heading-line match — '## Results extra' and an inline
+        # mention are not the Results section (the old substring
+        # search treated both as one).
+        preamble = ('# Preamble\n\n## Results extra\n\n'
+                    'Keep extra.\n\nMention ## Results inline.\n')
+        text = self._write_and_read(preamble)
+        self.assertTrue(text.startswith(preamble))
+        self.assertEqual(text.count('## Results'), 3)
+        # After a real Results section, '## Results extra' is a
+        # kept appendix section, not a stale duplicate.
+        appendix = '## Results extra\n\nKeep extra.\n'
+        text = self._write_and_read(
+            '# Preamble\n\n## Results\n\nOLD ONE.\n\n' + appendix)
+        self.assertIn(appendix, text)
+        self.assertNotIn('OLD ONE', text)
+
+    def test_only_newline_is_a_line_boundary(self):
+        # Issue #211 nit 4: str.splitlines also breaks on lone CR,
+        # VT, FF, NEL, LS and PS. One of those before '## Results'
+        # inside a kept section must not turn it into a section
+        # boundary that drops the following content.
+        for ch in ('\r', '\x0b', '\x0c', '\x85', '\u2028',
+                   '\u2029'):
+            appendix = ('## Appendix\n\nBefore' + ch
+                        + '## Results\n\nAfter the char.\n')
+            text = self._write_and_read(
+                '# Preamble\n\n## Results\n\nOLD ONE.\n\n'
+                + appendix)
+            self.assertIn(appendix, text, repr(ch))
+            self.assertNotIn('OLD ONE', text)
+
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'report.md')

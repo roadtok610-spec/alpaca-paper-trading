@@ -183,11 +183,18 @@ def _fence_marker(line):
 def _level2_heading_starts(existing):
     """Offsets of every level-2 heading line outside a fenced
     code block. A heading inside a fence is quoted text, not a
-    section boundary (issue #166)."""
+    section boundary (issue #166). Only '\n' is a line boundary
+    (issue #211): str.splitlines also breaks on lone CR, VT, FF,
+    NEL, LS and PS, and one of those before '## Results' inside
+    a kept section would make it a boundary and drop the
+    following content."""
     starts = []
     fence = None  # (char, length) of the open fence
     pos = 0
-    for line in existing.splitlines(keepends=True):
+    while pos < len(existing):
+        nl = existing.find('\n', pos)
+        end = len(existing) if nl == -1 else nl + 1
+        line = existing[pos:end]
         marker = _fence_marker(line.rstrip('\n'))
         if fence is not None:
             if (marker and marker[0] == fence[0]
@@ -198,7 +205,7 @@ def _level2_heading_starts(existing):
             fence = (marker[0], marker[1])
         elif line.startswith('## '):
             starts.append(pos)
-        pos += len(line)
+        pos = end
     return starts
 
 
@@ -230,7 +237,11 @@ def _tail_after_results(existing, idx):
             dropped_between = bool(kept)
             continue
         if dropped_between and kept and not kept[-1].endswith('\n\n'):
-            kept[-1] += '\n' if kept[-1].endswith('\n') else '\n\n'
+            # kept[-1] is never the last section (a later heading
+            # follows it), so it always ends with '\n' and one
+            # more makes the blank line (issue #211 nit 3: the old
+            # no-trailing-newline arm was unreachable).
+            kept[-1] += '\n'
         dropped_between = False
         kept.append(section)
     return ''.join(kept)
@@ -253,11 +264,17 @@ def write_report(path, section):
     duplicate '## Results' section is dropped wherever it sits,
     including after a real appendix (issue #120). Headings
     inside fenced code blocks are quoted text, not sections
-    (issue #166). If the report has no Results section yet, the
+    (issue #166). The Results heading must match exactly:
+    '## Results extra' or an inline mention is not the Results
+    section (issue #211 nit 2 — the pre-#166 substring search
+    treated both as one). Only '\n' is a line boundary, and the
+    file is read/written with newline='' so kept sections stay
+    byte-for-byte even with lone-CR or CRLF content (issue #211
+    nit 4). If the report has no Results section yet, the
     section is appended after a blank line."""
     existing = ''
     if os.path.exists(path):
-        with open(path) as f:
+        with open(path, newline='') as f:
             existing = f.read()
     idx = -1
     for start in _level2_heading_starts(existing):
@@ -280,7 +297,7 @@ def write_report(path, section):
             if not text.endswith('\n\n'):
                 text += '\n'
             text += tail
-    with open(path, 'w') as f:
+    with open(path, 'w', newline='') as f:
         f.write(text)
 
 
