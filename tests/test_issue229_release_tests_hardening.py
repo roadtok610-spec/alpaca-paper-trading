@@ -12,6 +12,9 @@ Offline: reads the workflow file as text; no network, no orders.
 """
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +71,37 @@ class TestReleaseTestsHardening(unittest.TestCase):
                    if 'OK|FAILED' in l]
         self.assertEqual(len(verdict), 1)
         self.assertIn('tail -n 1', verdict[0])
+        # QA flag on PR #238: without `|| true`, a verdict-less or
+        # missing test-output.txt aborts the summary step under
+        # Actions' default `bash -eo pipefail` (grep miss + pipefail
+        # + errexit on the assignment), losing the whole summary.
+        self.assertIn('|| true', verdict[0])
+
+    @unittest.skipUnless(shutil.which('bash'), 'bash required')
+    def test_verdict_line_survives_pipefail_without_verdict(self):
+        # Exercise the workflow's actual verdict line in the
+        # runner's shell flags, not just its text.
+        line = [l.strip() for l in self.text.splitlines()
+                if 'OK|FAILED' in l][0]
+        script = line + '; printf %s "$verdict"'
+        cases = [
+            (None, ''),                      # missing file
+            ('Ran 3 tests\n', ''),          # verdict-less
+            ('OK\nFAILED (failures=1)\n', 'FAILED (failures=1)'),
+        ]
+        for content, expected in cases:
+            with tempfile.TemporaryDirectory() as td:
+                if content is not None:
+                    with open(os.path.join(td, 'test-output.txt'),
+                              'w') as f:
+                        f.write(content)
+                r = subprocess.run(
+                    ['bash', '--noprofile', '--norc', '-eo', 'pipefail',
+                     '-c', script],
+                    cwd=td, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0,
+                                 f'content={content!r} stderr={r.stderr}')
+                self.assertEqual(r.stdout, expected)
 
 
 if __name__ == '__main__':
