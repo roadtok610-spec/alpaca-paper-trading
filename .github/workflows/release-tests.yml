@@ -21,6 +21,8 @@ jobs:
   test:
     name: Unit suite on released tree
     runs-on: ubuntu-latest
+    # Issue #229: cap a hung suite well under the 360-minute default.
+    timeout-minutes: 15
     steps:
       - name: Check out the released tree
         uses: actions/checkout@v4
@@ -28,14 +30,23 @@ jobs:
           # For a release event this is the tag; the exact commit is
           # printed below so the run can be tied to the tree it certifies.
           ref: ${{ github.event.release.tag_name || github.sha }}
+          # Issue #229: the suite needs no git credentials after checkout.
+          persist-credentials: false
 
       - name: Show tree identity
+        # Issue #229: pass event values via env:, never interpolated
+        # into the run: script (a crafted tag/ref must not become shell).
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          EVENT_SHA: ${{ github.sha }}
         run: |
-          echo "event=${{ github.event_name }}"
-          echo "ref=${{ github.ref }}"
-          echo "tag=${{ github.event.release.tag_name }}"
+          echo "event=$EVENT_NAME"
+          echo "ref=$REF_NAME"
+          echo "tag=$TAG_NAME"
           echo "sha=$(git rev-parse HEAD)"
-          echo "github_sha=${{ github.sha }}"
+          echo "github_sha=$EVENT_SHA"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -49,14 +60,25 @@ jobs:
 
       - name: Publish summary
         if: always()
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
+          # Issue #229: tail -n 1 pins the verdict to unittest's final
+          # line, not every ^OK/^FAILED line in the output. The
+          # `|| true` keeps a verdict-less or missing test-output.txt
+          # (e.g. suite killed by the timeout) from aborting this
+          # step under Actions' default `bash -eo pipefail`, so the
+          # summary below is still published with 'no verdict line'.
+          verdict="$(grep -E '^(OK|FAILED)' test-output.txt | tail -n 1 || true)"
           {
             echo "## Release tests"
             echo ""
-            echo "- Event: ${{ github.event_name }}"
-            echo "- Ref: ${{ github.ref }}"
-            echo "- Tag: ${{ github.event.release.tag_name }}"
+            echo "- Event: $EVENT_NAME"
+            echo "- Ref: $REF_NAME"
+            echo "- Tag: $TAG_NAME"
             echo "- Commit SHA: $(git rev-parse HEAD)"
             echo "- Suite: $(grep -E '^Ran [0-9]+ tests' test-output.txt || echo 'count not found')"
-            echo "- Verdict: $(grep -E '^(OK|FAILED)' test-output.txt || echo 'no verdict line')"
+            echo "- Verdict: ${verdict:-no verdict line}"
           } >> "$GITHUB_STEP_SUMMARY"
