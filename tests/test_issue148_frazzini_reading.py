@@ -32,7 +32,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from cost_model import BASE_SMALLCAP_HALF_SPREAD_BPS
-from reading_helpers import normalized_file_text
+from reading_helpers import (normalized_file_text,
+                             uses_shared_normalized_file_text)
 
 
 class FrazziniReadingTestCase(unittest.TestCase):
@@ -59,18 +60,11 @@ class FrazziniReadingTestCase(unittest.TestCase):
         # word 'normalized' appearing anywhere (a comment would
         # satisfy that). AST nodes cannot come from a comment:
         # the guard must import and call the shared helper.
-        tree = ast.parse(guard)
-        self.assertTrue(any(
-            isinstance(node, ast.ImportFrom)
-            and node.module == 'reading_helpers'
-            and any(alias.name == 'normalized_file_text'
-                    for alias in node.names)
-            for node in ast.walk(tree)))
-        self.assertTrue(any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == 'normalized_file_text'
-            for node in ast.walk(tree)))
+        # Issue #221: import+call is shadowable by a local
+        # def normalized_file_text; the shared pin also rejects
+        # any rebinding of the name.
+        self.assertTrue(uses_shared_normalized_file_text(
+            ast.parse(guard)))
 
     def test_half_spread_value_unchanged(self):
         self.assertEqual(BASE_SMALLCAP_HALF_SPREAD_BPS, 15.0)

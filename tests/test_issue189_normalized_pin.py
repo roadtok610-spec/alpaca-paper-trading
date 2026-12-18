@@ -6,7 +6,11 @@
    comment containing the word would satisfy it. The pin must
    check actual code (AST: an import of the shared helper and a
    call to it), which a comment cannot satisfy.
-2. The comment-stripping normalization was duplicated across the
+2. (Issue #221, PR #220 review nit) import+call alone is
+   shadowable: a local def normalized_file_text after the import
+   rebinds the name and the call never reaches the shared
+   helper. The pin must also reject any rebinding of the name.
+3. The comment-stripping normalization was duplicated across the
    two reading tests (#105 inline, #148 as normalized()). It is
    hoisted into tests/reading_helpers.py -- deliberately not
    tests/helpers.py, which imports trade -- and both reading
@@ -26,6 +30,8 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, TESTS)
 
+from reading_helpers import uses_shared_normalized_file_text
+
 READING_TESTS = ('test_issue105_novy_marx_reading.py',
                  'test_issue148_frazzini_reading.py')
 
@@ -35,36 +41,42 @@ def _tree(name):
         return ast.parse(f.read())
 
 
-def _imports_shared_helper(tree):
-    return any(
-        isinstance(node, ast.ImportFrom)
-        and node.module == 'reading_helpers'
-        and any(alias.name == 'normalized_file_text'
-                for alias in node.names)
-        for node in ast.walk(tree))
-
-
-def _calls_shared_helper(tree):
-    return any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == 'normalized_file_text'
-        for node in ast.walk(tree))
-
-
 class NormalizedPinTestCase(unittest.TestCase):
     def test_both_reading_tests_use_shared_helper_in_code(self):
         # AST, not substring: a comment mentioning the helper (the
         # old weak pin's hole) contributes no ImportFrom/Call node.
         for name in READING_TESTS:
             with self.subTest(file=name):
-                tree = _tree(name)
-                self.assertTrue(_imports_shared_helper(tree),
-                                '%s must import normalized_file_text '
-                                'from reading_helpers' % name)
-                self.assertTrue(_calls_shared_helper(tree),
-                                '%s must call normalized_file_text'
-                                % name)
+                self.assertTrue(
+                    uses_shared_normalized_file_text(_tree(name)),
+                    '%s must import normalized_file_text from '
+                    'reading_helpers, call it, and never rebind '
+                    'the name (issue #221)' % name)
+
+    def test_shadowed_helper_fails_the_pin(self):
+        # Issue #221: the shadow sources below import and call
+        # the name, so the old import+call pin passed them, yet
+        # the call does not reach the shared helper.
+        good = ('from reading_helpers import normalized_file_text\n'
+                'text = normalized_file_text(path)\n')
+        self.assertTrue(uses_shared_normalized_file_text(
+            ast.parse(good)))
+        shadows = {
+            'local def': good + 'def normalized_file_text(p):\n'
+                                '    return "fake"\n',
+            'assignment': good + 'normalized_file_text = '
+                                 'lambda p: "fake"\n',
+            'parameter': good + 'def f(normalized_file_text):\n'
+                                '    return normalized_file_text(p)\n',
+            'reimport': good + 'from elsewhere import '
+                               'normalized_file_text\n',
+            'comment only': '# normalized_file_text\n'
+                            'text = normalized_file_text(path)\n',
+        }
+        for label, src in shadows.items():
+            with self.subTest(shadow=label):
+                self.assertFalse(uses_shared_normalized_file_text(
+                    ast.parse(src)))
 
     def test_no_local_normalization_copy_remains(self):
         for name in READING_TESTS:
