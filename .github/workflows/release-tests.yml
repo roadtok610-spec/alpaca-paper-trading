@@ -66,8 +66,12 @@ jobs:
           TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
           # Issue #229: tail -n 1 pins the verdict to unittest's final
-          # line, not every ^OK/^FAILED line in the output.
-          verdict="$(grep -E '^(OK|FAILED)' test-output.txt | tail -n 1)"
+          # line, not every ^OK/^FAILED line in the output. The
+          # `|| true` keeps a verdict-less or missing test-output.txt
+          # (e.g. suite killed by the timeout) from aborting this
+          # step under Actions' default `bash -eo pipefail`, so the
+          # summary below is still published with 'no verdict line'.
+          verdict="$(grep -E '^(OK|FAILED)' test-output.txt | tail -n 1 || true)"
           {
             echo "## Release tests"
             echo ""
