@@ -68,7 +68,9 @@ def _normalized(text):
     breaks the phrase instead of joining it to the next sentence.
     """
     # Protect paragraph breaks before any joining substitution.
-    text = re.sub(r'\n[ \t]*(?:#[ \t]*)?\n', '\x00', text)
+    # \r? on both newlines (issue #217): CRLF blank/comment-only
+    # lines break the phrase just like LF ones.
+    text = re.sub(r'\r?\n[ \t]*(?:#[ \t]*)?\r?\n', '\x00', text)
     text = re.sub(r"""(['"])\s*\1""", '', text)  # '...on ' 'Coinbase...'
     text = re.sub(r'\n[ \t]*#[ \t]*', ' ', text)  # wrapped comments
     return re.sub(r'\s+', ' ', text)
@@ -120,6 +122,14 @@ class KaikoFiguresTestCase(unittest.TestCase):
             'spreads had fallen to 0.3bp full on\n\nCoinbase'))
         self.assertNotIn('0.3bp full on Coinbase', _normalized(
             '# spreads had fallen to 0.3bp full on\n#\n# Coinbase'))
+        # Issue #217: same protection under CRLF line endings --
+        # a CRLF blank line or CRLF comment-only line must not
+        # join across the paragraph either.
+        self.assertNotIn('0.3bp full on Coinbase', _normalized(
+            'spreads had fallen to 0.3bp full on\r\n\r\nCoinbase'))
+        self.assertNotIn('0.3bp full on Coinbase', _normalized(
+            '# spreads had fallen to 0.3bp full on\r\n#\r\n'
+            '# Coinbase'))
 
 
 if __name__ == '__main__':
