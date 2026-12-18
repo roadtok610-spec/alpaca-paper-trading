@@ -89,18 +89,26 @@ def _states_level2_preservation_rule(doc):
     substring. It only checks that the level-2 requirement sits
     next to 'survive regeneration' and that '### Appendix' sits
     next to 'dropped' — a proximity check, not a semantic proof;
-    the behaviour asserts in the test are the ground truth."""
+    the behaviour asserts in the test are the ground truth.
+    Windows are tight enough that a neighbouring mention cannot
+    mask removal of the operative one (issue #209 nit 1): the
+    immediate 'level-2' sits 27 chars before 'survive
+    regeneration' and the earlier 'next level-2 heading' 70, so
+    60 admits only the immediate one; the operative 'dropped'
+    sits 67 chars after "'### Appendix'" and the
+    stale-duplicate sentence's 'dropped' 131, so 100 admits
+    only the operative one."""
     flat = ' '.join((doc or '').split())
     i = flat.find('survive regeneration')
     if i == -1:
         return False
-    before = flat[max(0, i - 120):i]
+    before = flat[max(0, i - 60):i]
     if 'level-2' not in before or "'## '" not in before:
         return False
     j = flat.find("'### Appendix'")
     if j == -1:
         return False
-    return 'dropped' in flat[j:j + 160]
+    return 'dropped' in flat[j:j + 100]
 
 
 class TestMaxBuysPerDay(unittest.TestCase):
@@ -288,6 +296,27 @@ class TestReportWrite(unittest.TestCase):
             write_report.__doc__.replace('level-2', 'any')))
         self.assertFalse(_states_level2_preservation_rule(
             write_report.__doc__.replace('dropped', 'kept')))
+        # Issue #209 nit 1: replace-all mutations mask a
+        # local-removal hole. Removing only the operative
+        # 'dropped' (the stale-duplicate sentence's 'dropped'
+        # remains) or only the immediate 'level-2' before
+        # 'survive regeneration' (the 'next level-2 heading'
+        # mention remains) must also fail the pin.
+        only_operative_dropped_removed = write_report.__doc__.replace(
+            'is dropped (issue #119)', 'is kept (issue #119)')
+        self.assertNotEqual(only_operative_dropped_removed,
+                            write_report.__doc__)
+        self.assertIn('dropped', only_operative_dropped_removed)
+        self.assertFalse(_states_level2_preservation_rule(
+            only_operative_dropped_removed))
+        only_immediate_level2_removed = write_report.__doc__.replace(
+            "must use a\n    level-2 ('## ')",
+            "must use a\n    any ('## ')")
+        self.assertNotEqual(only_immediate_level2_removed,
+                            write_report.__doc__)
+        self.assertIn('level-2', only_immediate_level2_removed)
+        self.assertFalse(_states_level2_preservation_rule(
+            only_immediate_level2_removed))
         for tail in ('A plain paragraph after Results.\n',
                      '### Appendix\n\nLevel-3 notes.\n'):
             with tempfile.TemporaryDirectory() as d:
