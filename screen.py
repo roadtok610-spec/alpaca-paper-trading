@@ -163,6 +163,10 @@ def main(argv=None, clock=None):
     # evening west of UTC and a name exactly 4 local days since its
     # last bar would flip stale in the evening but not the morning.
     # astimezone() preserves the pre-#195 local-date semantics.
+    # It reads the HOST's local zone, so this is Ben's Pacific
+    # date only while the host zone is set to it (BC permanent
+    # UTC-7); on a host set elsewhere the stale date follows the
+    # host, not Ben (issue #198, PR #200 review nit).
     today = now.astimezone().date()
     for s in stocks:
         blist = bars.get(s) or []
