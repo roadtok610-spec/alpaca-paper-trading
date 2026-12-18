@@ -206,10 +206,45 @@ def _claims_live_uses_sqlite(text):
     for clause in _clauses(text):
         if not re.search(r'\b' + _STORE + r'\b', clause):
             continue
-        if _states_no_live_reader(clause):
-            continue
-        if re.search(r'\b' + live + r'\b[^.!?]*\b' + _USE_VERB +
-                     r'\b[^.!?]*\b' + _STORE + r'\b', clause):
+        # Iterate every match with non-greedy spans (issue #230):
+        # a negated first claim must not mask a later affirmative
+        # one in the same clause ('SQLite is not used by the live
+        # bot, SQLite powers the live trading system' — comma
+        # alone does not split clauses, and a greedy first match
+        # would swallow the second claim whole). A match whose
+        # span contains a negation is the correct wording, not
+        # the claim; any negation-free match is the claim. This
+        # replaces the old clause-level _states_no_live_reader
+        # skip, which masked later claims the same way.
+        live_first = re.compile(r'\b' + live + r'\b[^.!?]*?\b' +
+                                _USE_VERB + r'\b[^.!?]*?\b' +
+                                _STORE + r'\b')
+        pos = 0
+        while True:
+            m = live_first.search(clause, pos)
+            if not m:
+                break
+            # Negation may precede the actor ('No live component
+            # reads bars.db', 'nothing in the live system opens
+            # bars.db') — check a short lookback as well as the
+            # span itself ('the live bot never touches SQLite').
+            # The lookback stops at the last comma, semicolon,
+            # or colon so a negation belonging to an earlier
+            # claim cannot bleed into a later affirmative one
+            # ('The live bot never touches SQLite, trade.py
+            # uses SQLite' — PR #240 review; colon is the same
+            # bleed class and _clauses does not split it).
+            # It reaches 6 words so 'Nothing anywhere in the
+            # whole live system opens bars.db' stays negated.
+            before = re.split(r'[,;:]', clause[:m.start()])[-1]
+            lookback = ' '.join(before.split()[-6:])
+            if re.search(r'\b' + _NEGATION + r'\b',
+                         lookback + ' ' + m.group(0)):
+                # Resume just past this match's start, not its
+                # end: a negated span reaching into a second
+                # claim must not consume that claim.
+                pos = m.start() + 1
+                continue
             return True
         # Store-first forms: 'SQLite powers/back the live bot',
         # 'bars.db is what the live bot reads', 'SQLite is the
@@ -217,11 +252,21 @@ def _claims_live_uses_sqlite(text):
         # live actor makes it the correct wording, not the claim
         # (issue #199 nit 2: 'SQLite is not used by the live
         # bot'), so skip matches whose span contains one.
-        m = re.search(r'\b' + _STORE + r'\b[^.!?]*\b(?:powers?|'
-                      r'backs?|serves?|is what|is)\b[^.!?]*\b' +
-                      live + r'\b', clause)
-        if m and not re.search(r'\b' + _NEGATION + r'\b', m.group(0)):
-            return True
+        store_first = re.compile(r'\b' + _STORE +
+                                 r'\b[^.!?]*?\b(?:powers?|'
+                                 r'backs?|serves?|is what|is)\b[^.!?]*?\b' +
+                                 live + r'\b')
+        pos = 0
+        while True:
+            m = store_first.search(clause, pos)
+            if not m:
+                break
+            if not re.search(r'\b' + _NEGATION + r'\b', m.group(0)):
+                return True
+            # Same span-consumption guard as the live-first loop:
+            # 'SQLite is not used, SQLite powers the live bot'
+            # must still surface the second claim.
+            pos = m.start() + 1
     return False
 
 
@@ -329,6 +374,61 @@ class DocGuardWordingTestCase(unittest.TestCase):
             'the harness never uses JSON, it uses SQLite.'))
         self.assertFalse(_states_harness_sqlite_path(
             'the harness never uses SQLite, it uses JSON.'))
+
+    def test_issue230_first_match_masking(self):
+        # A negated store-first claim must not mask a later
+        # affirmative one in the same clause: comma alone does
+        # not split clauses, and the first regex match's greedy
+        # span used to swallow the second claim (issue #230).
+        self.assertTrue(_claims_live_uses_sqlite(
+            'SQLite is not used by the live bot, SQLite powers '
+            'the live trading system.'))
+        # Same masking class, live-first second claim.
+        self.assertTrue(_claims_live_uses_sqlite(
+            'SQLite is not used by the live bot, trade.py '
+            'uses SQLite.'))
+        # Lookback bleed (PR #240 review): a negation in the
+        # first claim must not negate a second, affirmative
+        # claim after the comma.
+        for text in ('The live bot never touches SQLite, '
+                     'trade.py uses SQLite.',
+                     'trade.py does not read bars.db, the live '
+                     'bot uses SQLite.',
+                     'Nothing live opens bars.db, trade.py '
+                     'uses SQLite.',
+                     # Span consumption: the negated store-first
+                     # match reaches into the second claim.
+                     'SQLite is not used, SQLite powers the '
+                     'live bot.',
+                     # Store-noun variant of span consumption
+                     # (PR #240 re-review pin).
+                     'SQLite is not the store, SQLite powers '
+                     'the live bot.',
+                     # Colon lookback bleed: _clauses does not
+                     # split on ':', so the lookback must stop
+                     # there itself.
+                     'The live bot never touches SQLite: '
+                     'trade.py uses SQLite.',
+                     'No live component reads bars.db: '
+                     'trade.py uses SQLite.',
+                     'Nothing live opens bars.db: trade.py '
+                     'uses SQLite.',
+                     # Semicolon variant (split upstream by
+                     # _clauses, pinned so it stays that way).
+                     'The live bot never touches SQLite; '
+                     'trade.py uses SQLite.'):
+            with self.subTest(text=text):
+                self.assertTrue(_claims_live_uses_sqlite(text))
+        # The negated forms alone are still not the claim.
+        for text in ('SQLite is not used by the live bot.',
+                     'No live component reads bars.db.',
+                     'Nothing in the live system opens bars.db.',
+                     'Nothing anywhere in the whole live '
+                     'system opens bars.db.',
+                     'The live bot never touches SQLite.',
+                     'trade.py does not read bars.db.'):
+            with self.subTest(text=text):
+                self.assertFalse(_claims_live_uses_sqlite(text))
 
     def test_negated_or_dropped_rationale_does_not_pass(self):
         # Negation must not satisfy the positive rationale half.
