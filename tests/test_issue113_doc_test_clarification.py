@@ -23,6 +23,16 @@ docstring. The guard below therefore pins, at sentence level:
 - the counts scope to PR #109's five, not the file's current total
   (issue #157 has since added wording tests to the same file).
 
+Issue #206 (PR #204 review nits): negation exemptions are scoped
+to the clause containing the claim, not the whole sentence, so
+"Not only the doc tests — these are 5 red/green tests" and
+"test_<pre-passing> does not merely pass, it fails pre-change" no
+longer slip past; the named-test checks require a pre-change
+qualifier on both sides ("already passed before #109" blocks, a
+bare "fails if ..." does not); and the AST existence check counts
+only direct methods of TestCase classes, not any nested/helper
+FunctionDef with a test_ name.
+
 It is a regex/sentence guard, not NLP: a sufficiently indirect
 paraphrase (pronouns, cross-sentence claims) can still slip past it.
 Offline; reads the test file as text/AST only.
@@ -62,15 +72,62 @@ def _sentences(text):
             for s in re.split(r'(?<=[.!?])\s+', flat) if s.strip()]
 
 
+_NEGATION = re.compile(r"(?:\bnot\b|\bnever\b|n't\b)")
+# A claim about behaviour before PR #109's change, as opposed to a
+# bare conditional ("fails if bars.db is dropped") which says
+# nothing about the pre-change state.
+_PRE_CHANGE = re.compile(
+    r'(?:\bpre[- ]|\bprechange\b'
+    r'|\b(?:before|prior to)\s+(?:pr\s+)?#109\b'
+    r'|\b(?:before|prior to)\s+(?:the\s+)?(?:\S+\s+){0,3}?change\b'
+    r'|\b(?:before|prior to)\s+(?:that|the)\s+pr\b'
+    r'|\bwithout\s+(?:pr\s+)?#109\b'
+    r'|\bwithout\s+(?:the\s+|its\s+|that\s+)?(?:\S+\s+){0,3}?change\b)')
+
+
+def _clause_spans(sentence):
+    """(start, end) spans split on clause boundaries.
+
+    Commas, semicolons, colons, dashes, parentheses and "but"
+    start a new clause: a negation in an earlier clause does not
+    govern a claim in a later one (issue #206).
+    """
+    spans = []
+    start = 0
+    for m in re.finditer(r'[,;:—–()]|\s--?\s|\bbut\b', sentence):
+        spans.append((start, m.start()))
+        start = m.end()
+    spans.append((start, len(sentence)))
+    return spans
+
+
+def _clause_at(sentence, spans, pos):
+    for start, end in spans:
+        if start <= pos < end or (pos == end == len(sentence)):
+            return sentence[start:end], pos - start
+    return sentence, pos
+
+
+def _negated_before(clause, pos):
+    return bool(_NEGATION.search(clause[:pos]))
+
+
 def _contradicts_red_green_scope(text):
     """True if a sentence claims more red/green scope than 2 of 5.
 
     Blocked forms: all five red/green or failing, an unnegated
     "5 red/green", the other three failing, a named pre-passing
-    test said to fail, a named red/green test said to pass
-    pre-change. The correct wording ("only 2 of the 5 ... fail",
-    "not 5 red/green tests", "the other three pass on pre-#109
-    main") must not trip it.
+    test said to fail pre-change, a named red/green test said to
+    pass pre-change. Negation exempts only within the clause
+    containing the claim (issue #206): "Not only the doc tests —
+    these are 5 red/green tests" and "test_<pre-passing> does not
+    merely pass, it fails pre-change" both block, while "not 5
+    red/green tests" and "does not fail on pre-#109 main" pass.
+    The named-test checks need a pre-change qualifier in the
+    verb's clause, so "already passed before #109" blocks but a
+    bare "fails if ..." conditional does not. The correct wording
+    ("only 2 of the 5 ... fail", "the other three pass on
+    pre-#109 main") must not trip it.
     """
     for s in _sentences(text):
         if re.search(r'\ball (?:5|five)\b[^.!?]*\b(?:red/green|fail)',
@@ -79,9 +136,10 @@ def _contradicts_red_green_scope(text):
         if re.search(r'\b(?:5|five) (?:new )?tests? (?:all|each) '
                      r'(?:fail|are red/green)', s):
             return True
+        spans = _clause_spans(s)
         for m in re.finditer(r'\b(?:5|five) red/green\b', s):
-            if not re.search(r"\b(?:not|never|n't)\b[^.!?]*$",
-                             s[:m.start()]):
+            clause, pos = _clause_at(s, spans, m.start())
+            if not _negated_before(clause, pos):
                 return True
         if re.search(r'\bother three\b[^.!?]*\bfail', s):
             return True
@@ -89,24 +147,76 @@ def _contradicts_red_green_scope(text):
                      r'(?:also )?fail', s):
             return True
         for name in PASS_PRE_CHANGE:
-            if name in s and re.search(r'\bfail', s) and not re.search(
-                    r"\b(?:not|never|n't|does not|do not)\b[^.!?]*"
-                    r'\bfail', s):
-                return True
+            if name not in s:
+                continue
+            for m in re.finditer(r'\bfail\w*', s):
+                clause, pos = _clause_at(s, spans, m.start())
+                if (_PRE_CHANGE.search(clause)
+                        and not _negated_before(clause, pos)):
+                    return True
         for name in RED_GREEN:
-            if (name in s and re.search(r'\bpass(?:es)?\b', s)
-                    and re.search(r'\bpre[- ]', s)):
-                return True
+            if name not in s:
+                continue
+            for m in re.finditer(r'\bpass(?:es|ed|ing)?\b', s):
+                clause, pos = _clause_at(s, spans, m.start())
+                if (_PRE_CHANGE.search(clause)
+                        and not _negated_before(clause, pos)):
+                    return True
     return False
+
+
+def _testcase_method_names(text):
+    """Direct method names of top-level TestCase classes only.
+
+    A nested/helper FunctionDef, a module-level function, or a
+    method of a non-TestCase class does not count as the named
+    test existing (issue #206).
+    """
+    names = set()
+    for node in ast.parse(text).body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        bases = [b.attr if isinstance(b, ast.Attribute) else
+                 b.id if isinstance(b, ast.Name) else ''
+                 for b in node.bases]
+        if not any(base.endswith('TestCase') for base in bases):
+            continue
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+                names.add(item.name)
+    return names
 
 
 class Issue62DocstringClarificationTestCase(unittest.TestCase):
     def test_named_tests_still_exist_in_issue62(self):
-        tree = ast.parse(_issue62_text())
-        defined = {node.name for node in ast.walk(tree)
-                   if isinstance(node, ast.FunctionDef)}
+        defined = _testcase_method_names(_issue62_text())
         for name in RED_GREEN + PASS_PRE_CHANGE:
             self.assertIn(name, defined)
+
+    def test_existence_counts_only_testcase_methods(self):
+        # Issue #206 nit 3: a nested/helper def, a module-level
+        # function, or a non-TestCase method named like the test
+        # must not satisfy the existence check.
+        name = RED_GREEN[0]
+        for text in (
+                'class T(unittest.TestCase):\n'
+                '    def test_outer(self):\n'
+                '        def %s(self):\n'
+                '            pass\n' % name,
+                'def %s():\n    pass\n' % name,
+                'class Helper:\n'
+                '    def %s(self):\n'
+                '        pass\n' % name,
+        ):
+            with self.subTest(text=text):
+                self.assertNotIn(name, _testcase_method_names(text))
+        self.assertIn(
+            name,
+            _testcase_method_names(
+                'class T(unittest.TestCase):\n'
+                '    def %s(self):\n'
+                '        pass\n' % name))
 
     def test_red_green_sentence_names_both_red_green_tests(self):
         sentences = _sentences(_issue62_docstring())
@@ -165,6 +275,22 @@ class ContradictionDetectorTestCase(unittest.TestCase):
                 # contradiction elsewhere in the docstring.
                 'Only 2 of the 5 tests are red/green. In fact all '
                 '5 tests fail without the change.',
+                # Issue #206 nit 1: negation in an earlier clause
+                # does not exempt a later clause's claim.
+                'Not only the doc tests — these are 5 red/green '
+                'tests.',
+                'test_copy_list_still_names_the_json_caches does '
+                'not merely pass, it fails pre-change.',
+                "test_copy_list_still_names_the_json_caches "
+                "doesn't merely pass, it fails pre-change.",
+                # Issue #206 nit 2: pre-change qualifiers other
+                # than a literal "pre-" still block.
+                'test_copy_list_names_bars_db already passed '
+                'before #109.',
+                'test_copy_list_names_bars_db passes without the '
+                'copy-list change.',
+                'test_bars_db_next_to_json_switches_load_to_sqlite '
+                'failed before PR #109.',
         ):
             with self.subTest(text=text):
                 self.assertTrue(_contradicts_red_green_scope(text))
@@ -178,6 +304,23 @@ class ContradictionDetectorTestCase(unittest.TestCase):
                 'red/green tests.',
                 'test_sqlite_path_precompute_matches_json_path '
                 'passes on pre-#109 main.',
+                # Issue #206: same-clause negation still exempts,
+                # and a bare conditional with no pre-change
+                # qualifier is not a scope contradiction.
+                'test_bars_db_next_to_json_switches_load_to_sqlite '
+                'does not fail on pre-#109 main.',
+                "test_bars_db_next_to_json_switches_load_to_sqlite "
+                "doesn't fail on pre-#109 main.",
+                'test_copy_list_names_bars_db does not pass on '
+                'pre-#109 main.',
+                'test_copy_list_still_names_the_json_caches fails '
+                'if the JSON caches are dropped from the copy '
+                'list.',
+                'test_copy_list_still_names_the_json_caches, '
+                'which passed pre-change, fails if the JSON '
+                'caches are dropped.',
+                'test_copy_list_names_bars_db passes once bars.db '
+                'is in the copy list.',
         ):
             with self.subTest(text=text):
                 self.assertFalse(_contradicts_red_green_scope(text))
