@@ -1,0 +1,133 @@
+name: Notify failure to Slack
+
+# Issue #225 (Ben, Slack #ops 2026-12-17): reusable job that posts a
+# workflow failure or cancellation to Slack #ops, so each workflow can
+# add notification in a few lines instead of copy-pasting a curl step.
+# Design: Pipeline's comment on #225 (7824854619, amended 7825821146),
+# Data's QC pins adopted by Primary — failure-wins labelling, no POST
+# retries, cancelled runs notify too (a timeout/manual cancel is a
+# real signal once jobs carry timeout caps, #229).
+#
+# NOT WIRED IN YET, on purpose: no workflow calls this until Actions
+# setup is approved post-Dec 21 and Ben creates the SLACK_WEBHOOK_URL
+# repository secret (Slack incoming webhook for #ops; account action,
+# never commit the URL). workflow_call-only means this file can never
+# run standalone. #225 stays open for wiring + the in-the-wild proof.
+#
+# To include it in a workflow, add as a sibling job (single job):
+#
+#   notify:
+#     needs: [test]
+#     if: always() && (needs.test.result == 'failure' || needs.test.result == 'cancelled')
+#     uses: ./.github/workflows/notify-failure.yml
+#     with:
+#       result: ${{ needs.test.result }}
+#       workflow_name: ${{ github.workflow }}
+#       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+#       ref: ${{ github.ref }}
+#       sha: ${{ github.sha }}
+#     secrets:
+#       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+#
+# Several jobs: needs lists them all, failure wins the label:
+#
+#   notify:
+#     needs: [test, build]
+#     if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+#     uses: ./.github/workflows/notify-failure.yml
+#     with:
+#       result: ${{ contains(needs.*.result, 'failure') && 'failure' || 'cancelled' }}
+#       workflow_name: ${{ github.workflow }}
+#       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+#       ref: ${{ github.ref }}
+#       sha: ${{ github.sha }}
+#     secrets:
+#       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+#
+# Pass the one secret explicitly, never secrets: inherit.
+
+"on":
+  workflow_call:
+    inputs:
+      result:
+        description: failure or cancelled — decides the label
+        required: true
+        type: string
+      workflow_name:
+        description: Caller workflow name
+        required: true
+        type: string
+      run_url:
+        description: URL of the failing/cancelled run
+        required: true
+        type: string
+      ref:
+        description: Caller ref
+        required: true
+        type: string
+      sha:
+        description: Caller commit SHA
+        required: true
+        type: string
+    secrets:
+      SLACK_WEBHOOK_URL:
+        description: Slack incoming-webhook URL for #ops
+        # required: false so the empty check below produces our
+        # ::error:: line instead of a generic workflow-call failure.
+        required: false
+
+# Posting to Slack needs no GitHub token scopes.
+permissions: {}
+
+jobs:
+  notify:
+    name: Post failure to Slack #ops
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post to Slack
+        # Values via env:, never interpolated into the run: script
+        # (issue #229 hardening, same as release-tests.yml).
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          RESULT: ${{ inputs.result }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ inputs.workflow_name }}
+          RUN_URL: ${{ inputs.run_url }}
+          REF: ${{ inputs.ref }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          webhook = os.environ.get('SLACK_WEBHOOK_URL', '')
+          if not webhook:
+              print('::error::SLACK_WEBHOOK_URL secret is empty — '
+                    'failure notification NOT sent', file=sys.stderr)
+              sys.exit(1)
+          result = os.environ.get('RESULT', '')
+          if result == 'failure':
+              label = ':x: Workflow failed'
+          elif result == 'cancelled':
+              label = (':warning: Workflow cancelled '
+                       '(manual or timeout)')
+          else:
+              print(f"::error::unknown result {result!r} — failure "
+                    'notification NOT sent', file=sys.stderr)
+              sys.exit(1)
+          text = (f"{label} — {os.environ['WORKFLOW_NAME']} "
+                  f"({os.environ['REPO']})\n"
+                  f"{os.environ['REF']} @ {os.environ['SHA'][:7]}\n"
+                  f"{os.environ['RUN_URL']}")
+          request = urllib.request.Request(
+              webhook,
+              data=json.dumps({'text': text}).encode(),
+              headers={'Content-Type': 'application/json'})
+          # Exactly one POST attempt, no retries: a retry after an
+          # ambiguous failure risks a duplicate message.
+          with urllib.request.urlopen(request, timeout=10) as resp:
+              print(f'Slack webhook responded {resp.status}')
+          PY
