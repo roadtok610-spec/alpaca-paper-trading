@@ -33,6 +33,12 @@ bare "fails if ..." does not); and the AST existence check counts
 only direct methods of TestCase classes, not any nested/helper
 FunctionDef with a test_ name.
 
+Issue #233 (PR #232 review nit 1): "not only/merely/just" within
+one clause affirms the claim, so that negation no longer exempts
+("does not merely pass pre-change" blocks); nits 2-3 there
+(sentence-wide name attribution, name-based AST base check) stay
+noted-only, conservative/near-moot as recorded on the issue.
+
 It is a regex/sentence guard, not NLP: a sufficiently indirect
 paraphrase (pronouns, cross-sentence claims) can still slip past it.
 Offline; reads the test file as text/AST only.
@@ -108,8 +114,24 @@ def _clause_at(sentence, spans, pos):
     return sentence, pos
 
 
+_AFFIRMING_QUALIFIER = re.compile(r'\s+(?:only|merely|just)\b')
+
+
 def _negated_before(clause, pos):
-    return bool(_NEGATION.search(clause[:pos]))
+    """True if a genuine negation precedes pos in the clause.
+
+    "Not only/merely/just ..." affirms the claim that follows
+    (it does pass/fail, and more), so a negation immediately
+    followed by one of those qualifiers does not exempt
+    (issue #233): "does not merely pass pre-change" and
+    "not only the doc tests these are 5 red/green tests"
+    both block. Any other negation ("does not pass",
+    "does not actually pass") still exempts.
+    """
+    for m in _NEGATION.finditer(clause[:pos]):
+        if not _AFFIRMING_QUALIFIER.match(clause, m.end()):
+            return True
+    return False
 
 
 def _contradicts_red_green_scope(text):
@@ -291,6 +313,20 @@ class ContradictionDetectorTestCase(unittest.TestCase):
                 'copy-list change.',
                 'test_bars_db_next_to_json_switches_load_to_sqlite '
                 'failed before PR #109.',
+                # Issue #233 nit 1: "not only/merely/just" within
+                # one clause affirms the claim (it does pass/fail,
+                # and more), so it must not exempt. The first two
+                # are Data's PR #232 review examples verbatim.
+                'test_copy_list_names_bars_db does not merely '
+                'pass pre-change.',
+                'Not only the doc tests these are 5 red/green '
+                'tests.',
+                'test_copy_list_names_bars_db does not just pass '
+                'pre-change.',
+                "test_copy_list_names_bars_db doesn't merely "
+                'pass pre-change.',
+                'test_bars_db_next_to_json_switches_load_to_sqlite '
+                'does not only fail pre-change.',
         ):
             with self.subTest(text=text):
                 self.assertTrue(_contradicts_red_green_scope(text))
@@ -321,6 +357,11 @@ class ContradictionDetectorTestCase(unittest.TestCase):
                 'caches are dropped.',
                 'test_copy_list_names_bars_db passes once bars.db '
                 'is in the copy list.',
+                # Issue #233: only/merely/just are the affirming
+                # qualifiers; another adverb after the negation
+                # still negates the claim and exempts.
+                'test_copy_list_names_bars_db does not actually '
+                'pass on pre-#109 main.',
         ):
             with self.subTest(text=text):
                 self.assertFalse(_contradicts_red_green_scope(text))
