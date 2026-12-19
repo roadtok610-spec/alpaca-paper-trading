@@ -496,6 +496,63 @@ class TestReportWrite(unittest.TestCase):
             self.assertIn(appendix, text, repr(ch))
             self.assertNotIn('OLD ONE', text)
 
+    def test_unclosed_fence_in_preamble_does_not_grow_results(self):
+        # Issue #236: an unclosed fence in the existing report
+        # (hand-edited) swallows the appended Results section, so
+        # the next run finds no Results heading outside a fence
+        # and appends another — 2, 3, 4 sections over re-runs.
+        # Decided behaviour: when appending, first close the
+        # dangling fence (same character, opener's length) so the
+        # appended section is a real section; CommonMark already
+        # renders an unclosed fence as closing at EOF, so the
+        # preamble's rendering is unchanged. A re-run then finds
+        # and replaces that section instead of appending.
+        for opener, closer in (('```', '```'), ('~~~python', '~~~'),
+                               ('````', '````')):
+            preamble = ('# Preamble\n\nQuoted code:\n\n' + opener
+                        + '\nQUOTED.\n')
+            text = self._write_and_read(preamble)
+            self.assertTrue(
+                text.startswith(preamble + closer + '\n'), opener)
+            self.assertEqual(text.count('## Results'), 1, opener)
+            self.assertIn('QUOTED.\n', text)
+
+    def test_unclosed_fence_swallowing_old_results_is_stable(self):
+        # Issue #236, the growth case as filed: the only
+        # '## Results' in the existing report sits inside an
+        # unclosed fence, so it is quoted text, not the section.
+        # The first write closes the fence and appends a real
+        # section after it; re-runs replace that section, so the
+        # count stays at quoted + real instead of growing.
+        preamble = ('# Preamble\n\n```markdown\n## Results\n\n'
+                    'QUOTED OLD.\n')
+        text = self._write_and_read(preamble)
+        self.assertTrue(text.startswith(preamble + '```\n'))
+        self.assertEqual(text.count('## Results'), 2)
+        self.assertIn('QUOTED OLD.\n', text)
+
+    def test_unclosed_fence_without_trailing_newline(self):
+        # Issue #236 edge: the dangling fence's last line has no
+        # trailing newline; the inserted closer must still land
+        # on its own line, not join that line.
+        preamble = '# Preamble\n\n```\nQUOTED.'
+        text = self._write_and_read(preamble)
+        self.assertTrue(text.startswith(preamble + '\n```\n'))
+        self.assertEqual(text.count('## Results'), 1)
+
+    def test_unclosed_fence_in_appendix_is_left_alone(self):
+        # Issue #236 scope: an unclosed fence in an appendix
+        # after a real Results section cannot swallow the new
+        # section (it is inserted before the appendix), and the
+        # appendix is preserved byte-for-byte — no closer is
+        # inserted into hand-written tail content.
+        appendix = '## Appendix\n\n```\nQUOTED, never closed.\n'
+        text = self._write_and_read(
+            '# Preamble\n\n## Results\n\nOLD ONE.\n\n' + appendix)
+        self.assertTrue(text.endswith(appendix))
+        self.assertNotIn('OLD ONE', text)
+        self.assertEqual(text.count('## Results'), 1)
+
     def test_appends_when_no_results_section(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, 'report.md')

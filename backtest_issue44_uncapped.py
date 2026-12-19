@@ -180,14 +180,16 @@ def _fence_marker(line):
     return char, length, rest
 
 
-def _level2_heading_starts(existing):
-    """Offsets of every level-2 heading line outside a fenced
-    code block. A heading inside a fence is quoted text, not a
+def _scan_sections(existing):
+    """(level-2 heading offsets, open fence at EOF or None).
+    A heading inside a fenced code block is quoted text, not a
     section boundary (issue #166). Only '\n' is a line boundary
     (issue #211): str.splitlines also breaks on lone CR, VT, FF,
     NEL, LS and PS, and one of those before '## Results' inside
     a kept section would make it a boundary and drop the
-    following content."""
+    following content. The fence left open at EOF, if any, is
+    returned so write_report can close it before appending
+    (issue #236)."""
     starts = []
     fence = None  # (char, length) of the open fence
     pos = 0
@@ -206,7 +208,13 @@ def _level2_heading_starts(existing):
         elif line.startswith('## '):
             starts.append(pos)
         pos = end
-    return starts
+    return starts, fence
+
+
+def _level2_heading_starts(existing):
+    """Offsets of every level-2 heading line outside a fenced
+    code block (see _scan_sections)."""
+    return _scan_sections(existing)[0]
 
 
 def _tail_after_results(existing, idx):
@@ -271,13 +279,26 @@ def write_report(path, section):
     file is read/written with newline='' so kept sections stay
     byte-for-byte even with lone-CR or CRLF content (issue #211
     nit 4). If the report has no Results section yet, the
-    section is appended after a blank line."""
+    section is appended after a blank line. One exception to
+    byte-for-byte: if the existing report ends inside an
+    unclosed fence (a hand edit), appending would put the new
+    section inside that fence, so no later run would find it
+    and each re-run would append another (issue #236). The
+    dangling fence is therefore closed first — same character,
+    the opener's length — before the blank line and section.
+    CommonMark already renders an unclosed fence as closing at
+    EOF, so the existing content's rendering is unchanged; the
+    closer only lets the appended section be a real section. An
+    unclosed fence in a kept appendix after a real Results
+    section is left alone: the new section is inserted before
+    it and cannot be swallowed."""
     existing = ''
     if os.path.exists(path):
         with open(path, newline='') as f:
             existing = f.read()
+    starts, open_fence = _scan_sections(existing)
     idx = -1
-    for start in _level2_heading_starts(existing):
+    for start in starts:
         if existing[start:].split('\n', 1)[0].strip() == '## Results':
             idx = start
             break
@@ -285,6 +306,8 @@ def write_report(path, section):
         head = existing
         if head and not head.endswith('\n'):
             head += '\n'
+        if open_fence is not None:
+            head += open_fence[0] * open_fence[1] + '\n'
         if head:
             head += '\n'
         text = head + section
