@@ -22,13 +22,47 @@ WORKFLOW = os.path.join(ROOT, '.github', 'workflows',
                         'release-tests.yml')
 
 
+_RUN_KEY = r'''(?:run|"run"|'run')'''
+
+
+def _flow_run_value(line):
+    """Value of a `run:` key inside a flow mapping, or None.
+
+    Issue #248: `- {name: x, run: "echo ..."}` is valid YAML and
+    bypassed the line-anchored scan. Only the run value is
+    returned, so an expression in a sibling key (e.g. env:) on the
+    same line is not flagged.
+    """
+    m = re.search(r'[{,]\s*%s\s*:\s*' % _RUN_KEY, line)
+    if not m:
+        return None
+    rest = line[m.end():]
+    if rest[:1] in ('"', "'"):
+        quote, i = rest[0], 1
+        while i < len(rest):
+            if quote == '"' and rest[i] == '\\':
+                i += 2
+                continue
+            if rest[i] == quote:
+                if quote == "'" and rest[i + 1:i + 2] == "'":
+                    i += 2
+                    continue
+                return rest[1:i]
+            i += 1
+        return rest[1:]
+    return re.split(r'[,}]', rest, maxsplit=1)[0].strip()
+
+
 def _run_lines(text):
     """Every shell line a `run:` step would execute.
 
     Covers literal (`run: |`) and folded (`run: >`) block scalars
-    (with optional chomping/indent indicators) plus single-line
-    `run: <command>` values — issue #239: the block-only scan let
-    the latter two forms bypass the interpolation guard.
+    (with optional chomping/indent indicators, either order) plus
+    single-line `run: <command>` values — issue #239: the
+    block-only scan let the latter two forms bypass the
+    interpolation guard. Issue #248: also quoted keys
+    (`"run":`), a space before the colon (`run :`), the `>2-`
+    indicator order, and flow mappings (`- {run: ...}`).
     """
     lines, in_block, run_indent = [], False, 0
     for line in text.splitlines():
@@ -38,11 +72,16 @@ def _run_lines(text):
             else:
                 lines.append(line)
                 continue
-        m = re.match(r'^(\s*(?:-\s+)?)run:\s*(.*?)\s*$', line)
+        m = re.match(r'^(\s*(?:-\s+)?)%s\s*:\s*(.*?)\s*$'
+                     % _RUN_KEY, line)
         if not m:
+            flow = _flow_run_value(line)
+            if flow:
+                lines.append(flow)
             continue
         value = m.group(2)
-        if re.match(r'^[|>][+-]?\d*\s*(#.*)?$', value):
+        if re.match(r'^[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*(#.*)?$',
+                    value):
             in_block, run_indent = True, len(m.group(1))
         elif value:
             lines.append(value)
@@ -54,10 +93,12 @@ def _job_timeout_minutes(text, job='test'):
 
     Indentation-aware (issue #239): only a direct child key of
     `jobs.<job>` counts — a step-level or other-job timeout must
-    not satisfy the guard.
+    not satisfy the guard. Issue #248: the job key itself must
+    sit at the jobs mapping's child indent — a nested `<job>:`
+    key under another job (e.g. a matrix entry) must not count.
     """
     in_jobs = in_job = False
-    job_indent = key_indent = None
+    job_indent = key_indent = jobs_child_indent = None
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
@@ -66,9 +107,13 @@ def _job_timeout_minutes(text, job='test'):
             in_jobs = bool(re.match(r'^jobs:\s*$', line))
             continue
         if not in_job:
-            m = re.match(r'^(\s+)%s:\s*$' % re.escape(job), line)
-            if m:
-                in_job, job_indent = True, len(m.group(1))
+            if indent == 0:
+                break
+            if jobs_child_indent is None:
+                jobs_child_indent = indent
+            if indent == jobs_child_indent and re.match(
+                    r'^\s+%s:\s*$' % re.escape(job), line):
+                in_job, job_indent = True, indent
             continue
         if indent <= job_indent:
             break
@@ -139,6 +184,58 @@ class TestReleaseTestsHardening(unittest.TestCase):
             '          echo ${{ github.ref }}\n')
         bad = [l for l in _run_lines(mutated) if '${{' in l]
         self.assertTrue(bad, 'folded run: interpolation not caught')
+
+    def test_exotic_run_forms_are_caught(self):
+        # Issue #248: PyYAML-valid forms that bypassed the guard —
+        # `>2-` indicator order, quoted key, space before colon,
+        # and a flow-mapping step.
+        forms = [
+            '      - name: Sneaky\n'
+            '        run: >2-\n'
+            '          echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        "run": echo ${{ github.ref }}\n',
+            "      - name: Sneaky\n"
+            "        'run': echo ${{ github.ref }}\n",
+            '      - name: Sneaky\n'
+            '        run : echo ${{ github.ref }}\n',
+            '      - {name: Sneaky, run: "echo ${{ github.ref }}"}\n',
+            '      - {run: "echo ${{ github.ref }}", name: Sneaky}\n',
+            '      - {run: "echo \\"hi\\" ${{ github.ref }}"}\n',
+        ]
+        for form in forms:
+            bad = [l for l in _run_lines(self.text + form)
+                   if '${{' in l]
+            self.assertTrue(bad, f'run form not caught: {form!r}')
+
+    def test_flow_mapping_env_interpolation_not_flagged(self):
+        # Issue #248: only the run value counts — an expression
+        # in a sibling env: key on the same flow line is the
+        # sanctioned pattern, not a bypass.
+        mutated = self.text + (
+            '      - {name: Ok, env: {REF: "${{ github.ref }}"}, '
+            'run: echo "$REF"}\n')
+        bad = [l for l in _run_lines(mutated) if '${{' in l]
+        self.assertFalse(bad, f'env expression flagged: {bad}')
+
+    def test_nested_test_key_does_not_satisfy_job_guard(self):
+        # Issue #248: a nested `test:` under another job (matrix
+        # entry) before the real test job false-positived the
+        # timeout guard.
+        text = (
+            'jobs:\n'
+            '  other:\n'
+            '    strategy:\n'
+            '      matrix:\n'
+            '        test:\n'
+            '          timeout-minutes: 15\n'
+            '  test:\n'
+            '    runs-on: ubuntu-latest\n')
+        self.assertIsNone(_job_timeout_minutes(text))
+        # The real job's own timeout still counts.
+        self.assertEqual(
+            _job_timeout_minutes(
+                text + '    timeout-minutes: 20\n'), 20)
 
     def test_identity_values_passed_via_env(self):
         for var in ('EVENT_NAME', 'REF_NAME', 'TAG_NAME', 'EVENT_SHA'):
