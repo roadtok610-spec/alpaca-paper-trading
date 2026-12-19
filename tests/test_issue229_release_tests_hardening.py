@@ -22,35 +22,65 @@ WORKFLOW = os.path.join(ROOT, '.github', 'workflows',
                         'release-tests.yml')
 
 
-_RUN_KEY = r'''(?:run|"run"|'run')'''
+# Issue #250: a double-quoted key may spell `run` with YAML
+# escapes ("\u0072un", "\x72un", ...), so each letter accepts its
+# plain, \xHH, \uHHHH, and \UHHHHHHHH spellings.
+def _escaped(letter):
+    code = ord(letter)
+    # YAML hex escapes are case-insensitive ("ru\\x6E" is `run`),
+    # so hex letters accept either case.
+    def ci(fmt):
+        return ''.join('[%s%s]' % (c, c.upper()) if c in 'abcdef'
+                       else c for c in fmt % code)
+    return (r'(?:%s|\\x%s|\\u%s|\\U%s)'
+            % (letter, ci('%02x'), ci('%04x'), ci('%08x')))
 
 
-def _flow_run_value(line):
-    """Value of a `run:` key inside a flow mapping, or None.
+_RUN_KEY = (r'''(?:run|"run"|'run'|"%s%s%s")'''
+            % (_escaped('r'), _escaped('u'), _escaped('n')))
+# Anchored (`&a run:`), tagged (`!!str run:`), or explicit
+# (`? run :`) keys — issue #250.
+_KEY_PREFIX = r'''(?:\?\s+|&[^\s{}\[\],]+\s+|!!str\s+|!<[^>]+>\s+)?'''
+
+
+def _flow_run_values(line):
+    """Values of every `run:` key inside flow mappings on a line.
 
     Issue #248: `- {name: x, run: "echo ..."}` is valid YAML and
-    bypassed the line-anchored scan. Only the run value is
-    returned, so an expression in a sibling key (e.g. env:) on the
-    same line is not flagged.
+    bypassed the line-anchored scan. Only run values are
+    returned, so an expression in a sibling key (e.g. env:) on
+    the same line is not flagged. Issue #250: scan all flow
+    steps on the line, not just the first; a run key whose value
+    sits on the next line yields '' here and is resolved by
+    _run_lines.
     """
-    m = re.search(r'[{,]\s*%s\s*:\s*' % _RUN_KEY, line)
-    if not m:
-        return None
-    rest = line[m.end():]
-    if rest[:1] in ('"', "'"):
-        quote, i = rest[0], 1
-        while i < len(rest):
-            if quote == '"' and rest[i] == '\\':
-                i += 2
-                continue
-            if rest[i] == quote:
-                if quote == "'" and rest[i + 1:i + 2] == "'":
+    values = []
+    for m in re.finditer(r'[{,]\s*%s%s\s*:\s*'
+                         % (_KEY_PREFIX, _RUN_KEY), line):
+        rest = line[m.end():]
+        if rest[:1] in ('"', "'"):
+            quote, i = rest[0], 1
+            while i < len(rest):
+                if quote == '"' and rest[i] == '\\':
                     i += 2
                     continue
-                return rest[1:i]
-            i += 1
-        return rest[1:]
-    return re.split(r'[,}]', rest, maxsplit=1)[0].strip()
+                if rest[i] == quote:
+                    if quote == "'" and rest[i + 1:i + 2] == "'":
+                        i += 2
+                        continue
+                    values.append(rest[1:i])
+                    break
+                i += 1
+            else:
+                values.append(rest[1:])
+        elif rest[:1] in (',', '}'):
+            # Empty flow value (`{run: }`): nothing to scan, and
+            # not a value-on-the-next-line — do not set pending.
+            continue
+        else:
+            values.append(
+                re.split(r'[,}]', rest, maxsplit=1)[0].strip())
+    return values
 
 
 def _run_lines(text):
@@ -63,8 +93,17 @@ def _run_lines(text):
     interpolation guard. Issue #248: also quoted keys
     (`"run":`), a space before the colon (`run :`), the `>2-`
     indicator order, and flow mappings (`- {run: ...}`).
+    Issue #250: also escaped quoted keys, explicit (`? run` /
+    `: value`), anchored/tagged keys, flow values on the next
+    line, and multiple flow steps per line. This remains a
+    heuristic text scan, not a YAML parser: forms outside the
+    enumerated set (e.g. merge-key-injected steps, aliases to a
+    run value defined elsewhere) are the accepted boundary —
+    the workflow file is reviewed as text, and any such form
+    would be visible in review even if this guard missed it.
     """
     lines, in_block, run_indent = [], False, 0
+    pending_explicit = pending_flow = False
     for line in text.splitlines():
         if in_block:
             if line.strip() and len(line) - len(line.lstrip()) <= run_indent:
@@ -72,12 +111,33 @@ def _run_lines(text):
             else:
                 lines.append(line)
                 continue
-        m = re.match(r'^(\s*(?:-\s+)?)%s\s*:\s*(.*?)\s*$'
-                     % _RUN_KEY, line)
+        if pending_flow:
+            # Flow run value on the next line (issue #250).
+            pending_flow = False
+            value = line.strip().rstrip(',}').strip()
+            if len(value) >= 2 and value[0] in '"\'' \
+                    and value[-1] == value[0]:
+                value = value[1:-1]
+            if value:
+                lines.append(value)
+            continue
+        if pending_explicit:
+            pending_explicit = False
+            m = re.match(r'^\s*:\s*(.*?)\s*$', line)
+            if m and m.group(1):
+                lines.append(m.group(1))
+                continue
+        if re.match(r'^\s*(?:-\s+)?\?\s+%s\s*$' % _RUN_KEY, line):
+            pending_explicit = True
+            continue
+        m = re.match(r'^(\s*(?:-\s+)?)%s%s\s*:\s*(.*?)\s*$'
+                     % (_KEY_PREFIX, _RUN_KEY), line)
         if not m:
-            flow = _flow_run_value(line)
-            if flow:
-                lines.append(flow)
+            for flow in _flow_run_values(line):
+                if flow:
+                    lines.append(flow)
+                else:
+                    pending_flow = True
             continue
         value = m.group(2)
         if re.match(r'^[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*(#.*)?$',
@@ -202,6 +262,43 @@ class TestReleaseTestsHardening(unittest.TestCase):
             '      - {name: Sneaky, run: "echo ${{ github.ref }}"}\n',
             '      - {run: "echo ${{ github.ref }}", name: Sneaky}\n',
             '      - {run: "echo \\"hi\\" ${{ github.ref }}"}\n',
+        ]
+        for form in forms:
+            bad = [l for l in _run_lines(self.text + form)
+                   if '${{' in l]
+            self.assertTrue(bad, f'run form not caught: {form!r}')
+
+    def test_residual_run_forms_are_caught(self):
+        # Issue #250: residual PyYAML-valid forms probed on PR
+        # #249 — escaped double-quoted key, explicit key,
+        # anchored/tagged key, flow value on the next line, and
+        # two flow steps on one line (only the first was scanned).
+        forms = [
+            '      - name: Sneaky\n'
+            '        "\\u0072un": echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        ? run\n'
+            '        : echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        &a run: echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        !!str run: echo ${{ github.ref }}\n',
+            '      - {name: Sneaky, run:\n'
+            '          "echo ${{ github.ref }}"}\n',
+            '      - [{run: "echo ok"}, '
+            '{run: "echo ${{ github.ref }}"}]\n',
+            '      - name: Sneaky\n'
+            '        "\\x72un": echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        ? run : echo ${{ github.ref }}\n',
+            '      - {&a run: "echo ${{ github.ref }}"}\n',
+            '      - {!!str run: "echo ${{ github.ref }}"}\n',
+            '      - name: Sneaky\n'
+            '        "ru\\x6E": echo ${{ github.ref }}\n',
+            '      - name: Sneaky\n'
+            '        "ru\\u006E": echo ${{ github.ref }}\n',
+            '      - {run: }\n'
+            '      - run: echo ${{ github.ref }}\n',
         ]
         for form in forms:
             bad = [l for l in _run_lines(self.text + form)
