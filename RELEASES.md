@@ -166,6 +166,23 @@ PR review covers it; the daily gate covers the live system.
      or verify-load failure is neither value — it is the blocked-release
      path in step 5b, reported as such.
 
+8. Publish the GitHub release and announce it in Slack `#prs`. This step
+   runs last, after the live pull (step 4) and the release log (step 7):
+   tag the gated SHA with the CalVer tag `vYYYY.MM.DD` (the release date)
+   and create the GitHub release from that tag. The release notes carry
+   both halves of the record: the gate results, and a "What was added"
+   section summarizing the changes included since the last release.
+   Announce the release in `#prs` with the tag and the gated SHA. On a
+   no-changes day (the step 2 stop: live HEAD already equals the gated
+   HEAD) skip the GitHub release entirely — no tag and no release notes
+   for a day that released nothing. If creating the tag or GitHub release
+   fails, or the Slack announcement fails, log the failure in
+   `hidden_files/releases.md` and the daily log and announce it in `#prs`
+   (for a Slack failure, once Slack is reachable again); never roll back
+   the live pull over a GitHub or Slack failure — the release that passed
+   the gate and pulled stays live, and fixing the tag, notes, or
+   announcement is a follow-up, not a re-release.
+
 ## Failure handling (a blocked release is a failure, not PR news)
 
 - Do NOT pull. The live bot keeps running the previous release.
