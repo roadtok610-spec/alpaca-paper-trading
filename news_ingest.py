@@ -97,6 +97,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edgar_filings  # noqa: E402
 import fmp_grades  # noqa: E402
 import news_catalyst  # noqa: E402
+import news_manifest  # noqa: E402
 import trade  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -163,10 +164,23 @@ def _news_req(url, tries=3):
 def fetch_news_live(symbols, start, end):
     """Articles for `symbols` over [start, end]. Returns (articles, calls).
 
+    Compat wrapper over fetch_news_live_meta (which also reports
+    pagination truncation for the #252 manifest).
+    """
+    articles, calls, _meta = fetch_news_live_meta(symbols, start, end)
+    return articles, calls
+
+
+def fetch_news_live_meta(symbols, start, end):
+    """fetch_news_live plus manifest meta: (articles, calls,
+    {pagination_complete, truncated}).
+
     One call covers all symbols; follows next_page_token, limit 50/page,
-    hard cap 500 articles. Raises SystemExit on HTTP or network
-    failure (after 429 retries) — a failed fetch must not clobber a
-    good digest.
+    hard cap 500 articles. truncated=True when the cap stopped the
+    walk with a next_page_token still outstanding — the manifest
+    must not record that as a complete ok fetch (#252 review).
+    Raises SystemExit on HTTP or network failure (after 429 retries)
+    — a failed fetch must not clobber a good digest.
     """
     articles = []
     calls = 0
@@ -188,7 +202,9 @@ def fetch_news_live(symbols, start, end):
         if not token or len(articles) >= MAX_ARTICLES:
             break
         time.sleep(0.2)  # stay well under 200 req/min
-    return articles, calls
+    truncated = bool(token) and len(articles) >= MAX_ARTICLES
+    return articles, calls, {'pagination_complete': not truncated,
+                             'truncated': truncated}
 
 
 # --- Normalization ------------------------------------------------------
@@ -212,7 +228,7 @@ def normalize_article(a, now):
     }
 
 
-def normalize_filing(sym, filing, cik):
+def normalize_filing(sym, filing, cik, now=None):
     """An 8-K filing -> a store item. Filing dates carry no intraday
     time, so published_at is the filing date at 00:00 UTC and the digest
     renders the date, not an age."""
@@ -230,7 +246,8 @@ def normalize_filing(sym, filing, cik):
         'published_at': '%sT00:00:00Z' % filing.get('date'),
         'filing_date': filing.get('date'),
         'symbols': [sym],
-        'fetched_at': fmt_ts(datetime.datetime.now(datetime.timezone.utc)),
+        'fetched_at': fmt_ts(now or datetime.datetime.now(
+            datetime.timezone.utc)),
     }
 
 
@@ -422,8 +439,11 @@ def write_digest(store, symbols, start, end, now, path, stats):
              _fmp_stats_line(stats),
              '- Store: %d items (pruned to last %d days)'
              % (stats['total_items'], STORE_PRUNE_DAYS),
-             coverage,
-             '',
+             coverage]
+    # Issue #252: a scheduled event with no store item is an explicit
+    # recall gap in the digest, never silently "no catalyst".
+    lines += news_manifest.gap_lines(stats.get('scheduled_events'))
+    lines += ['',
              '## Freshest catalysts (ranked)',
              '']
     for n, (sym, item, age, status) in enumerate(ranked, 1):
@@ -512,89 +532,386 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
            edgar_fetcher=None, window_hours=NEWS_WINDOW_HOURS,
            start=None, end=None, digest_only=False,
            prune_days=STORE_PRUNE_DAYS, skip_edgar=False,
-           grades_fetcher=None, fmp_key=None, skip_fmp=False):
+           grades_fetcher=None, fmp_key=None, skip_fmp=False,
+           manifest_path=None, scheduled_events=None,
+           universe_reasons=None, slot_at=None, attempt=None,
+           code_sha=None,
+           match_window_hours=news_manifest.DEFAULT_MATCH_WINDOW_HOURS):
     """Fetch, store, digest. Returns a stats dict.
 
-    `news_fetcher(symbols, start, end)` -> (articles, n_calls); default
-    is the live Alpaca News call. `edgar_fetcher(sym, start, end,
-    cache)` -> fresh filings; default is edgar_filings.fresh_filings.
-    `grades_fetcher(symbols, start, end)` -> (grade records, n_calls);
-    default is the live FMP call (fmp_grades.fetch_grades_live) when
-    `fmp_key` is given. All three are injectable so tests run offline.
-    An Alpaca/EDGAR fetcher failure propagates and nothing is written
-    — a failed fetch must not clobber a good digest. An FMP failure
-    instead degrades gracefully (stats fmp_status 'failed', digest
-    notes it): the second source is a supplement and must never kill
-    the digest. With no key and no injected fetcher, grades are off
-    (fmp_status 'no-key') and the digest says so.
+    `news_fetcher(symbols, start, end)` -> (articles, n_calls) or
+    (articles, n_calls, meta) with meta {pagination_complete,
+    truncated}; default is the live Alpaca News call.
+    `edgar_fetcher(sym, start, end, cache)` -> fresh filings; default
+    is edgar_filings.fresh_filings. `grades_fetcher(symbols, start,
+    end)` -> (grade records, n_calls); default is the live FMP call
+    (fmp_grades.fetch_grades_live) when `fmp_key` is given. All three
+    are injectable so tests run offline. An Alpaca/EDGAR fetcher
+    failure propagates and the digest/store are not written — a
+    failed fetch must not clobber a good digest — but the per-run
+    manifest (issue #252) IS appended with status 'failed', so the
+    attempt stays auditable: every source gets a record on every
+    path (the failing source named, later sources 'skipped' /
+    not-attempted), and items fetched by a run whose store save
+    never happened are disposition 'error' / filter_reason
+    'not_persisted', never 'stored'. An FMP failure instead degrades
+    gracefully (stats fmp_status 'failed', manifest status
+    'partial', digest notes it): the second source is a supplement
+    and must never kill the digest. With no key and no injected
+    fetcher, grades are off (fmp_status 'no-key', manifest source
+    outcome 'off') and the digest says so.
+
+    Every non-digest-only run appends one manifest record
+    (news_manifest.py schema v1) to `manifest_path` (default:
+    news_manifests.jsonl next to the store; pass '' to disable).
+    Run identity: slot_at defaults to the window end floored to the
+    hour (the scheduled hourly slot); attempt defaults to one plus
+    the count of prior manifest records with the same run_id, so a
+    same-slot retry keeps run_id and increments attempt (#254
+    references run_id + attempt). A manifest write failure on the
+    success path is log-and-continue (stats manifest_status
+    'write_failed' + manifest_error): the ingest itself succeeded
+    and must not report failure for an audit-append error — the
+    missing record is named in stats/stderr instead.
+    `scheduled_events` (list of {event_id, type, symbol,
+    scheduled_at, source}; None = no calendar supplied, recorded as
+    null/unchecked, distinct from an empty checked list) enables the
+    coverage check: an in-window scheduled event with no matching
+    store item is a recall gap in the manifest and the digest, never
+    silently "no catalyst". `universe_reasons` optionally maps
+    symbol -> holding|candidate|watch; unclassified symbols are
+    recorded 'unspecified'. `code_sha` is recorded as given (null =
+    unknown; the gated release SHA is not visible here — #252
+    deferred residual), alongside a content hash of the ingest code
+    and a hash of the recall-affecting config.
     """
+    now_explicit = now is not None
     now = now or datetime.datetime.now(datetime.timezone.utc)
     end = end or now
     start = start or (end - datetime.timedelta(hours=window_hours))
     symbols = sorted(set(symbols))
+    equity = [s for s in symbols if '/' not in s]
     store = load_store(store_path)
     stats = {'symbols': symbols, 'api_calls': 0, 'edgar_checked': 0,
              'fresh_filings': 0, 'new_items': 0, 'fresh_items': 0,
              'fmp_checked': 0, 'fresh_grades': 0,
              'fmp_status': 'no-key', 'digest_only': digest_only,
+             'scheduled_events': [],
              'total_items': len(store.get('items', {}))}
-    if not digest_only:
-        if news_fetcher is None:
-            news_fetcher = fetch_news_live
-        articles, calls = news_fetcher(symbols, start, end)
-        stats['api_calls'] = calls
-        for a in articles:
-            item = normalize_article(a, now)
-            if item['id'] not in store['items']:
-                stats['new_items'] += 1
-            store['items'][item['id']] = item
-        if not skip_edgar:
-            if edgar_cache is None:
-                edgar_cache = edgar_filings.load_cache()
-            if edgar_fetcher is None:
-                edgar_fetcher = edgar_filings.fresh_filings
-            for sym in symbols:
-                if '/' in sym:
-                    continue  # crypto — no SEC filings
-                stats['edgar_checked'] += 1
-                filings = edgar_fetcher(sym, start, end, edgar_cache)
-                cik = (edgar_cache.get(sym) or {}).get('cik')
-                for filing in filings:
-                    item = normalize_filing(sym, filing, cik)
-                    if item['id'] not in store['items']:
-                        stats['new_items'] += 1
-                    store['items'][item['id']] = item
-                    stats['fresh_filings'] += 1
-        if not skip_fmp:
-            equity = [s for s in symbols if '/' not in s]
-            if grades_fetcher is None and fmp_key is not None:
-                key = fmp_key
+    if manifest_path is None:
+        manifest_path = news_manifest.default_manifest_path(store_path)
+    slot = slot_at or end.replace(minute=0, second=0, microsecond=0)
+    m_items = []    # per-item dispositions for the manifest
+    m_sources = []  # per-source outcomes for the manifest
+    # Per-source progress, so a mid-loop failure can still record
+    # what was attempted/returned before it raised (#252 review).
+    progress = {name: {'seen': set(), 'returned': 0, 'attempted': [],
+                       'api_calls': None, 'req_start': None,
+                       'req_finish': None}
+                for name in ('alpaca_news', 'edgar_8k', 'fmp_grades')}
+    queried = {'alpaca_news': symbols, 'edgar_8k': equity,
+               'fmp_grades': equity}
+    endpoints = {
+        'alpaca_news': ('/v1beta1/news',
+                        {'limit': NEWS_LIMIT, 'sort': 'desc',
+                         'max_articles': MAX_ARTICLES,
+                         'window_start': fmt_ts(start),
+                         'window_end': fmt_ts(end)}),
+        'edgar_8k': ('data.sec.gov/submissions/CIK{cik}.json',
+                     {'form': '8-K',
+                      'window_start': fmt_ts(start),
+                      'window_end': fmt_ts(end)}),
+        'fmp_grades': (fmp_grades.FMP_GRADES_PATH,
+                       {'window_start': fmt_ts(start),
+                        'window_end': fmt_ts(end)}),
+    }
+    scheduled_checked = False
+    prune_cutoff = now - datetime.timedelta(days=prune_days)
 
-                def grades_fetcher(syms, s, e, _key=key):
-                    return fmp_grades.fetch_grades_live(_key, syms, s, e)
-            if grades_fetcher is not None:
-                try:
-                    records, _calls = grades_fetcher(
-                        equity, start, end)
-                    stats['fmp_checked'] = len(equity)
-                    for rec in records:
-                        sym = rec.get('symbol') or ''
-                        item = fmp_grades.normalize_grade(
-                            sym, rec, now)
-                        if item['id'] not in store['items']:
-                            stats['new_items'] += 1
-                        store['items'][item['id']] = item
-                    stats['fmp_status'] = 'ok'
-                except Exception as e:
-                    log('  note: FMP grades fetch failed, continuing '
-                        'without analyst coverage: %s' % e)
-                    stats['fmp_status'] = 'failed'
-            else:
-                stats['fmp_status'] = 'no-key'
+    def clock():
+        # Injected now = deterministic run clock (tests, replays);
+        # otherwise wall clock for request/finish stamps.
+        return now if now_explicit else datetime.datetime.now(
+            datetime.timezone.utc)
+
+    def record(item, source):
+        if item['id'] in store['items']:
+            disposition, reason = 'duplicate', None
         else:
-            stats['fmp_status'] = 'skipped'
-        prune_store(store, now, prune_days)
-        save_store(store, store_path)
+            try:
+                published = parse_ts(item['published_at'])
+            except (KeyError, TypeError, ValueError):
+                published = None
+            if published is not None and published < prune_cutoff:
+                # Would be pruned before the save: filtered, not
+                # stored — the manifest must not claim otherwise.
+                disposition, reason = 'filtered', 'pruned_retention'
+            else:
+                disposition, reason = 'stored', None
+        if disposition == 'stored':
+            stats['new_items'] += 1
+            store['items'][item['id']] = item
+        elif disposition == 'duplicate':
+            store['items'][item['id']] = item
+        m_items.append({
+            'id': item['id'], 'source': source,
+            'symbols': list(item.get('symbols') or []),
+            'published_at': item.get('published_at'),
+            'fetched_at': item.get('fetched_at'),
+            'dedupe_key': item['id'],
+            'content_hash': news_manifest.content_hash(item),
+            'disposition': disposition, 'filter_reason': reason})
+
+    def record_error(item_id, source, item_symbols, reason):
+        m_items.append({
+            'id': item_id, 'source': source,
+            'symbols': list(item_symbols or []),
+            'published_at': None, 'fetched_at': fmt_ts(now),
+            'dedupe_key': item_id, 'content_hash': None,
+            'disposition': 'error', 'filter_reason': reason})
+
+    def source_record(source, outcome, error=None,
+                      returned_count=None, api_calls=None,
+                      pagination_complete=None, truncated=None):
+        prog = progress[source]
+        endpoint, params = endpoints[source]
+        m_sources.append({
+            'source': source, 'symbols': list(queried[source]),
+            'symbols_attempted': list(prog['attempted']),
+            'outcome': outcome, 'endpoint': endpoint,
+            'params': params,
+            'api_calls': (prog['api_calls'] if api_calls is None
+                          else api_calls),
+            'pagination_complete': pagination_complete,
+            'truncated': truncated,
+            'request_started_at': (fmt_ts(prog['req_start'])
+                                   if prog['req_start'] else None),
+            'request_finished_at': (fmt_ts(prog['req_finish'])
+                                    if prog['req_finish']
+                                    else None),
+            # Fetcher's own count, not derived from m_items, so the
+            # counts invariant cross-checks rather than restates.
+            'returned_count': (prog['returned']
+                               if returned_count is None
+                               else returned_count),
+            'zero_return_symbols': [s for s in queried[source]
+                                    if s not in prog['seen']],
+            'error': error})
+
+    def fill_missing_sources(failed_source, error):
+        """Every source gets a record on every path: the failing
+        source named with its error, sources never reached recorded
+        skipped/not-attempted with the queried set."""
+        done = {s['source'] for s in m_sources}
+        for source in ('alpaca_news', 'edgar_8k', 'fmp_grades'):
+            if source in done:
+                continue
+            if source == failed_source:
+                progress[source]['req_finish'] = clock()
+                source_record(source, 'failed', error=error)
+            else:
+                source_record(
+                    source, 'skipped',
+                    error='not attempted: earlier source failed',
+                    returned_count=0, api_calls=0)
+
+    def write_manifest(status, error=None):
+        if digest_only or not manifest_path:
+            return
+        source_names = [s['source'] for s in m_sources] or [
+            'alpaca_news', 'edgar_8k', 'fmp_grades']
+        run_id = news_manifest.make_run_id(slot, source_names)
+        run_attempt = attempt
+        if run_attempt is None:
+            run_attempt = news_manifest.count_prior_attempts(
+                manifest_path, run_id) + 1
+        config = {'symbols': symbols, 'window_hours': window_hours,
+                  'window_start': fmt_ts(start),
+                  'window_end': fmt_ts(end),
+                  'skip_edgar': skip_edgar, 'skip_fmp': skip_fmp,
+                  'prune_days': prune_days,
+                  'news_limit': NEWS_LIMIT,
+                  'max_articles': MAX_ARTICLES,
+                  'match_window_hours': match_window_hours,
+                  'scheduled_events_supplied':
+                      scheduled_events is not None}
+        code_payload = {}
+        for fname in ('news_ingest.py', 'news_manifest.py'):
+            try:
+                with open(os.path.join(HERE, fname), 'rb') as f:
+                    code_payload[fname] = news_manifest.hash_payload(
+                        f.read().decode('utf-8', 'replace'))
+            except OSError:
+                code_payload[fname] = None
+        manifest = news_manifest.build_manifest(
+            slot_at=slot, started_at=now, finished_at=clock(),
+            status=status, error=error, attempt=run_attempt,
+            code_sha=code_sha,
+            code_hash=news_manifest.hash_payload(code_payload),
+            config_hash=news_manifest.hash_payload(config),
+            window_start=start, window_end=end,
+            universe=[{'symbol': s,
+                       'reason': (universe_reasons or {}).get(
+                           s, 'unspecified')} for s in symbols],
+            universe_as_of=now,
+            sources=m_sources, items=m_items,
+            scheduled_event_records=(
+                stats['scheduled_events'] if scheduled_checked
+                else None),
+            match_window_hours=(match_window_hours
+                                if scheduled_events is not None
+                                else None),
+            scheduled_events_checked_at=(now if scheduled_checked
+                                         else None),
+            scheduled_events_out_of_window=(
+                stats.get('scheduled_events_out_of_window')
+                if scheduled_checked else None),
+            watermark={
+                'before': None,
+                'after': (fmt_ts(end) if status in
+                          ('complete', 'partial') else None),
+                'scope': (list(symbols) if status in
+                          ('complete', 'partial') else [])})
+        stats['manifest_run_id'] = manifest['run_id']
+        stats['manifest_attempt'] = manifest['attempt']
+        stats['manifest_status'] = status
+        news_manifest.append_manifest(manifest_path, manifest)
+
+    if not digest_only:
+        current_source = 'alpaca_news'
+        try:
+            prog = progress['alpaca_news']
+            prog['attempted'] = list(symbols)
+            prog['req_start'] = clock()
+            if news_fetcher is None:
+                fetched = fetch_news_live_meta(symbols, start, end)
+            else:
+                fetched = news_fetcher(symbols, start, end)
+            articles, calls = fetched[0], fetched[1]
+            meta = fetched[2] if len(fetched) > 2 else {}
+            prog['req_finish'] = clock()
+            prog['api_calls'] = calls
+            prog['returned'] = len(articles)
+            stats['api_calls'] = calls
+            for a in articles:
+                try:
+                    item = normalize_article(a, now)
+                except Exception:
+                    record_error('news:%s' % a.get('id'),
+                                 'alpaca_news', a.get('symbols'),
+                                 'normalize_error')
+                    raise
+                prog['seen'].update(item.get('symbols') or [])
+                record(item, 'alpaca_news')
+            source_record(
+                'alpaca_news', 'ok',
+                pagination_complete=meta.get('pagination_complete'),
+                truncated=meta.get('truncated'))
+            current_source = 'edgar_8k'
+            prog = progress['edgar_8k']
+            if skip_edgar:
+                source_record('edgar_8k', 'skipped', returned_count=0,
+                              api_calls=0)
+            else:
+                if edgar_cache is None:
+                    edgar_cache = edgar_filings.load_cache()
+                if edgar_fetcher is None:
+                    edgar_fetcher = edgar_filings.fresh_filings
+                prog['req_start'] = clock()
+                for sym in equity:
+                    prog['attempted'].append(sym)
+                    stats['edgar_checked'] += 1
+                    filings = edgar_fetcher(sym, start, end,
+                                            edgar_cache)
+                    cik = (edgar_cache.get(sym) or {}).get('cik')
+                    for filing in filings:
+                        prog['seen'].add(sym)
+                        prog['returned'] += 1
+                        try:
+                            item = normalize_filing(
+                                sym, filing, cik, now=now)
+                        except Exception:
+                            record_error(
+                                'edgar:%s' % filing.get('accession'),
+                                'edgar_8k', [sym],
+                                'normalize_error')
+                            raise
+                        record(item, 'edgar_8k')
+                        stats['fresh_filings'] += 1
+                prog['req_finish'] = clock()
+                source_record('edgar_8k', 'ok')
+            current_source = 'fmp_grades'
+            prog = progress['fmp_grades']
+            if skip_fmp:
+                stats['fmp_status'] = 'skipped'
+                source_record('fmp_grades', 'skipped',
+                              returned_count=0, api_calls=0)
+            else:
+                if grades_fetcher is None and fmp_key is not None:
+                    key = fmp_key
+
+                    def grades_fetcher(syms, s, e, _key=key):
+                        return fmp_grades.fetch_grades_live(
+                            _key, syms, s, e)
+                if grades_fetcher is not None:
+                    prog['attempted'] = list(equity)
+                    prog['req_start'] = clock()
+                    try:
+                        records, calls = grades_fetcher(
+                            equity, start, end)
+                        prog['api_calls'] = calls
+                        prog['returned'] = len(records)
+                        stats['fmp_checked'] = len(equity)
+                        for rec in records:
+                            sym = rec.get('symbol') or ''
+                            prog['seen'].add(sym)
+                            try:
+                                item = fmp_grades.normalize_grade(
+                                    sym, rec, now)
+                            except Exception:
+                                record_error(
+                                    'fmp:%s' % sym, 'fmp_grades',
+                                    [sym], 'normalize_error')
+                                raise
+                            record(item, 'fmp_grades')
+                        prog['req_finish'] = clock()
+                        stats['fmp_status'] = 'ok'
+                        source_record('fmp_grades', 'ok')
+                    except Exception as e:
+                        prog['req_finish'] = clock()
+                        log('  note: FMP grades fetch failed, '
+                            'continuing without analyst coverage: '
+                            '%s' % e)
+                        stats['fmp_status'] = 'failed'
+                        source_record('fmp_grades', 'failed',
+                                      error=str(e))
+                else:
+                    stats['fmp_status'] = 'no-key'
+                    source_record('fmp_grades', 'off',
+                                  error='no-key', returned_count=0,
+                                  api_calls=0)
+            prune_store(store, now, prune_days)
+            save_store(store, store_path)
+        except BaseException as e:
+            # Issue #252: the failed attempt is retained even though
+            # store/digest are untouched, and the record must not
+            # overstate what landed — items from a run whose store
+            # save never happened are error/not_persisted, never
+            # stored (duplicates were already persisted by an
+            # earlier run and stay duplicate). Manifest write must
+            # never mask the original failure.
+            for it in m_items:
+                if it['disposition'] == 'stored':
+                    it['disposition'] = 'error'
+                    it['filter_reason'] = 'not_persisted'
+            fill_missing_sources(
+                current_source, '%s: %s' % (type(e).__name__, e))
+            try:
+                write_manifest('failed', error='%s: %s'
+                               % (type(e).__name__, e))
+            except Exception as me:
+                log('  note: manifest write failed: %s' % me)
+            raise
     stats['total_items'] = len(store.get('items', {}))
     stats['fresh_items'] = sum(
         1 for it in store['items'].values()
@@ -613,7 +930,43 @@ def ingest(symbols, store_path=STORE_PATH, digest_path=DIGEST_PATH,
         # Regenerating from a store that already holds grades: the
         # source was wired, even though this run fetched nothing.
         stats['fmp_status'] = 'ok'
-    write_digest(store, symbols, start, end, now, digest_path, stats)
+    try:
+        if scheduled_events is not None:
+            (stats['scheduled_events'],
+             stats['scheduled_events_out_of_window']) = \
+                news_manifest.coverage_check_full(
+                    scheduled_events, list(store['items'].values()),
+                    start, end,
+                    match_window_hours=match_window_hours,
+                    checked_at=now)
+            scheduled_checked = True
+        write_digest(store, symbols, start, end, now, digest_path,
+                     stats)
+    except BaseException as e:
+        # Store already persisted (items truthfully 'stored'); the
+        # attempt is still retained before the failure propagates.
+        if not digest_only:
+            try:
+                write_manifest('failed', error='%s: %s'
+                               % (type(e).__name__, e))
+            except Exception as me:
+                log('  note: manifest write failed: %s' % me)
+        raise
+    # Partial = a source was off/failed/skipped, so recall that run
+    # is knowingly incomplete (the Dec 15 shape: analyst source off).
+    partial = any(s['outcome'] != 'ok' for s in m_sources)
+    try:
+        write_manifest('partial' if partial else 'complete')
+    except Exception as e:
+        # Decided behaviour (#252 review): log-and-continue. Store
+        # and digest already saved; reporting the ingest as failed
+        # for an audit-append error would be the opposite asymmetry.
+        # The missing record is named in stats + stderr, never
+        # silent.
+        log('  note: manifest write failed, ingest itself '
+            'succeeded: %s' % e)
+        stats['manifest_status'] = 'write_failed'
+        stats['manifest_error'] = str(e)
     return stats
 
 
@@ -655,16 +1008,45 @@ def main():
                     help='skip the EDGAR 8-K supplement')
     ap.add_argument('--no-fmp', action='store_true',
                     help='skip the FMP grades supplement (issue #91)')
+    ap.add_argument('--manifest', default=None,
+                    help='per-run manifest JSONL (issue #252; '
+                    'default news_manifests.jsonl next to store, '
+                    "'' disables)")
+    ap.add_argument('--scheduled-events', default='',
+                    help='JSON file of scheduled events '
+                    '[{event_id,type,symbol,scheduled_at,source}] '
+                    'for the recall coverage check (issue #252)')
+    ap.add_argument('--slot-at', default='',
+                    help='scheduled slot (ISO) for the manifest '
+                    'run_id; default window end floored to the hour')
+    ap.add_argument('--attempt', type=int, default=None,
+                    help='manifest attempt; default counts prior '
+                    'records with the same run_id')
+    ap.add_argument('--code-sha', default=None,
+                    help='code/release SHA stamped into the manifest '
+                    '(default $ALPACA_CODE_SHA; unset = null/unknown)')
+    ap.add_argument('--match-window-hours', type=float,
+                    default=news_manifest.DEFAULT_MATCH_WINDOW_HOURS,
+                    help='scheduled-event match window (hours)')
     args = ap.parse_args()
 
-    symbols = set()
-    if not args.no_state:
-        symbols.update(holdings_from_state(args.state))
-    if args.symbols:
-        symbols.update(s.strip().upper() for s in args.symbols.split(',')
-                       if s.strip())
+    # Universe reasons for the manifest (#252): classification is
+    # known at this boundary — do not collapse it away. Precedence
+    # holding > candidate > watch when a symbol is in several sets.
+    universe_reasons = {}
     if args.watchlist:
-        symbols.update(load_watchlist(args.watchlist))
+        for s in load_watchlist(args.watchlist):
+            universe_reasons[s] = 'watch'
+    if args.symbols:
+        for s in args.symbols.split(','):
+            if s.strip():
+                universe_reasons[s.strip().upper()] = 'candidate'
+    holdings = set()
+    if not args.no_state:
+        holdings.update(holdings_from_state(args.state))
+    for s in holdings:
+        universe_reasons[s] = 'holding'
+    symbols = set(universe_reasons)
     if not symbols:
         print('ERROR: no symbols: no holdings in state.json and no '
               '--symbols/--watchlist given', file=sys.stderr)
@@ -690,7 +1072,16 @@ def main():
             end=_parse_dt(args.end) if args.end else None,
             digest_only=args.digest_only,
             skip_edgar=args.no_edgar,
-            fmp_key=fmp_key, skip_fmp=args.no_fmp)
+            fmp_key=fmp_key, skip_fmp=args.no_fmp,
+            manifest_path=args.manifest,
+            universe_reasons=universe_reasons,
+            slot_at=_parse_dt(args.slot_at) if args.slot_at else None,
+            attempt=args.attempt,
+            code_sha=(args.code_sha
+                      or os.environ.get('ALPACA_CODE_SHA') or None),
+            match_window_hours=args.match_window_hours,
+            scheduled_events=(json.load(open(args.scheduled_events))
+                              if args.scheduled_events else None))
     except SystemExit as e:
         print(f'ERROR: news ingest failed: {e}', file=sys.stderr)
         raise SystemExit(1) from None
