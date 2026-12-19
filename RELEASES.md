@@ -183,6 +183,14 @@ PR review covers it; the daily gate covers the live system.
    the gate and pulled stays live, and fixing the tag, notes, or
    announcement is a follow-up, not a re-release.
 
+   Same-date tag collision / partial-failure retry: if the tag already
+   exists and points at the gated SHA, reuse it and create/complete the
+   release from it — that is an idempotent retry, not a new release.
+   Never move an existing CalVer tag that points elsewhere (same-day
+   hotfix/second gated SHA): that collision is a logged + announced
+   step-8 failure, the live pull is untouched, and fixing tag/notes/
+   announcement is a follow-up, not a re-release.
+
 ## Failure handling (a blocked release is a failure, not PR news)
 
 - Do NOT pull. The live bot keeps running the previous release.
