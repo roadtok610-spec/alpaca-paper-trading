@@ -22,20 +22,63 @@ WORKFLOW = os.path.join(ROOT, '.github', 'workflows',
                         'release-tests.yml')
 
 
-def _run_block_lines(text):
-    """Lines inside `run: |` blocks (indented deeper than `run:`)."""
+def _run_lines(text):
+    """Every shell line a `run:` step would execute.
+
+    Covers literal (`run: |`) and folded (`run: >`) block scalars
+    (with optional chomping/indent indicators) plus single-line
+    `run: <command>` values — issue #239: the block-only scan let
+    the latter two forms bypass the interpolation guard.
+    """
     lines, in_block, run_indent = [], False, 0
     for line in text.splitlines():
-        m = re.match(r'^(\s*)run:\s*\|\s*$', line)
-        if m:
-            in_block, run_indent = True, len(m.group(1))
-            continue
         if in_block:
             if line.strip() and len(line) - len(line.lstrip()) <= run_indent:
                 in_block = False
             else:
                 lines.append(line)
+                continue
+        m = re.match(r'^(\s*(?:-\s+)?)run:\s*(.*?)\s*$', line)
+        if not m:
+            continue
+        value = m.group(2)
+        if re.match(r'^[|>][+-]?\d*\s*(#.*)?$', value):
+            in_block, run_indent = True, len(m.group(1))
+        elif value:
+            lines.append(value)
     return lines
+
+
+def _job_timeout_minutes(text, job='test'):
+    """timeout-minutes declared at the job's own level, or None.
+
+    Indentation-aware (issue #239): only a direct child key of
+    `jobs.<job>` counts — a step-level or other-job timeout must
+    not satisfy the guard.
+    """
+    in_jobs = in_job = False
+    job_indent = key_indent = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if not in_jobs:
+            in_jobs = bool(re.match(r'^jobs:\s*$', line))
+            continue
+        if not in_job:
+            m = re.match(r'^(\s+)%s:\s*$' % re.escape(job), line)
+            if m:
+                in_job, job_indent = True, len(m.group(1))
+            continue
+        if indent <= job_indent:
+            break
+        if key_indent is None:
+            key_indent = indent
+        if indent == key_indent:
+            m = re.match(r'^\s+timeout-minutes:\s*(\d+)\s*$', line)
+            if m:
+                return int(m.group(1))
+    return None
 
 
 class TestReleaseTestsHardening(unittest.TestCase):
@@ -45,19 +88,57 @@ class TestReleaseTestsHardening(unittest.TestCase):
             cls.text = f.read()
 
     def test_job_has_timeout(self):
-        m = re.search(r'^\s+timeout-minutes:\s*(\d+)\s*$', self.text,
-                      re.M)
-        self.assertIsNotNone(m, 'no timeout-minutes on the test job')
-        self.assertLessEqual(int(m.group(1)), 30)
+        # Issue #239: pin to the test job's own level — a
+        # timeout-minutes on a step or another job must not satisfy
+        # this (it would keep the test green while the job timeout
+        # is gone).
+        minutes = _job_timeout_minutes(self.text)
+        self.assertIsNotNone(minutes,
+                             'no job-level timeout-minutes on test job')
+        self.assertLessEqual(minutes, 30)
+
+    def test_timeout_on_step_does_not_satisfy_job_guard(self):
+        mutated = self.text.replace(
+            '    timeout-minutes: 15\n', '').replace(
+            '        run: |\n          set -o pipefail',
+            '        timeout-minutes: 15\n'
+            '        run: |\n          set -o pipefail')
+        self.assertNotEqual(mutated, self.text)
+        self.assertIsNone(_job_timeout_minutes(mutated))
+
+    def test_timeout_on_other_job_does_not_satisfy_job_guard(self):
+        mutated = self.text.replace(
+            '    timeout-minutes: 15\n', '') + (
+            '  other:\n    runs-on: ubuntu-latest\n'
+            '    timeout-minutes: 15\n')
+        self.assertIsNone(_job_timeout_minutes(mutated))
 
     def test_checkout_does_not_persist_credentials(self):
         self.assertRegex(self.text,
                          r'(?m)^\s+persist-credentials:\s*false\s*$')
 
     def test_no_expression_interpolation_inside_run_blocks(self):
-        for line in _run_block_lines(self.text):
+        for line in _run_lines(self.text):
             self.assertNotIn('${{', line,
                              f'expression interpolated in run: {line}')
+
+    def test_single_line_run_interpolation_is_caught(self):
+        # Issue #239: `run: echo ${{ ... }}` bypassed the old
+        # block-only scan.
+        mutated = self.text + (
+            '      - name: Sneaky\n'
+            '        run: echo ${{ github.ref }}\n')
+        bad = [l for l in _run_lines(mutated) if '${{' in l]
+        self.assertTrue(bad, 'single-line run: interpolation not caught')
+
+    def test_folded_run_interpolation_is_caught(self):
+        # Issue #239: folded `run: >` form bypassed the old scan.
+        mutated = self.text + (
+            '      - name: Sneaky\n'
+            '        run: >\n'
+            '          echo ${{ github.ref }}\n')
+        bad = [l for l in _run_lines(mutated) if '${{' in l]
+        self.assertTrue(bad, 'folded run: interpolation not caught')
 
     def test_identity_values_passed_via_env(self):
         for var in ('EVENT_NAME', 'REF_NAME', 'TAG_NAME', 'EVENT_SHA'):
