@@ -794,6 +794,7 @@ def reconcile_pending_exits(state, decisions):
                            'deciding_date': d['date'],
                            'exit_px': d['exit_px'], 'qty': d['qty'],
                            'booked_qty': 0.0, 'order_booked_qty': 0.0,
+                           'order_booked_value': 0.0,
                            'attempt': 0,
                            'client_order_id': _exit_client_order_id(
                                sym, d['date'], d['reason'], 0),
@@ -846,7 +847,7 @@ def _record_pending_exit_fill(state, rec, filled_qty, fill_px,
     book a fill without its gap."""
     booked_px = rec['exit_px']
     pos = state.get('positions', {}).get(rec['symbol'], {})
-    entry_px = pos.get('entry', pos.get('avg_cost'))
+    entry_px = pos.get('entry') or pos.get('avg_cost')
     gap = fill_px - booked_px
     record = {
         'ts': (now or datetime.datetime.now(
@@ -937,6 +938,27 @@ def _failure_kind(exc):
     return 'auth' if ('-> 401' in msg or '-> 403' in msg) else 'ambiguous'
 
 
+def _marginal_fill_px(rec, filled_total, filled_avg):
+    """Marginal price of the unbooked delta of an order re-read.
+
+    filled_avg_price is cumulative for the order, so pricing a
+    later delta at it double-counts the earlier fills' prices and
+    the records stop footing to broker proceeds (PR #258 review).
+    Track cumulative booked value per order and derive the delta's
+    own price: (filled x avg - booked value) / unbooked. Legacy
+    records with order_booked_qty > 0 but no booked-value field
+    fall back to the cumulative average for that one delta; the
+    caller then stores filled x avg as booked value so later
+    deltas foot exactly."""
+    unbooked = filled_total - rec.get('order_booked_qty', 0.0)
+    booked_value = rec.get('order_booked_value')
+    if booked_value is None:
+        if rec.get('order_booked_qty', 0.0) > 0.0001:
+            return filled_avg
+        booked_value = 0.0
+    return (filled_total * filled_avg - booked_value) / unbooked
+
+
 def execute_pending_exit(symbol, now=None):
     """Execute one persisted pending exit exactly once.
 
@@ -1002,13 +1024,15 @@ def execute_pending_exit(symbol, now=None):
             # (e.g. timeout/crash after acceptance): book the delta
             # once. Booking and counters land in the same save_state
             # on every path below.
-            _record_pending_exit_fill(
-                state, rec, unbooked,
-                float(existing['filled_avg_price']), now)
-            _book_fill(state, symbol, 'sell', unbooked,
-                       float(existing['filled_avg_price']))
+            marginal_px = _marginal_fill_px(
+                rec, filled, float(existing['filled_avg_price']))
+            _record_pending_exit_fill(state, rec, unbooked,
+                                      marginal_px, now)
+            _book_fill(state, symbol, 'sell', unbooked, marginal_px)
             rec['booked_qty'] = rec.get('booked_qty', 0.0) + unbooked
             rec['order_booked_qty'] = filled
+            rec['order_booked_value'] = (
+                filled * float(existing['filled_avg_price']))
             remaining = rec['qty'] - rec['booked_qty']
         if remaining <= 0.0001:
             _log_attempt(rec, 'filled', now)
@@ -1029,6 +1053,7 @@ def execute_pending_exit(symbol, now=None):
         _log_attempt(rec, 'terminal_%s' % existing['status'], now)
         rec['attempt'] = rec.get('attempt', 0) + 1
         rec['order_booked_qty'] = 0.0
+        rec['order_booked_value'] = 0.0
         rec['client_order_id'] = _exit_client_order_id(
             symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
         save_state(state)
@@ -1083,6 +1108,15 @@ def execute_pending_exit(symbol, now=None):
         rec['booked_qty'] = rec.get('booked_qty', 0.0) + filled_qty
         rec['order_booked_qty'] = rec.get('order_booked_qty', 0.0) \
             + filled_qty
+        if 'order_booked_value' in rec:
+            rec['order_booked_value'] += (
+                filled_qty * float(res['filled_avg_price']))
+        else:
+            # Legacy record: prior booked value unknown, anchor to
+            # cumulative proceeds so later deltas foot.
+            rec['order_booked_value'] = (
+                rec['order_booked_qty']
+                * float(res['filled_avg_price']))
     if rec['qty'] - rec.get('booked_qty', 0.0) <= 0.0001:
         _log_attempt(rec, 'filled', now)
         del state['pending_exits'][symbol]
@@ -1111,6 +1145,7 @@ def execute_pending_exit(symbol, now=None):
                  else 'partial_%s' % broker_status, now)
     rec['attempt'] = rec.get('attempt', 0) + 1
     rec['order_booked_qty'] = 0.0
+    rec['order_booked_value'] = 0.0
     rec['client_order_id'] = _exit_client_order_id(
         symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
     save_state(state)

@@ -152,5 +152,57 @@ class GapRecordTestCase(unittest.TestCase):
                                -51.84)
 
 
+    def test_reread_second_delta_priced_marginally_and_foots(self):
+        # PR #258 review: filled_avg_price is cumulative per order.
+        # First delta 1 @ $100 booked at submission (order still
+        # live); re-read at 3 filled / cumulative avg $102 means
+        # the last 2 filled at ($306 - $100) / 2 = $103 marginal,
+        # not $102. Records and cash must foot to $306 proceeds.
+        res = self.execute(result={'status': 'partially_filled',
+                                   'broker_status': 'partially_filled',
+                                   'filled_qty': 1.0,
+                                   'filled_avg_price': 100.0})
+        self.assertEqual(res['status'], 'pending_live_order')
+        order = {'status': 'filled', 'filled_qty': 3.0,
+                 'filled_avg_price': 102.0}
+        res = self.execute(order=order)
+        self.assertEqual(res['status'], 'filled')
+        self.assertEqual(len(self.fills()), 2)
+        second = self.fills()[1]
+        self.assertEqual(second['filled_qty'], 2.0)
+        self.assertAlmostEqual(second['fill_px'], 103.0)
+        proceeds = sum(f['filled_qty'] * f['fill_px']
+                       for f in self.fills())
+        self.assertAlmostEqual(proceeds, 306.0)
+        self.assertAlmostEqual(
+            sum(f['gap_total'] for f in self.fills()), -9.84)
+        self.assertAlmostEqual(self.fake.state['cash'], 1306.0)
+
+    def test_reread_legacy_record_without_booked_value_falls_back(self):
+        # Legacy pending record: order_booked_qty > 0, no
+        # order_booked_value field. The delta prices at the
+        # cumulative average (best available) and booked value is
+        # anchored to cumulative proceeds for later deltas.
+        rec = self.fake.state['pending_exits']['AAA']
+        rec['booked_qty'] = 1.0
+        rec['order_booked_qty'] = 1.0
+        del rec['order_booked_value']
+        self.fake.state['positions']['AAA']['qty'] = 2.0
+        order = {'status': 'partially_filled', 'filled_qty': 2.0,
+                 'filled_avg_price': 102.0}
+        res = self.execute(order=order)
+        self.assertEqual(res['status'], 'pending_live_order')
+        self.assertAlmostEqual(self.fills()[0]['fill_px'], 102.0)
+        self.assertAlmostEqual(rec['order_booked_value'], 204.0)
+
+    def test_entry_none_falls_back_to_avg_cost(self):
+        self.fake.state['positions']['AAA']['entry'] = None
+        self.execute(result={'status': 'filled', 'filled_qty': 3.0,
+                             'filled_avg_price': 106.0})
+        rec = self.fills()[0]
+        self.assertEqual(rec['entry_px'], 100.0)
+        self.assertAlmostEqual(rec['realised_pnl_fill_basis'], 18.0)
+
+
 if __name__ == '__main__':
     unittest.main()

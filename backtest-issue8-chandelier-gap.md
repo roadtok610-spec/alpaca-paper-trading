@@ -9,7 +9,7 @@ Pure simulation — no orders placed.
 
 - End value $2,613.04 (+30.65%), realized P&L +$613.91, profit factor 1.08,
   max drawdown −27.93%, 1,078 buys, 1,068 closed, 48.1% win rate.
-- Chandelier exits: CHAND 222 exits, −$2,831.03 (avg −$12.75, avg ≈ −1.00R);
+- Chandelier exits: CHAND 222 exits, −$2,831.03 (avg −$12.75, worst ≈ −1.00R);
   CHAND-GAP 93 exits, −$737.78. Combined 315 exits, −$3,568.81.
 - Gap exits: STOP-ATR-GAP 45 exits, −$1,366.34 (avg −$30.36, avg −1.52R).
   The five worst D1 positions are all STOP-ATR-GAP (AXON −$66.41, RBLX −$65.97,
