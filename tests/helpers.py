@@ -16,6 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import trade  # noqa: E402
 
+# Point STATE at a scratch path for the whole suite: decision-record
+# emission (issue #254) writes beside STATE, and no test may write
+# into the live checkout. Tests that exercise save_state itself
+# patch trade.STATE explicitly (test_issue174_save_state).
+import tempfile as _tempfile
+trade.STATE = os.path.join(_tempfile.mkdtemp(prefix='alpaca-tests-'),
+                           'state.json')
+
 
 def bar(date, o=100.0, h=110.0, l=90.0, c=100.0, v=1000):
     """One daily bar dict, as returned by trade.bars()."""

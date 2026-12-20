@@ -43,6 +43,43 @@ MAX_BUYS_PER_DAY = 2  # D1 tested max 2 buys/day (STRATEGY.md, not per run)
 RESERVE = 150.0  # virtual cash floor, $ (same as check_budget)
 
 
+def _decision_records_path():
+    """JSONL decision/exit records (issue #254): beside state.json
+    on the host checkout, DECISION_RECORDS_PATH overrides."""
+    return os.environ.get(
+        'DECISION_RECORDS_PATH',
+        os.path.join(os.path.dirname(os.path.abspath(STATE)),
+                     'decision_records.jsonl'))
+
+
+def _emit_decision_record(build):
+    """Append one decision/exit record, first-record-wins (#254).
+
+    `build` is a zero-arg callable returning the record: construction
+    happens INSIDE the guard (PR #261 review B3). Building the record
+    as an argument evaluated filled_qty * filled_avg (TypeError on a
+    None leg) after save_state in buy_shell — misreporting a completed
+    trade — and before the pending-record delete in
+    execute_pending_exit, which would retry-loop a filled exit.
+
+    Best-effort with a loud warning: the fill is already booked in
+    state.json when this runs, so a records failure must not
+    misreport a completed trade as failed — but it must never fail
+    silently either, or the n=300 denominator quietly shrinks.
+    """
+    record = None
+    try:
+        import decision_records
+        record = build()
+        return decision_records.append_record(
+            _decision_records_path(), record)
+    except Exception as e:
+        rid = record.get('record_id') if isinstance(record, dict) \
+            else None
+        print(f'WARNING: decision record not written ({rid}): {e}')
+        return False
+
+
 def creds():
     try:
         text = open(TOOLS).read()
@@ -506,8 +543,24 @@ def buy_shell(symbol, now=None):
         buys_today['count'] += 1
         st['buys_today'] = buys_today
         save_state(st)
+        # Frozen entry record (issue #254), written at fill time
+        # before the outcome is known. Catalyst source/age and the
+        # authorising rule-set are not visible here — recorded as
+        # null (unknown), never guessed.
+        import decision_records
+        # sized_notional is the pre-trade sizing decision
+        # (lv['notional'], capped at $300 by the SKIP above);
+        # filled_notional is what actually filled. Recording only
+        # the filled figure (PR #261 review B2) made a compliant
+        # sizing that filled over the cap — LDOS $303.41 —
+        # inseparable from an over-cap sizing decision.
+        _emit_decision_record(lambda: decision_records.entry_record(
+            symbol, today, res['filled_qty'], filled_avg, stop,
+            lv.get('score'), lv['notional'],
+            filled_notional=res['filled_qty'] * filled_avg))
         res['shell'] = shell
-        if res['filled_qty'] * filled_avg > 300:
+        if res['filled_qty'] is not None \
+                and res['filled_qty'] * filled_avg > 300:
             res['warning'] = ('filled notional over $300 cap — fill '
                               'priced above the shell estimate')
     print(json.dumps(res, indent=2))
@@ -598,7 +651,8 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
     ratchets one.
 
     Returns (decisions, updates): decisions is a list of dicts
-    {symbol, action, reason, exit_px, qty, date, note}; updates maps
+    {symbol, action, reason, exit_px, qty, date, hold_days, note}
+    (hold_days null = unknown, issue #254); updates maps
     symbol -> {hold_days} for shell positions whose stored state
     advances this run. Pure function — no network, no state writes.
     `now` (aware UTC datetime) pins "today" for the in-progress test;
@@ -611,6 +665,7 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': pos.get('qty', 0.0), 'date': None,
+                              'hold_days': pos.get('hold_days'),
                               'note': 'no bars — check manually'})
             continue
         completed, _live = split_completed_bars(b, sym, now)
@@ -627,9 +682,14 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
                                   'qty': qty, 'date': touch_date,
+                                  'hold_days': pos.get('hold_days'),
                                   'note': 'no entry recorded — check manually'})
                 continue
             entry_date = pos.get('entry_date')
+            crypto_hold_days = (
+                sum(1 for x in completed
+                    if entry_date < _bar_date(x))
+                if entry_date is not None else None)
             if entry_date is not None and entry_date >= touch_date:
                 # Same guard as stocks: D1 never manages a position on
                 # its entry day (the buy filled at about today's open),
@@ -641,27 +701,33 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
                                   'qty': qty, 'date': touch_date,
+                                  'hold_days': crypto_hold_days,
                                   'note': 'entry day — no management'})
                 continue
             if o <= stop:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
                                   'reason': 'STOP-GAP', 'exit_px': o,
-                                  'qty': qty, 'date': touch_date, 'note': ''})
+                                  'qty': qty, 'date': touch_date,
+                                  'hold_days': crypto_hold_days, 'note': ''})
             elif l <= stop:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
                                   'reason': 'STOP', 'exit_px': stop,
-                                  'qty': qty, 'date': touch_date, 'note': ''})
+                                  'qty': qty, 'date': touch_date,
+                                  'hold_days': crypto_hold_days, 'note': ''})
             elif decision is not None \
                     and decision['c'] >= entry * 1.05:
                 decisions.append({'symbol': sym, 'action': 'EXIT',
                                   'reason': 'TP5',
                                   'exit_px': decision['c'],
                                   'qty': qty,
-                                  'date': _bar_date(decision), 'note': ''})
+                                  'date': _bar_date(decision),
+                                  'hold_days': crypto_hold_days,
+                                  'note': ''})
             else:
                 decisions.append({'symbol': sym, 'action': 'HOLD',
                                   'reason': None, 'exit_px': None,
-                                  'qty': qty, 'date': touch_date, 'note': ''})
+                                  'qty': qty, 'date': touch_date,
+                                  'hold_days': crypto_hold_days, 'note': ''})
             continue
         entry = pos.get('entry')
         entry_date = pos.get('entry_date')
@@ -670,6 +736,7 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': touch_date,
+                              'hold_days': pos.get('hold_days'),
                               'note': 'no shell state — check manually'})
             continue
         if entry_date == touch_date:
@@ -681,6 +748,7 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': touch_date,
+                              'hold_days': 0,
                               'note': 'entry day — no management'})
             continue
         hold_days = sum(1 for x in completed
@@ -689,33 +757,36 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
         if o <= stop:
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': 'STOP-ATR-GAP', 'exit_px': o,
-                              'qty': qty, 'date': touch_date, 'note': ''})
+                              'qty': qty, 'date': touch_date,
+                              'hold_days': hold_days, 'note': ''})
         elif l <= stop:
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': 'STOP-ATR', 'exit_px': stop,
-                              'qty': qty, 'date': touch_date, 'note': ''})
+                              'qty': qty, 'date': touch_date,
+                              'hold_days': hold_days, 'note': ''})
         elif decision is not None and decision['c'] >= entry * 1.05:
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': 'TP5', 'exit_px': decision['c'],
                               'qty': qty, 'date': _bar_date(decision),
-                              'note': ''})
+                              'hold_days': hold_days, 'note': ''})
         elif decision is not None and hold_days >= 21:
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': 'TIME-21',
                               'exit_px': decision['c'],
                               'qty': qty, 'date': _bar_date(decision),
-                              'note': ''})
+                              'hold_days': hold_days, 'note': ''})
         elif decision is not None and hold_days == 10 \
                 and decision['c'] <= entry:
             decisions.append({'symbol': sym, 'action': 'EXIT',
                               'reason': 'TIME-10',
                               'exit_px': decision['c'],
                               'qty': qty, 'date': _bar_date(decision),
-                              'note': ''})
+                              'hold_days': hold_days, 'note': ''})
         else:
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': qty, 'date': touch_date,
+                              'hold_days': hold_days,
                               'note': f'hold {hold_days}d, '
                                       f'stop ${stop:.2f}'})
     return decisions, updates
@@ -766,7 +837,33 @@ def _pending_decision(rec):
             'reason': rec['reason'], 'exit_px': rec['exit_px'],
             'qty': rec['qty'] - rec.get('booked_qty', 0.0),
             'date': rec['deciding_date'],
+            'hold_days': rec.get('hold_days'),
             'note': 'pending exit decided %s' % rec['deciding_date']}
+
+
+def _backfill_pending_fields(rec, decision, pos):
+    """Fill #254 fields a legacy pending-exit record lacks.
+
+    Pending records persisted before PR #261 have no hold_days /
+    entry_date / entry_px / score. When such a record is KEPT (an
+    attempt or booked_qty blocks supersession, or the fresh decision
+    is not newer), reconcile used to discard the fresh computed
+    hold_days and keep the legacy record as-is, so the exit record
+    emitted at fill carried hold_days=null — unscorable, the exact
+    A6 failure, for the first exits under the new code (PR #261
+    review B1). Backfill only fields that are missing/None; a value
+    already on the record (the deciding run's own) always wins.
+    """
+    if rec.get('hold_days') is None \
+            and decision.get('hold_days') is not None:
+        rec['hold_days'] = decision['hold_days']
+    if rec.get('entry_date') is None:
+        rec['entry_date'] = pos.get('entry_date')
+    if rec.get('entry_px') is None:
+        rec['entry_px'] = pos.get('entry') or pos.get('avg_cost')
+    if rec.get('score') is None:
+        rec['score'] = pos.get('score')
+    return rec
 
 
 def reconcile_pending_exits(state, decisions):
@@ -790,8 +887,18 @@ def reconcile_pending_exits(state, decisions):
                     not rec.get('attempts')
                     and not rec.get('booked_qty')
                     and (d['date'] or '') > rec['deciding_date']):
+                # Entry fields ride on the pending record (#254):
+                # by full-fill time _book_fill has removed the
+                # position, so the exit record cannot read them
+                # from state then.
+                pos = held.get(sym, {})
                 new_rec = {'symbol': sym, 'reason': d['reason'],
                            'deciding_date': d['date'],
+                           'hold_days': d.get('hold_days'),
+                           'entry_date': pos.get('entry_date'),
+                           'entry_px': pos.get('entry')
+                           or pos.get('avg_cost'),
+                           'score': pos.get('score'),
                            'exit_px': d['exit_px'], 'qty': d['qty'],
                            'booked_qty': 0.0, 'order_booked_qty': 0.0,
                            'order_booked_value': 0.0,
@@ -812,10 +919,15 @@ def reconcile_pending_exits(state, decisions):
                         'exit_px': rec['exit_px']}
                 rec = new_rec
                 pending[sym] = rec
+            else:
+                # Kept legacy record: backfill #254 fields it
+                # predates from the fresh decision / position (B1).
+                _backfill_pending_fields(rec, d, held.get(sym, {}))
             effective.append(_pending_decision(rec))
         elif rec is not None:
             # Decided earlier; a later bar falling back below the
             # trigger does not un-decide it.
+            _backfill_pending_fields(rec, d, held.get(sym, {}))
             effective.append(_pending_decision(rec))
         else:
             effective.append(d)
@@ -959,6 +1071,53 @@ def _marginal_fill_px(rec, filled_total, filled_avg):
     return (filled_total * filled_avg - booked_value) / unbooked
 
 
+def _weighted_exit_fill_px(state, rec):
+    """Quantity-weighted fill price across every booked tranche of
+    this pending exit (#253 pending_exit_fills), or None if no
+    tranche was recorded. The final tranche's price alone (PR #261
+    review nit) misstates proceeds on multi-attempt partials, and
+    the already_filled path passed fill_px=None outright, which
+    summarize() then counted as a realised exit with no fill price.
+    """
+    fills = [f for f in state.get('pending_exit_fills', [])
+             if f.get('symbol') == rec.get('symbol')
+             and f.get('deciding_date') == rec.get('deciding_date')
+             and f.get('reason') == rec.get('reason')
+             and f.get('fill_px') is not None
+             and f.get('filled_qty')]
+    total_qty = sum(f['filled_qty'] for f in fills)
+    if not total_qty:
+        return None
+    return sum(f['fill_px'] * f['filled_qty']
+               for f in fills) / total_qty
+
+
+def _emit_exit_record(state, rec, fill_px, now=None):
+    """Realised-exit record on full fill (issue #254). Called
+    before the pending record is deleted; position fields are read
+    from state while they still exist. Construction runs inside
+    _emit_decision_record's guard (B3), so a malformed legacy
+    record warns loudly instead of blocking the pending delete."""
+    import decision_records
+
+    def build():
+        pos = state.get('positions', {}).get(rec['symbol'], {})
+        weighted = _weighted_exit_fill_px(state, rec)
+        return decision_records.exit_record(
+            rec['symbol'],
+            rec.get('entry_date') or pos.get('entry_date'),
+            rec['qty'], rec['reason'], rec['deciding_date'],
+            rec.get('hold_days') if rec.get('hold_days') is not None
+            else pos.get('hold_days'),
+            rec['exit_px'],
+            weighted if weighted is not None else fill_px,
+            rec.get('entry_px') or pos.get('entry')
+            or pos.get('avg_cost'),
+            score=rec.get('score', pos.get('score')), now=now)
+
+    _emit_decision_record(build)
+
+
 def execute_pending_exit(symbol, now=None):
     """Execute one persisted pending exit exactly once.
 
@@ -988,6 +1147,7 @@ def execute_pending_exit(symbol, now=None):
         return {'symbol': symbol, 'status': 'no_pending_exit'}
     remaining = rec['qty'] - rec.get('booked_qty', 0.0)
     if remaining <= 0.0001:
+        _emit_exit_record(state, rec, None, now)
         del state['pending_exits'][symbol]
         save_state(state)
         return {'symbol': symbol, 'status': 'already_filled',
@@ -1036,6 +1196,11 @@ def execute_pending_exit(symbol, now=None):
             remaining = rec['qty'] - rec['booked_qty']
         if remaining <= 0.0001:
             _log_attempt(rec, 'filled', now)
+            _emit_exit_record(
+                state, rec,
+                float(existing['filled_avg_price'])
+                if existing.get('filled_avg_price') is not None
+                else None, now)
             del state['pending_exits'][symbol]
             save_state(state)
             return {'symbol': symbol, 'status': 'filled',
@@ -1119,6 +1284,8 @@ def execute_pending_exit(symbol, now=None):
                 * float(res['filled_avg_price']))
     if rec['qty'] - rec.get('booked_qty', 0.0) <= 0.0001:
         _log_attempt(rec, 'filled', now)
+        _emit_exit_record(state, rec, res.get('filled_avg_price'),
+                          now)
         del state['pending_exits'][symbol]
         save_state(state)
         return {'symbol': symbol, 'status': 'filled',
@@ -1198,12 +1365,19 @@ def exits_cmd(execute=False):
     if changed:
         save_state(state)
     for d in decisions:
+        # hold_days on every line (issue #254): TIME exits were
+        # unscorable from the public record because it was never
+        # printed. Unknown prints as such, never as 0.
+        hold = d.get('hold_days')
+        hold_s = f"hold_days={hold}" if hold is not None \
+            else 'hold_days=unknown'
         if d['action'] == 'EXIT':
             print(f"{d['symbol']:9} EXIT {d['reason']:12} "
-                  f"at ${d['exit_px']:.2f}  ({d['qty']:.4f} sh)")
+                  f"at ${d['exit_px']:.2f}  ({d['qty']:.4f} sh)  "
+                  f"{hold_s}")
         else:
             note = f"  [{d['note']}]" if d['note'] else ''
-            print(f"{d['symbol']:9} HOLD{note}")
+            print(f"{d['symbol']:9} HOLD  {hold_s}{note}")
     if execute:
         for d in decisions:
             if d['action'] != 'EXIT':
