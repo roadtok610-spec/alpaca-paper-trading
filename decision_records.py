@@ -32,8 +32,12 @@ Schema v1, one JSON object per line:
   emitted here — pending_exits in state.json carries that state).
 - symbol, ts_utc (write time, ISO UTC), entry_date, qty.
 - entry: score, catalyst {source, age_hours} (null = unknown,
-  never guessed), sized_notional, cap, over_cap (filled notional
-  strictly over cap — the LDOS case), stop, entry_px.
+  never guessed), sized_notional (the pre-trade sizing decision),
+  filled_notional (what actually filled; null = unknown), cap,
+  over_cap (filled notional strictly over cap — the LDOS case;
+  sized and filled are separate fields so a compliant sizing that
+  filled over the cap is separable from an over-cap decision),
+  stop, entry_px.
 - exit: reason, deciding_date, hold_days (completed trading days
   after entry_date, null = unknown), booked_px (deciding close),
   fill_px (null = unknown), entry_px, score.
@@ -65,8 +69,8 @@ VERDICT_BAR = 300
 _REQUIRED = ('schema_version', 'record_id', 'record_type', 'status',
              'symbol', 'ts_utc', 'entry_date', 'qty', 'score',
              'rule_set', 'manifest_refs', 'backfilled', 'censored')
-_ENTRY_REQUIRED = ('catalyst', 'sized_notional', 'cap', 'over_cap',
-                   'stop', 'entry_px')
+_ENTRY_REQUIRED = ('catalyst', 'sized_notional', 'filled_notional',
+                   'cap', 'over_cap', 'stop', 'entry_px')
 _EXIT_REQUIRED = ('reason', 'deciding_date', 'hold_days',
                   'booked_px', 'fill_px', 'entry_px')
 
@@ -101,15 +105,60 @@ def validate(record):
             or 'attempt' not in r for r in refs):
         raise ValueError('manifest_refs must be a list of '
                          '{run_id, attempt} dicts, got %r' % (refs,))
+    # Type checks, not presence only (PR #261 review nit): a qty
+    # written as a string or hold_days as a float would pass a
+    # presence check and corrupt every downstream count. null
+    # stays legal where it means unknown.
+    def _num(v):
+        return isinstance(v, (int, float)) \
+            and not isinstance(v, bool)
+    for field in ('qty',):
+        if not _num(record[field]):
+            raise ValueError('%s must be a number, got %r'
+                             % (field, record[field]))
+    for field in ('backfilled', 'censored'):
+        if not isinstance(record[field], bool):
+            raise ValueError('%s must be a bool, got %r'
+                             % (field, record[field]))
+    if rtype == 'entry':
+        for field in ('sized_notional', 'filled_notional', 'cap',
+                      'stop', 'entry_px'):
+            if record[field] is not None \
+                    and not _num(record[field]):
+                raise ValueError('%s must be a number or null, '
+                                 'got %r' % (field, record[field]))
+        if not isinstance(record['over_cap'], bool):
+            raise ValueError('over_cap must be a bool, got %r'
+                             % (record['over_cap'],))
+    else:
+        hold = record['hold_days']
+        if hold is not None and (not isinstance(hold, int)
+                                 or isinstance(hold, bool)):
+            raise ValueError('hold_days must be an int or null, '
+                             'got %r' % (hold,))
+        for field in ('booked_px', 'fill_px', 'entry_px'):
+            if record[field] is not None \
+                    and not _num(record[field]):
+                raise ValueError('%s must be a number or null, '
+                                 'got %r' % (field, record[field]))
     return record
 
 
 def entry_record(symbol, entry_date, qty, entry_px, stop, score,
-                 sized_notional, cap=300.0, catalyst_source=None,
+                 sized_notional, cap=300.0, filled_notional=None,
+                 catalyst_source=None,
                  catalyst_age_hours=None, rule_set=None,
                  manifest_refs=(), backfilled=False, censored=False,
                  now=None):
-    """Frozen entry record, written at fill time (pre-outcome)."""
+    """Frozen entry record, written at fill time (pre-outcome).
+
+    sized_notional is the sizing decision; filled_notional is what
+    filled. over_cap keys on the filled figure (the LDOS case: a
+    compliant sizing whose fill crossed the cap), falling back to
+    sized only when the filled figure is unknown.
+    """
+    cap_basis = filled_notional if filled_notional is not None \
+        else sized_notional
     return validate({
         'schema_version': SCHEMA_VERSION,
         'record_id': 'entry-%s-%s' % (symbol.replace('/', '-'),
@@ -124,10 +173,11 @@ def entry_record(symbol, entry_date, qty, entry_px, stop, score,
         'catalyst': {'source': catalyst_source,
                      'age_hours': catalyst_age_hours},
         'sized_notional': sized_notional,
+        'filled_notional': filled_notional,
         'cap': cap,
-        'over_cap': bool(sized_notional is not None
+        'over_cap': bool(cap_basis is not None
                          and cap is not None
-                         and sized_notional > cap),
+                         and cap_basis > cap),
         'stop': stop,
         'entry_px': entry_px,
         'rule_set': rule_set,
@@ -144,8 +194,11 @@ def exit_record(symbol, entry_date, qty, reason, deciding_date,
     """Realised-exit record, written when the exit fully fills."""
     return validate({
         'schema_version': SCHEMA_VERSION,
-        'record_id': 'exit-%s-%s-%s' % (
-            symbol.replace('/', '-'), deciding_date,
+        # entry_date in the id: symbol+deciding_date+reason alone
+        # silently dropped a same-day re-entry's second episode
+        # under first-record-wins (PR #261 review nit).
+        'record_id': 'exit-%s-%s-%s-%s' % (
+            symbol.replace('/', '-'), entry_date, deciding_date,
             (reason or 'exit').lower()),
         'record_type': 'exit',
         'status': 'filled',
@@ -223,6 +276,7 @@ def summarize(records):
         unique.append(r)
     by_reason = {}
     realised = backfilled = censored = entries = 0
+    unknown_fill = 0
     for r in unique:
         if r['record_type'] == 'entry':
             entries += 1
@@ -231,6 +285,12 @@ def summarize(records):
             backfilled += 1
         elif r['censored']:
             censored += 1
+        elif r['status'] == 'filled' and r['fill_px'] is None:
+            # A filled exit with no fill price (legacy
+            # already_filled path) is not scoreable toward
+            # n=130/n=300; exclude it but report it, never count
+            # it silently and never drop it silently.
+            unknown_fill += 1
         elif r['status'] == 'filled':
             realised += 1
             by_reason[r['reason']] = by_reason.get(r['reason'], 0) + 1
@@ -240,6 +300,7 @@ def summarize(records):
         'exits_by_reason': dict(sorted(by_reason.items())),
         'backfilled_exits_excluded': backfilled,
         'censored_exits_excluded': censored,
+        'unknown_fill_exits_excluded': unknown_fill,
         'interim_bar': INTERIM_BAR,
         'verdict_bar': VERDICT_BAR,
         'interim_reached': realised >= INTERIM_BAR,
@@ -253,8 +314,14 @@ def main(argv=None):
         print('usage: decision_records.py count [path]',
               file=sys.stderr)
         return 2
+    # Default beside this module (the host checkout, where
+    # state.json lives), not cwd-relative: run from elsewhere, a
+    # cwd-relative default silently counted zero (PR #261 nit).
+    default = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        'decision_records.jsonl')
     path = argv[1] if len(argv) == 2 else os.environ.get(
-        'DECISION_RECORDS_PATH', 'decision_records.jsonl')
+        'DECISION_RECORDS_PATH', default)
     print(json.dumps(summarize(read_records(path)), indent=2,
                      sort_keys=True))
     return 0

@@ -31,13 +31,23 @@ records, not journal prose.
   on every HOLD/EXIT line; `evaluate_exits` decisions and pending
   exit records carry `hold_days` through to execution.
 - Emission: `buy_shell` writes the frozen entry record at fill time
-  (pre-outcome; `over_cap` computed from filled notional vs the
-  $300 cap — the LDOS case), and `execute_pending_exit` writes the
-  realised-exit record when the full decided quantity fills, with
-  booked vs fill price and hold_days. Emission is best-effort with
-  a loud warning: the fill is already booked in `state.json`, so a
-  records-file failure must not misreport a completed trade, and
-  must not fail silently either.
+  (pre-outcome; `sized_notional` is the sizing decision,
+  `filled_notional` what filled, `over_cap` computed from the
+  filled figure vs the $300 cap — the LDOS case), and
+  `execute_pending_exit` writes the realised-exit record when the
+  full decided quantity fills, with booked vs fill price (the
+  quantity-weighted price across booked tranches, not the final
+  tranche alone) and hold_days. Pending-exit records persisted
+  before this slice are backfilled with hold_days/entry fields on
+  reconcile when kept, so the first exits under the new code are
+  not emitted with `hold_days: null`. Emission is best-effort with
+  a loud warning, record construction included: the fill is
+  already booked in `state.json`, so a records failure must not
+  misreport a completed trade, block the pending-record delete, or
+  fail silently. A filled exit whose fill price is genuinely
+  unknown is excluded from the realised count and reported
+  separately (`unknown_fill_exits_excluded`), never counted
+  silently.
 - No live-rule change. Backfill of pre-schema trades is out of
   scope; any future backfilled rows must set `backfilled: true`.
 

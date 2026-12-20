@@ -52,21 +52,31 @@ def _decision_records_path():
                      'decision_records.jsonl'))
 
 
-def _emit_decision_record(record):
+def _emit_decision_record(build):
     """Append one decision/exit record, first-record-wins (#254).
 
+    `build` is a zero-arg callable returning the record: construction
+    happens INSIDE the guard (PR #261 review B3). Building the record
+    as an argument evaluated filled_qty * filled_avg (TypeError on a
+    None leg) after save_state in buy_shell — misreporting a completed
+    trade — and before the pending-record delete in
+    execute_pending_exit, which would retry-loop a filled exit.
+
     Best-effort with a loud warning: the fill is already booked in
-    state.json when this runs, so a records-file failure must not
+    state.json when this runs, so a records failure must not
     misreport a completed trade as failed — but it must never fail
     silently either, or the n=300 denominator quietly shrinks.
     """
+    record = None
     try:
         import decision_records
+        record = build()
         return decision_records.append_record(
             _decision_records_path(), record)
-    except (OSError, ValueError) as e:
-        print(f'WARNING: decision record not written '
-              f'({record.get("record_id")}): {e}')
+    except Exception as e:
+        rid = record.get('record_id') if isinstance(record, dict) \
+            else None
+        print(f'WARNING: decision record not written ({rid}): {e}')
         return False
 
 
@@ -538,11 +548,19 @@ def buy_shell(symbol, now=None):
         # authorising rule-set are not visible here — recorded as
         # null (unknown), never guessed.
         import decision_records
-        _emit_decision_record(decision_records.entry_record(
+        # sized_notional is the pre-trade sizing decision
+        # (lv['notional'], capped at $300 by the SKIP above);
+        # filled_notional is what actually filled. Recording only
+        # the filled figure (PR #261 review B2) made a compliant
+        # sizing that filled over the cap — LDOS $303.41 —
+        # inseparable from an over-cap sizing decision.
+        _emit_decision_record(lambda: decision_records.entry_record(
             symbol, today, res['filled_qty'], filled_avg, stop,
-            lv.get('score'), res['filled_qty'] * filled_avg))
+            lv.get('score'), lv['notional'],
+            filled_notional=res['filled_qty'] * filled_avg))
         res['shell'] = shell
-        if res['filled_qty'] * filled_avg > 300:
+        if res['filled_qty'] is not None \
+                and res['filled_qty'] * filled_avg > 300:
             res['warning'] = ('filled notional over $300 cap — fill '
                               'priced above the shell estimate')
     print(json.dumps(res, indent=2))
@@ -823,6 +841,31 @@ def _pending_decision(rec):
             'note': 'pending exit decided %s' % rec['deciding_date']}
 
 
+def _backfill_pending_fields(rec, decision, pos):
+    """Fill #254 fields a legacy pending-exit record lacks.
+
+    Pending records persisted before PR #261 have no hold_days /
+    entry_date / entry_px / score. When such a record is KEPT (an
+    attempt or booked_qty blocks supersession, or the fresh decision
+    is not newer), reconcile used to discard the fresh computed
+    hold_days and keep the legacy record as-is, so the exit record
+    emitted at fill carried hold_days=null — unscorable, the exact
+    A6 failure, for the first exits under the new code (PR #261
+    review B1). Backfill only fields that are missing/None; a value
+    already on the record (the deciding run's own) always wins.
+    """
+    if rec.get('hold_days') is None \
+            and decision.get('hold_days') is not None:
+        rec['hold_days'] = decision['hold_days']
+    if rec.get('entry_date') is None:
+        rec['entry_date'] = pos.get('entry_date')
+    if rec.get('entry_px') is None:
+        rec['entry_px'] = pos.get('entry') or pos.get('avg_cost')
+    if rec.get('score') is None:
+        rec['score'] = pos.get('score')
+    return rec
+
+
 def reconcile_pending_exits(state, decisions):
     """Merge fresh evaluate_exits decisions with persisted pending
     exits, mutating state['pending_exits']. Returns the effective
@@ -876,10 +919,15 @@ def reconcile_pending_exits(state, decisions):
                         'exit_px': rec['exit_px']}
                 rec = new_rec
                 pending[sym] = rec
+            else:
+                # Kept legacy record: backfill #254 fields it
+                # predates from the fresh decision / position (B1).
+                _backfill_pending_fields(rec, d, held.get(sym, {}))
             effective.append(_pending_decision(rec))
         elif rec is not None:
             # Decided earlier; a later bar falling back below the
             # trigger does not un-decide it.
+            _backfill_pending_fields(rec, d, held.get(sym, {}))
             effective.append(_pending_decision(rec))
         else:
             effective.append(d)
@@ -1023,20 +1071,51 @@ def _marginal_fill_px(rec, filled_total, filled_avg):
     return (filled_total * filled_avg - booked_value) / unbooked
 
 
+def _weighted_exit_fill_px(state, rec):
+    """Quantity-weighted fill price across every booked tranche of
+    this pending exit (#253 pending_exit_fills), or None if no
+    tranche was recorded. The final tranche's price alone (PR #261
+    review nit) misstates proceeds on multi-attempt partials, and
+    the already_filled path passed fill_px=None outright, which
+    summarize() then counted as a realised exit with no fill price.
+    """
+    fills = [f for f in state.get('pending_exit_fills', [])
+             if f.get('symbol') == rec.get('symbol')
+             and f.get('deciding_date') == rec.get('deciding_date')
+             and f.get('reason') == rec.get('reason')
+             and f.get('fill_px') is not None
+             and f.get('filled_qty')]
+    total_qty = sum(f['filled_qty'] for f in fills)
+    if not total_qty:
+        return None
+    return sum(f['fill_px'] * f['filled_qty']
+               for f in fills) / total_qty
+
+
 def _emit_exit_record(state, rec, fill_px, now=None):
     """Realised-exit record on full fill (issue #254). Called
     before the pending record is deleted; position fields are read
-    from state while they still exist."""
+    from state while they still exist. Construction runs inside
+    _emit_decision_record's guard (B3), so a malformed legacy
+    record warns loudly instead of blocking the pending delete."""
     import decision_records
-    pos = state.get('positions', {}).get(rec['symbol'], {})
-    _emit_decision_record(decision_records.exit_record(
-        rec['symbol'],
-        rec.get('entry_date') or pos.get('entry_date'), rec['qty'],
-        rec['reason'], rec['deciding_date'], rec.get('hold_days'),
-        rec['exit_px'], fill_px,
-        rec.get('entry_px') or pos.get('entry')
-        or pos.get('avg_cost'),
-        score=rec.get('score', pos.get('score')), now=now))
+
+    def build():
+        pos = state.get('positions', {}).get(rec['symbol'], {})
+        weighted = _weighted_exit_fill_px(state, rec)
+        return decision_records.exit_record(
+            rec['symbol'],
+            rec.get('entry_date') or pos.get('entry_date'),
+            rec['qty'], rec['reason'], rec['deciding_date'],
+            rec.get('hold_days') if rec.get('hold_days') is not None
+            else pos.get('hold_days'),
+            rec['exit_px'],
+            weighted if weighted is not None else fill_px,
+            rec.get('entry_px') or pos.get('entry')
+            or pos.get('avg_cost'),
+            score=rec.get('score', pos.get('score')), now=now)
+
+    _emit_decision_record(build)
 
 
 def execute_pending_exit(symbol, now=None):
