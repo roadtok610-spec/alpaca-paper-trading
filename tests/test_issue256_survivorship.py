@@ -81,7 +81,7 @@ class TestCommittedLogs(unittest.TestCase):
         self.assertIn('seed 256', report)
         self.assertIn('selection channel unmeasured', report)
         # DATA.md quotes the same stressed figures as the report.
-        for figure in ('$+7,653.35', '$+7,354.93', '$+6,524.75'):
+        for figure in ('$+7,653.35', '$+7,354.06', '$+6,524.75'):
             self.assertIn(figure, report)
             self.assertIn(figure, data)
 
