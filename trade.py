@@ -790,14 +790,27 @@ def reconcile_pending_exits(state, decisions):
                     not rec.get('attempts')
                     and not rec.get('booked_qty')
                     and (d['date'] or '') > rec['deciding_date']):
-                rec = {'symbol': sym, 'reason': d['reason'],
-                       'deciding_date': d['date'],
-                       'exit_px': d['exit_px'], 'qty': d['qty'],
-                       'booked_qty': 0.0, 'order_booked_qty': 0.0,
-                       'attempt': 0,
-                       'client_order_id': _exit_client_order_id(
-                           sym, d['date'], d['reason'], 0),
-                       'attempts': []}
+                new_rec = {'symbol': sym, 'reason': d['reason'],
+                           'deciding_date': d['date'],
+                           'exit_px': d['exit_px'], 'qty': d['qty'],
+                           'booked_qty': 0.0, 'order_booked_qty': 0.0,
+                           'order_booked_value': 0.0,
+                           'attempt': 0,
+                           'client_order_id': _exit_client_order_id(
+                               sym, d['date'], d['reason'], 0),
+                           'attempts': []}
+                if rec is not None:
+                    # Supersession changes the fill's label, not just
+                    # its price (issue #253 capture spec): carry the
+                    # original booked decision so the fill can be
+                    # measured against both booked prices and kept
+                    # out of the as-booked gap sample. A chain of
+                    # supersessions keeps the earliest original.
+                    new_rec['superseded'] = rec.get('superseded') or {
+                        'reason': rec['reason'],
+                        'deciding_date': rec['deciding_date'],
+                        'exit_px': rec['exit_px']}
+                rec = new_rec
                 pending[sym] = rec
             effective.append(_pending_decision(rec))
         elif rec is not None:
@@ -814,6 +827,66 @@ def _log_attempt(rec, outcome, now=None):
     rec.setdefault('attempts', []).append(
         {'ts': ts.isoformat(), 'outcome': outcome,
          'client_order_id': rec['client_order_id']})
+
+
+def _record_pending_exit_fill(state, rec, filled_qty, fill_px,
+                              now=None):
+    """Append one booked-vs-fill gap record for a pending-exit fill
+    delta (issue #253). The exit was booked at the deciding close
+    (rec['exit_px']) and fills at the next session's open; the
+    backtests assume the booked price, so the gap is the live/
+    backtest execution mismatch. Definitions per the capture spec
+    frozen on the issue Dec 19, 2026: gap = fill - booked (positive
+    is favourable for a sell), gap % denominator is the booked
+    price, realised P&L is stated on both bases. A reason-superseded
+    fill is labelled as such and also measured against the original
+    booked price, so it can be excluded from the as-booked sample.
+    Called before _book_fill (entry price still on the position);
+    the caller persists record, booking and counters in one
+    save_state, so a crash cannot record a gap without its fill or
+    book a fill without its gap."""
+    booked_px = rec['exit_px']
+    pos = state.get('positions', {}).get(rec['symbol'], {})
+    entry_px = pos.get('entry') or pos.get('avg_cost')
+    gap = fill_px - booked_px
+    record = {
+        'ts': (now or datetime.datetime.now(
+            datetime.timezone.utc)).isoformat(),
+        'symbol': rec['symbol'],
+        'branch': ('reason_superseded' if rec.get('superseded')
+                   else 'as_booked'),
+        'reason': rec['reason'],
+        'deciding_date': rec['deciding_date'],
+        'booked_px': booked_px,
+        'fill_px': fill_px,
+        'filled_qty': filled_qty,
+        'gap_per_share': gap,
+        'gap_pct': gap / booked_px if booked_px else None,
+        'gap_total': gap * filled_qty,
+        'entry_px': entry_px,
+        'realised_pnl_fill_basis': (
+            filled_qty * (fill_px - entry_px)
+            if entry_px is not None else None),
+        'realised_pnl_booked_basis': (
+            filled_qty * (booked_px - entry_px)
+            if entry_px is not None else None),
+        'client_order_id': rec['client_order_id'],
+    }
+    superseded = rec.get('superseded')
+    if superseded:
+        sup_gap = fill_px - superseded['exit_px']
+        record.update({
+            'superseded_reason': superseded['reason'],
+            'superseded_deciding_date': superseded['deciding_date'],
+            'superseded_booked_px': superseded['exit_px'],
+            'gap_vs_superseded_per_share': sup_gap,
+            'gap_vs_superseded_pct': (
+                sup_gap / superseded['exit_px']
+                if superseded['exit_px'] else None),
+            'gap_vs_superseded_total': sup_gap * filled_qty,
+        })
+    state.setdefault('pending_exit_fills', []).append(record)
+    return record
 
 
 def _find_order_by_client_id(client_order_id):
@@ -863,6 +936,27 @@ def _failure_kind(exc):
     next run's by-client-id re-read decides what happened."""
     msg = str(exc)
     return 'auth' if ('-> 401' in msg or '-> 403' in msg) else 'ambiguous'
+
+
+def _marginal_fill_px(rec, filled_total, filled_avg):
+    """Marginal price of the unbooked delta of an order re-read.
+
+    filled_avg_price is cumulative for the order, so pricing a
+    later delta at it double-counts the earlier fills' prices and
+    the records stop footing to broker proceeds (PR #258 review).
+    Track cumulative booked value per order and derive the delta's
+    own price: (filled x avg - booked value) / unbooked. Legacy
+    records with order_booked_qty > 0 but no booked-value field
+    fall back to the cumulative average for that one delta; the
+    caller then stores filled x avg as booked value so later
+    deltas foot exactly."""
+    unbooked = filled_total - rec.get('order_booked_qty', 0.0)
+    booked_value = rec.get('order_booked_value')
+    if booked_value is None:
+        if rec.get('order_booked_qty', 0.0) > 0.0001:
+            return filled_avg
+        booked_value = 0.0
+    return (filled_total * filled_avg - booked_value) / unbooked
 
 
 def execute_pending_exit(symbol, now=None):
@@ -930,10 +1024,15 @@ def execute_pending_exit(symbol, now=None):
             # (e.g. timeout/crash after acceptance): book the delta
             # once. Booking and counters land in the same save_state
             # on every path below.
-            _book_fill(state, symbol, 'sell', unbooked,
-                       float(existing['filled_avg_price']))
+            marginal_px = _marginal_fill_px(
+                rec, filled, float(existing['filled_avg_price']))
+            _record_pending_exit_fill(state, rec, unbooked,
+                                      marginal_px, now)
+            _book_fill(state, symbol, 'sell', unbooked, marginal_px)
             rec['booked_qty'] = rec.get('booked_qty', 0.0) + unbooked
             rec['order_booked_qty'] = filled
+            rec['order_booked_value'] = (
+                filled * float(existing['filled_avg_price']))
             remaining = rec['qty'] - rec['booked_qty']
         if remaining <= 0.0001:
             _log_attempt(rec, 'filled', now)
@@ -954,6 +1053,7 @@ def execute_pending_exit(symbol, now=None):
         _log_attempt(rec, 'terminal_%s' % existing['status'], now)
         rec['attempt'] = rec.get('attempt', 0) + 1
         rec['order_booked_qty'] = 0.0
+        rec['order_booked_value'] = 0.0
         rec['client_order_id'] = _exit_client_order_id(
             symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
         save_state(state)
@@ -1000,11 +1100,23 @@ def execute_pending_exit(symbol, now=None):
                     'escalate': escalation_due(rec, now)}
         # Book the fill and the pending counters together; the
         # save_state on every path below persists both or neither.
+        _record_pending_exit_fill(state, rec, filled_qty,
+                                  float(res['filled_avg_price']),
+                                  now)
         _book_fill(state, symbol, 'sell', filled_qty,
                    float(res['filled_avg_price']))
         rec['booked_qty'] = rec.get('booked_qty', 0.0) + filled_qty
         rec['order_booked_qty'] = rec.get('order_booked_qty', 0.0) \
             + filled_qty
+        if 'order_booked_value' in rec:
+            rec['order_booked_value'] += (
+                filled_qty * float(res['filled_avg_price']))
+        else:
+            # Legacy record: prior booked value unknown, anchor to
+            # cumulative proceeds so later deltas foot.
+            rec['order_booked_value'] = (
+                rec['order_booked_qty']
+                * float(res['filled_avg_price']))
     if rec['qty'] - rec.get('booked_qty', 0.0) <= 0.0001:
         _log_attempt(rec, 'filled', now)
         del state['pending_exits'][symbol]
@@ -1033,6 +1145,7 @@ def execute_pending_exit(symbol, now=None):
                  else 'partial_%s' % broker_status, now)
     rec['attempt'] = rec.get('attempt', 0) + 1
     rec['order_booked_qty'] = 0.0
+    rec['order_booked_value'] = 0.0
     rec['client_order_id'] = _exit_client_order_id(
         symbol, rec['deciding_date'], rec['reason'], rec['attempt'])
     save_state(state)
