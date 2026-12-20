@@ -288,6 +288,65 @@ class ManifestTest(unittest.TestCase):
                 items=[{'id': 'x', 'disposition': 'vanished'}],
                 scheduled_event_records=[])
 
+    # Residual 6 (#252): build_manifest validation cross-checks the
+    # fetcher-counted per-source returned_count against the items.
+
+    def _build(self, sources, items, status='complete'):
+        return news_manifest.build_manifest(
+            slot_at=NOW, started_at=NOW, finished_at=NOW,
+            status=status, window_start=NOW, window_end=NOW,
+            universe=[], sources=sources, items=items,
+            scheduled_event_records=[])
+
+    def test_duplicate_source_record_rejected(self):
+        src = {'source': 'alpaca_news', 'outcome': 'ok',
+               'returned_count': 0}
+        with self.assertRaises(ValueError):
+            self._build([src, dict(src)], [])
+
+    def test_item_with_unlisted_source_rejected(self):
+        with self.assertRaises(ValueError):
+            self._build(
+                [{'source': 'alpaca_news', 'outcome': 'ok',
+                  'returned_count': 0}],
+                [{'id': 'x', 'source': 'fmp_grades',
+                  'disposition': 'stored'}])
+
+    def test_ok_source_returned_count_must_match_items(self):
+        with self.assertRaises(ValueError):
+            self._build(
+                [{'source': 'alpaca_news', 'outcome': 'ok',
+                  'returned_count': 2}],
+                [{'id': 'x', 'source': 'alpaca_news',
+                  'disposition': 'stored'}])
+
+    def test_failed_source_may_return_more_than_itemised(self):
+        # Normalize error mid-loop: fetcher returned 3, 1 itemised
+        # (the error record). The failed-run manifest must still
+        # build — that is the run the audit exists for.
+        m = self._build(
+            [{'source': 'alpaca_news', 'outcome': 'failed',
+              'returned_count': 3}],
+            [{'id': 'x', 'source': 'alpaca_news',
+              'disposition': 'error'}], status='failed')
+        self.assertEqual(m['counts']['returned'], 1)
+
+    def test_returned_count_below_itemised_rejected(self):
+        with self.assertRaises(ValueError):
+            self._build(
+                [{'source': 'fmp_grades', 'outcome': 'failed',
+                  'returned_count': 0}],
+                [{'id': 'x', 'source': 'fmp_grades',
+                  'disposition': 'stored'}], status='partial')
+
+    def test_null_returned_count_is_unknown_not_zero(self):
+        m = self._build(
+            [{'source': 'alpaca_news', 'outcome': 'ok',
+              'returned_count': None}],
+            [{'id': 'x', 'source': 'alpaca_news',
+              'disposition': 'stored'}])
+        self.assertEqual(m['counts']['returned'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()
