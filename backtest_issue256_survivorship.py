@@ -48,6 +48,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 VA_LOG = os.path.join(HERE, 'backtest-issue47-va-2016-2026-trades.csv')
 D1_LOG = os.path.join(HERE, 'backtest-issue47-d1-2016-2026-trades.csv')
 REPORT = os.path.join(HERE, 'survivorship-issue256.md')
+# Issue #264: first-bar dates for all 522 symbols, derived from
+# bars_cache_2016_2026_adj.json on the data/caches branch
+# (9750c4d1c795854ae9035e1d940fe1a09ca989b1; cache fetched_at
+# 2026-12-08). Split adjustment does not move bar dates.
+FIRST_BARS_CSV = os.path.join(HERE, 'first-bars-2016-cache.csv')
 
 SEED = 256
 DRAWS = 10000
@@ -225,13 +230,48 @@ def build_report(first_bars=None):
         split, unknown = cohort_split(closed, years)
         lines += cohort_table(f'{name} (realised {money(total)})',
                               split, unknown, total)
+    first_bar_splits = {}
     if first_bars:
-        lines += ['## Cohort split (true first-bar year)', '']
+        lines += ['## Cohort split (true first-bar year)', '',
+                  'First-bar year from `first-bars-2016-cache.csv` '
+                  '(issue #264; all 522 symbols, derived from the '
+                  '2016-2026 adjusted cache on the `data/caches` '
+                  'branch). A 2016 first bar means listed by the '
+                  'window start, not necessarily an index member '
+                  'then; a later first bar is a post-2016 listing '
+                  '(or, for crypto, the feed start).', '']
         for name, _first_buy, closed in systems:
             total = sum(t['realised'] for t in closed)
             split, unknown = cohort_split(closed, first_bars)
+            first_bar_splits[name] = (split, unknown, total)
             lines += cohort_table(f'{name} (realised {money(total)})',
                                   split, unknown, total)
+        # Selection-channel sub-bound (issue #264): realised P&L in
+        # names that did not exist at the window start is the part
+        # of the headline a universe frozen at 2016 listings could
+        # not have earned. It bounds the late-entrant contribution
+        # only; it does not measure missing delisters or
+        # pre-inclusion trading of 2016-listed names.
+        lines += ['## Selection channel: late-entrant sub-bound '
+                  '(issue #264)', '']
+        for name, (split, unknown, total) in first_bar_splits.items():
+            late = (split['2017-2020']['realised']
+                    + split['2021+']['realised'])
+            frozen = split['2016']['realised']
+            share = 100.0 * late / total if total else 0.0
+            lines.append(
+                f'- {name}: post-2016 first-bar names contributed '
+                f'{money(late)} ({share:.1f}% of realised); a '
+                f'universe frozen at 2016 listings keeps '
+                f'{money(frozen)} before any delisting stress.')
+        lines += ['',
+                  'That is a bound on one sub-channel, not a '
+                  'measurement of selection bias: names that '
+                  'delisted or shrank out never enter the logs at '
+                  'all, and 2016-listed names are tradeable before '
+                  'their index inclusion. Both still need '
+                  'point-in-time constituents, so the selection '
+                  'channel remains unmeasured in full.', '']
 
     lines += [
         '## Delisting-return stress (Monte Carlo)',
@@ -262,8 +302,12 @@ def build_report(first_bars=None):
     # stressed centre, stress corner (p=4%, h=55%) p5 as the floor.
     central = results[('V-A', 0.02, 0.55)]
     corner = results[('V-A', 0.04, 0.55)]
+    # Issue #264 ride-along: quote the analytic centre, not the
+    # seed-256 Monte Carlo mean ($+7,354.93); the analytic value
+    # ($+7,354.06) has no sampling noise.
     bound = (f"11y V-A realised {money(va_total)} unstressed; "
-             f"delisting-stressed mean {money(central['mean'])} at "
+             f"delisting-stressed analytic centre "
+             f"{money(central['expected'])} at "
              f"p=2%/yr, h=55%, and p5 {money(corner['p5'])} at the "
              f"p=4%/yr, h=55% stress corner (seed {SEED}).")
     lines += [
@@ -286,6 +330,14 @@ def build_report(first_bars=None):
         'Until then the 11y figures should be quoted with the bound '
         'above plus "selection channel unmeasured", not as clean.',
         '',
+        'Independence caveat (issue #264): stress hits are '
+        'independent per closed trade, so the p5 is an '
+        'independence-conditional floor -- clustered delistings '
+        '(crisis years) fatten the left tail beyond it. The '
+        'haircut is -h x entry notional, a position-level '
+        'approximation of Shumway terminal-month returns, not the '
+        'same quantity.',
+        '',
         '## Proposed DATA.md wording',
         '',
         '> Survivorship: the 2016-2026 universe is current membership '
@@ -300,11 +352,12 @@ def build_report(first_bars=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--first-bars',
-                    help='CSV with symbol,first_bar_date columns')
+    ap.add_argument('--first-bars', default=FIRST_BARS_CSV,
+                    help='CSV with symbol,first_bar_date columns '
+                         '(default: committed issue #264 file)')
     args = ap.parse_args()
     first_bars = None
-    if args.first_bars:
+    if args.first_bars and os.path.exists(args.first_bars):
         first_bars = {}
         with open(args.first_bars, newline='') as f:
             for r in csv.DictReader(f):
