@@ -790,14 +790,26 @@ def reconcile_pending_exits(state, decisions):
                     not rec.get('attempts')
                     and not rec.get('booked_qty')
                     and (d['date'] or '') > rec['deciding_date']):
-                rec = {'symbol': sym, 'reason': d['reason'],
-                       'deciding_date': d['date'],
-                       'exit_px': d['exit_px'], 'qty': d['qty'],
-                       'booked_qty': 0.0, 'order_booked_qty': 0.0,
-                       'attempt': 0,
-                       'client_order_id': _exit_client_order_id(
-                           sym, d['date'], d['reason'], 0),
-                       'attempts': []}
+                new_rec = {'symbol': sym, 'reason': d['reason'],
+                           'deciding_date': d['date'],
+                           'exit_px': d['exit_px'], 'qty': d['qty'],
+                           'booked_qty': 0.0, 'order_booked_qty': 0.0,
+                           'attempt': 0,
+                           'client_order_id': _exit_client_order_id(
+                               sym, d['date'], d['reason'], 0),
+                           'attempts': []}
+                if rec is not None:
+                    # Supersession changes the fill's label, not just
+                    # its price (issue #253 capture spec): carry the
+                    # original booked decision so the fill can be
+                    # measured against both booked prices and kept
+                    # out of the as-booked gap sample. A chain of
+                    # supersessions keeps the earliest original.
+                    new_rec['superseded'] = rec.get('superseded') or {
+                        'reason': rec['reason'],
+                        'deciding_date': rec['deciding_date'],
+                        'exit_px': rec['exit_px']}
+                rec = new_rec
                 pending[sym] = rec
             effective.append(_pending_decision(rec))
         elif rec is not None:
@@ -814,6 +826,66 @@ def _log_attempt(rec, outcome, now=None):
     rec.setdefault('attempts', []).append(
         {'ts': ts.isoformat(), 'outcome': outcome,
          'client_order_id': rec['client_order_id']})
+
+
+def _record_pending_exit_fill(state, rec, filled_qty, fill_px,
+                              now=None):
+    """Append one booked-vs-fill gap record for a pending-exit fill
+    delta (issue #253). The exit was booked at the deciding close
+    (rec['exit_px']) and fills at the next session's open; the
+    backtests assume the booked price, so the gap is the live/
+    backtest execution mismatch. Definitions per the capture spec
+    frozen on the issue Dec 19, 2026: gap = fill - booked (positive
+    is favourable for a sell), gap % denominator is the booked
+    price, realised P&L is stated on both bases. A reason-superseded
+    fill is labelled as such and also measured against the original
+    booked price, so it can be excluded from the as-booked sample.
+    Called before _book_fill (entry price still on the position);
+    the caller persists record, booking and counters in one
+    save_state, so a crash cannot record a gap without its fill or
+    book a fill without its gap."""
+    booked_px = rec['exit_px']
+    pos = state.get('positions', {}).get(rec['symbol'], {})
+    entry_px = pos.get('entry', pos.get('avg_cost'))
+    gap = fill_px - booked_px
+    record = {
+        'ts': (now or datetime.datetime.now(
+            datetime.timezone.utc)).isoformat(),
+        'symbol': rec['symbol'],
+        'branch': ('reason_superseded' if rec.get('superseded')
+                   else 'as_booked'),
+        'reason': rec['reason'],
+        'deciding_date': rec['deciding_date'],
+        'booked_px': booked_px,
+        'fill_px': fill_px,
+        'filled_qty': filled_qty,
+        'gap_per_share': gap,
+        'gap_pct': gap / booked_px if booked_px else None,
+        'gap_total': gap * filled_qty,
+        'entry_px': entry_px,
+        'realised_pnl_fill_basis': (
+            filled_qty * (fill_px - entry_px)
+            if entry_px is not None else None),
+        'realised_pnl_booked_basis': (
+            filled_qty * (booked_px - entry_px)
+            if entry_px is not None else None),
+        'client_order_id': rec['client_order_id'],
+    }
+    superseded = rec.get('superseded')
+    if superseded:
+        sup_gap = fill_px - superseded['exit_px']
+        record.update({
+            'superseded_reason': superseded['reason'],
+            'superseded_deciding_date': superseded['deciding_date'],
+            'superseded_booked_px': superseded['exit_px'],
+            'gap_vs_superseded_per_share': sup_gap,
+            'gap_vs_superseded_pct': (
+                sup_gap / superseded['exit_px']
+                if superseded['exit_px'] else None),
+            'gap_vs_superseded_total': sup_gap * filled_qty,
+        })
+    state.setdefault('pending_exit_fills', []).append(record)
+    return record
 
 
 def _find_order_by_client_id(client_order_id):
@@ -930,6 +1002,9 @@ def execute_pending_exit(symbol, now=None):
             # (e.g. timeout/crash after acceptance): book the delta
             # once. Booking and counters land in the same save_state
             # on every path below.
+            _record_pending_exit_fill(
+                state, rec, unbooked,
+                float(existing['filled_avg_price']), now)
             _book_fill(state, symbol, 'sell', unbooked,
                        float(existing['filled_avg_price']))
             rec['booked_qty'] = rec.get('booked_qty', 0.0) + unbooked
@@ -1000,6 +1075,9 @@ def execute_pending_exit(symbol, now=None):
                     'escalate': escalation_due(rec, now)}
         # Book the fill and the pending counters together; the
         # save_state on every path below persists both or neither.
+        _record_pending_exit_fill(state, rec, filled_qty,
+                                  float(res['filled_avg_price']),
+                                  now)
         _book_fill(state, symbol, 'sell', filled_qty,
                    float(res['filled_avg_price']))
         rec['booked_qty'] = rec.get('booked_qty', 0.0) + filled_qty
