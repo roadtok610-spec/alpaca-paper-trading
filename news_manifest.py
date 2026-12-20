@@ -9,9 +9,12 @@ the store" could not be told apart from "nothing happened" or
 "the analyst source was off". This module is the manifest/coverage
 slice of the news overhaul — not the deferred news-lake build.
 
-Manifest: one append-only JSONL record per ingest attempt (written
-for complete, partial, and failed runs; corrections supersede, never
-overwrite). Schema v1 fields:
+Manifest: one append-only JSONL record per build_manifest call the
+ingest path makes (written for complete, partial, and failed runs;
+corrections supersede, never overwrite). Attempt counts prior
+retained records with the same run_id, so it moves only when a
+record actually landed — a same-slot re-run after a failed manifest
+write reuses the attempt number (#252 residual 7). Schema v1 fields:
 
 - schema_version, run_id (slot + source set), attempt. The slot is
   the scheduled hourly slot (caller-supplied, else the window end
@@ -193,7 +196,20 @@ def build_manifest(*, slot_at, started_at, finished_at, status,
                    scheduled_events_checked_at=None,
                    scheduled_events_out_of_window=None,
                    watermark=None):
-    """Assemble + validate one manifest record (schema v1 above)."""
+    """Assemble + validate one manifest record (schema v1 above).
+
+    Validation (#252 residual 6 — previously construction-only):
+    source names are present and unique, every item names a listed
+    source, and the fetcher-counted per-source returned_count
+    cross-checks the item list instead of counts.returned merely
+    restating len(items). An 'ok' source itemised everything it
+    returned, so its counts must match exactly; a failed/off/
+    skipped source may have returned more than it itemised (a
+    normalize error mid-loop), never less. returned_count null =
+    unknown and is not cross-checked. A raise here surfaces on the
+    ingest path as manifest write_failed (log-and-continue), never
+    as a failed ingest.
+    """
     if status not in STATUSES:
         raise ValueError('unknown manifest status %r' % (status,))
     counts = {d: 0 for d in DISPOSITIONS}
@@ -206,6 +222,37 @@ def build_manifest(*, slot_at, started_at, finished_at, status,
     if counts['returned'] != sum(counts[d] for d in DISPOSITIONS):
         raise ValueError('manifest counts invariant broken: %r'
                          % (counts,))
+    names = [s.get('source') for s in sources]
+    if any(not n for n in names):
+        raise ValueError('manifest source record without a source '
+                         'name: %r' % (names,))
+    if len(set(names)) != len(names):
+        raise ValueError('manifest has duplicate source records: %r'
+                         % (names,))
+    per_source = {n: 0 for n in names}
+    for it in items:
+        if it.get('source') not in per_source:
+            raise ValueError('item %r names unlisted source %r'
+                             % (it.get('id'), it.get('source')))
+        per_source[it['source']] += 1
+    for s in sources:
+        returned = s.get('returned_count')
+        if returned is None:
+            continue
+        if (isinstance(returned, bool)
+                or not isinstance(returned, int) or returned < 0):
+            raise ValueError('source %r returned_count %r is not a '
+                             'non-negative int'
+                             % (s['source'], returned))
+        itemised = per_source[s['source']]
+        if s.get('outcome') == 'ok' and returned != itemised:
+            raise ValueError(
+                'source %r outcome ok but returned_count %d != %d '
+                'itemised items' % (s['source'], returned, itemised))
+        if returned < itemised:
+            raise ValueError(
+                'source %r returned_count %d < %d itemised items'
+                % (s['source'], returned, itemised))
     return {
         'schema_version': SCHEMA_VERSION,
         'run_id': make_run_id(slot_at,
