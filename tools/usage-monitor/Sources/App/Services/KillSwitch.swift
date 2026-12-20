@@ -19,10 +19,6 @@ public protocol KillSwitch {
 public struct AlertOnlyKillSwitch: KillSwitch {
     public init() {}
     public func trip(reason: String, logger: Logger) async throws {
-        logger.warning(
-            "kill switch NOT tripped (alert-only v1): \(reason). "
-            + "Trip manually; auto-trip at 95% is the settled design "
-            + "(Ben, 2026-12-19) and lands once the scoped credential exists."
-        )
+        logger.warning("kill switch NOT tripped (alert-only v1): \(reason). Trip manually; auto-trip at 95% is the settled design (Ben, 2026-12-19) and lands once the scoped credential exists.")
     }
 }
