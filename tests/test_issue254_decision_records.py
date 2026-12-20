@@ -315,11 +315,13 @@ class TestReviewBlockers(RecordsPathTestCase):
                   'note': ''}]
         effective = trade.reconcile_pending_exits(state, fresh)
         rec = state['pending_exits']['AAA']
-        self.assertEqual(rec['hold_days'], 4)
+        # Fresh hold_days=4 is dated 2026-12-16; rewound to the
+        # 2026-12-15 deciding day it is 3 (issue #263).
+        self.assertEqual(rec['hold_days'], 3)
         self.assertEqual(rec['entry_date'], '2026-12-01')
         self.assertEqual(rec['entry_px'], 100.0)
         self.assertEqual(rec['score'], 4)
-        self.assertEqual(effective[0]['hold_days'], 4)
+        self.assertEqual(effective[0]['hold_days'], 3)
         # The booked decision itself is untouched.
         self.assertEqual(rec['deciding_date'], '2026-12-15')
         self.assertEqual(rec['exit_px'], 105.0)

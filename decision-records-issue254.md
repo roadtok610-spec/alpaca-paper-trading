@@ -63,6 +63,18 @@ records, not journal prose.
   emitted yet — this slice records entries and realised exits only.
 - Append-only with no rotation bound; a bound must be named before
   this runs for months on the live host (same residual as #252).
+- Issue #263 residuals: backfilled hold_days is rewound
+  completed-bar to completed-bar (decisions and pending records
+  carry hold_completed_date; legacy records infer it from
+  date+reason, prior session for touch reasons — a legacy touch
+  decision first seen after the close infers one session
+  early), by weekday count (crypto: calendar days), so a
+  market holiday inside the span over-subtracts by one;
+  weighted fill matching keys on entry_date when the tranche
+  carries it, but tranches recorded before that stamp still match
+  on symbol+deciding_date+reason (legacy episode ambiguity), and
+  partial tranche coverage (early tranches predating #253) is
+  unmarked in the exit record.
 - Ownership per the issue: Data Engineer takes #254 after #253,
   generalising its minimal exit record; build was post-exams. This
   slice is refs-only so Data can review/extend rather than inherit

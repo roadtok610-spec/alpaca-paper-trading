@@ -547,17 +547,22 @@ def buy_shell(symbol, now=None):
         # before the outcome is known. Catalyst source/age and the
         # authorising rule-set are not visible here — recorded as
         # null (unknown), never guessed.
-        import decision_records
         # sized_notional is the pre-trade sizing decision
         # (lv['notional'], capped at $300 by the SKIP above);
         # filled_notional is what actually filled. Recording only
         # the filled figure (PR #261 review B2) made a compliant
         # sizing that filled over the cap — LDOS $303.41 —
         # inseparable from an over-cap sizing decision.
-        _emit_decision_record(lambda: decision_records.entry_record(
-            symbol, today, res['filled_qty'], filled_avg, stop,
-            lv.get('score'), lv['notional'],
-            filled_notional=res['filled_qty'] * filled_avg))
+        def _build_entry_record():
+            # Import inside the builder (issue #263): an import
+            # failure must land in _emit_decision_record's guard,
+            # not raise after save_state and misreport the fill.
+            import decision_records
+            return decision_records.entry_record(
+                symbol, today, res['filled_qty'], filled_avg, stop,
+                lv.get('score'), lv['notional'],
+                filled_notional=res['filled_qty'] * filled_avg)
+        _emit_decision_record(_build_entry_record)
         res['shell'] = shell
         if res['filled_qty'] is not None \
                 and res['filled_qty'] * filled_avg > 300:
@@ -651,17 +656,23 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
     ratchets one.
 
     Returns (decisions, updates): decisions is a list of dicts
-    {symbol, action, reason, exit_px, qty, date, hold_days, note}
-    (hold_days null = unknown, issue #254); updates maps
+    {symbol, action, reason, exit_px, qty, date, hold_days,
+    hold_completed_date, note} (hold_days null = unknown, issue
+    #254; hold_completed_date is the last completed bar's date,
+    the bar hold_days counts through — date itself is the
+    completed bar for TP5/TIME but the touch bar for
+    STOP/HOLD, issue #263); updates maps
     symbol -> {hold_days} for shell positions whose stored state
     advances this run. Pure function — no network, no state writes.
     `now` (aware UTC datetime) pins "today" for the in-progress test;
     it defaults to the current time.
     """
     decisions, updates = [], []
+    hold_completed_by_sym = {}
     for sym, pos in positions.items():
         b = bars_by_symbol.get(sym) or []
         if not b:
+            hold_completed_by_sym[sym] = None
             decisions.append({'symbol': sym, 'action': 'HOLD',
                               'reason': None, 'exit_px': None,
                               'qty': pos.get('qty', 0.0), 'date': None,
@@ -670,6 +681,8 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
             continue
         completed, _live = split_completed_bars(b, sym, now)
         decision = completed[-1] if completed else None
+        hold_completed_by_sym[sym] = (
+            _bar_date(decision) if decision is not None else None)
         touch = b[-1]
         o, l = touch['o'], touch['l']
         touch_date = _bar_date(touch)
@@ -789,6 +802,9 @@ def evaluate_exits(positions, bars_by_symbol, now=None):
                               'hold_days': hold_days,
                               'note': f'hold {hold_days}d, '
                                       f'stop ${stop:.2f}'})
+    for d in decisions:
+        d['hold_completed_date'] = hold_completed_by_sym.get(
+            d['symbol'])
     return decisions, updates
 
 
@@ -838,7 +854,81 @@ def _pending_decision(rec):
             'qty': rec['qty'] - rec.get('booked_qty', 0.0),
             'date': rec['deciding_date'],
             'hold_days': rec.get('hold_days'),
+            'hold_completed_date': rec.get('hold_completed_date'),
             'note': 'pending exit decided %s' % rec['deciding_date']}
+
+
+# Reasons decided on the last COMPLETED bar: their decision date
+# is that bar. Every other reason (STOP*/HOLD) is dated by the
+# touch bar, which may still be in progress (issue #263).
+_COMPLETED_BAR_REASONS = ('TP5', 'TIME-21', 'TIME-10')
+
+
+def _infer_hold_completed_date(date_str, reason, symbol):
+    """Last completed bar date inferred from a decision/rec date
+    + reason, for records predating hold_completed_date. Touch
+    reasons infer the prior session (weekday for stocks, calendar
+    day for crypto) — a legacy touch decision first seen after
+    the close, when the touch bar was already complete, infers
+    one session early; named residual, unavoidable from the
+    legacy fields. Returns a date or None."""
+    try:
+        day = datetime.date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return None
+    if reason in _COMPLETED_BAR_REASONS:
+        return day
+    day -= datetime.timedelta(days=1)
+    if '/' not in (symbol or ''):
+        while day.weekday() >= 5:
+            day -= datetime.timedelta(days=1)
+    return day
+
+
+def _hold_completed_date_of(date_str, reason, symbol, carried):
+    """Carried hold_completed_date if present, else inferred."""
+    try:
+        return datetime.date.fromisoformat(carried)
+    except (TypeError, ValueError):
+        return _infer_hold_completed_date(date_str, reason, symbol)
+
+
+def _deciding_day_hold_days(rec, decision):
+    """Fresh hold_days rewound to the pending record's deciding
+    day (issue #263). hold_days counts completed bars, so the
+    rewind must run completed-bar to completed-bar: decision
+    dates mix semantics (completed bar for TP5/TIME, touch bar
+    for STOP/HOLD), and subtracting weekdays between them
+    undercounts the ordinary TP5-decided -> next-session-HOLD
+    path by one and overcounts gap-decided -> same-day-TP5.
+    Both ends use the carried hold_completed_date when present
+    (evaluate_exits stamps it; new pending records persist it)
+    and infer it from date+reason only for legacy records.
+    Elapsed is counted in weekdays for stocks (crypto bars are
+    daily, so calendar days) — a market holiday inside the span
+    still over-subtracts by one, named residual: no trading
+    calendar is visible here. Never below zero; unparseable
+    dates fall back to the fresh value."""
+    hold = decision['hold_days']
+    symbol = rec.get('symbol') or decision.get('symbol')
+    start = _hold_completed_date_of(
+        rec.get('deciding_date'), rec.get('reason'), symbol,
+        rec.get('hold_completed_date'))
+    end = _hold_completed_date_of(
+        decision.get('date'), decision.get('reason'), symbol,
+        decision.get('hold_completed_date'))
+    if start is None or end is None or end <= start:
+        return hold
+    if '/' in (symbol or ''):
+        elapsed = (end - start).days
+    else:
+        elapsed = 0
+        day = start
+        while day < end:
+            day += datetime.timedelta(days=1)
+            if day.weekday() < 5:
+                elapsed += 1
+    return max(0, hold - elapsed)
 
 
 def _backfill_pending_fields(rec, decision, pos):
@@ -853,10 +943,20 @@ def _backfill_pending_fields(rec, decision, pos):
     A6 failure, for the first exits under the new code (PR #261
     review B1). Backfill only fields that are missing/None; a value
     already on the record (the deciding run's own) always wins.
+    A backfilled hold_days is rewound completed-bar to
+    completed-bar (_deciding_day_hold_days, issue #263), and the
+    record's hold_completed_date is stamped (inferred for legacy
+    records) so later reconciles need not re-infer it.
     """
+    if rec.get('hold_completed_date') is None:
+        inferred = _infer_hold_completed_date(
+            rec.get('deciding_date'), rec.get('reason'),
+            rec.get('symbol'))
+        rec['hold_completed_date'] = (
+            inferred.isoformat() if inferred else None)
     if rec.get('hold_days') is None \
             and decision.get('hold_days') is not None:
-        rec['hold_days'] = decision['hold_days']
+        rec['hold_days'] = _deciding_day_hold_days(rec, decision)
     if rec.get('entry_date') is None:
         rec['entry_date'] = pos.get('entry_date')
     if rec.get('entry_px') is None:
@@ -895,6 +995,8 @@ def reconcile_pending_exits(state, decisions):
                 new_rec = {'symbol': sym, 'reason': d['reason'],
                            'deciding_date': d['date'],
                            'hold_days': d.get('hold_days'),
+                           'hold_completed_date':
+                               d.get('hold_completed_date'),
                            'entry_date': pos.get('entry_date'),
                            'entry_px': pos.get('entry')
                            or pos.get('avg_cost'),
@@ -983,6 +1085,11 @@ def _record_pending_exit_fill(state, rec, filled_qty, fill_px,
             filled_qty * (booked_px - entry_px)
             if entry_px is not None else None),
         'client_order_id': rec['client_order_id'],
+        # Episode key (issue #263): symbol+deciding_date+reason
+        # alone lets a same-day re-entry's second exit inherit the
+        # first episode's tranches in _weighted_exit_fill_px.
+        'entry_date': rec.get('entry_date')
+        or pos.get('entry_date'),
     }
     superseded = rec.get('superseded')
     if superseded:
@@ -1071,7 +1178,7 @@ def _marginal_fill_px(rec, filled_total, filled_avg):
     return (filled_total * filled_avg - booked_value) / unbooked
 
 
-def _weighted_exit_fill_px(state, rec):
+def _weighted_exit_fill_px(state, rec, entry_date=None):
     """Quantity-weighted fill price across every booked tranche of
     this pending exit (#253 pending_exit_fills), or None if no
     tranche was recorded. The final tranche's price alone (PR #261
@@ -1079,10 +1186,22 @@ def _weighted_exit_fill_px(state, rec):
     the already_filled path passed fill_px=None outright, which
     summarize() then counted as a realised exit with no fill price.
     """
+    # entry_date is part of the match when the tranche carries it
+    # (issue #263): a same-day re-entry decided the same day for
+    # the same reason is a different episode. Tranches recorded
+    # before entry_date was stamped have none and still match on
+    # symbol+deciding_date+reason — legacy ambiguity, named: if
+    # such a tranche belonged to an earlier episode the weighted
+    # price mixes episodes, and partial tranche coverage (early
+    # tranches predating #253) is likewise unmarked in the record.
     fills = [f for f in state.get('pending_exit_fills', [])
              if f.get('symbol') == rec.get('symbol')
              and f.get('deciding_date') == rec.get('deciding_date')
              and f.get('reason') == rec.get('reason')
+             and (f.get('entry_date') is None
+                  or (entry_date or rec.get('entry_date')) is None
+                  or f.get('entry_date')
+                  == (entry_date or rec.get('entry_date')))
              and f.get('fill_px') is not None
              and f.get('filled_qty')]
     total_qty = sum(f['filled_qty'] for f in fills)
@@ -1098,11 +1217,16 @@ def _emit_exit_record(state, rec, fill_px, now=None):
     from state while they still exist. Construction runs inside
     _emit_decision_record's guard (B3), so a malformed legacy
     record warns loudly instead of blocking the pending delete."""
-    import decision_records
-
     def build():
+        # Import inside the builder (issue #263): a poisoned import
+        # must warn via the guard, not raise before the pending
+        # record delete and retry-loop a filled exit.
+        import decision_records
         pos = state.get('positions', {}).get(rec['symbol'], {})
-        weighted = _weighted_exit_fill_px(state, rec)
+        weighted = _weighted_exit_fill_px(
+            state, rec,
+            entry_date=rec.get('entry_date')
+            or pos.get('entry_date'))
         return decision_records.exit_record(
             rec['symbol'],
             rec.get('entry_date') or pos.get('entry_date'),
