@@ -28,7 +28,7 @@ jobs:
   build-test:
     name: Build + test usage-monitor
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04 # pinned: ubuntu-latest is now 26.04, unsupported by setup-swift v2 (and Swift 5.10 has no 24.04+ build)
     timeout-minutes: 30
     defaults:
       run:
@@ -63,7 +63,7 @@ jobs:
   monitor:
     name: Poll R2 usage, post to #agent-status
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04 # pinned: ubuntu-latest is now 26.04, unsupported by setup-swift v2 (and Swift 5.10 has no 24.04+ build)
     timeout-minutes: 30
     defaults:
       run:
