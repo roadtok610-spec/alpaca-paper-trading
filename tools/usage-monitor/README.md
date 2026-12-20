@@ -105,9 +105,12 @@ swift test
 
 ## Kill switch
 
-`Services/KillSwitch.swift` is an interface with an alert-only stub.
-At >=95% the monitor reports and exits 3 but trips nothing. Auto-trip
-(flip the repo-committed flag + mirrored R2 object that ingest runs
-check at startup, gated on `KILL_SWITCH_MODE=auto-trip` with its own
-narrowly-scoped credential) waits on Ben's decision. Resume is
+`Services/KillSwitch.swift` is an interface with an alert-only stub —
+the v1 stage of the settled design. Ben's 2026-12-19 guardrail
+addendum settles the direction: alerts at 50/80/95%, auto-trip at 95%.
+At >=95% v1 reports and exits 3 but trips nothing yet, because the
+narrowly-scoped credential that can only flip the flag does not exist
+until the Cloudflare account does. Next stage: auto-trip flips the
+repo-committed flag + mirrored R2 object that ingest runs check at
+startup, gated on `KILL_SWITCH_MODE=auto-trip`. Resume is
 Primary-or-Ben only.

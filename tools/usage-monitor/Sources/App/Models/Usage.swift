@@ -70,26 +70,26 @@ public enum FreeTier {
 public enum OperationClass {
     case classA, classB, free, unknown
 
-    static let classA: Set<String> = [
+    static let classAActions: Set<String> = [
         "ListBuckets", "PutBucket", "ListObjects", "PutObject", "CopyObject",
         "CompleteMultipartUpload", "CreateMultipartUpload",
         "LifecycleStorageTierTransition", "ListMultipartUploads",
         "UploadPart", "UploadPartCopy", "ListParts", "PutBucketEncryption",
         "PutBucketCors", "PutBucketLifecycleConfiguration",
     ]
-    static let classB: Set<String> = [
+    static let classBActions: Set<String> = [
         "HeadBucket", "HeadObject", "GetObject", "UsageSummary",
         "GetBucketEncryption", "GetBucketLocation", "GetBucketCors",
         "GetBucketLifecycleConfiguration",
     ]
-    static let free: Set<String> = [
+    static let freeActions: Set<String> = [
         "DeleteObject", "DeleteBucket", "AbortMultipartUpload",
     ]
 
     public static func classify(_ actionType: String) -> OperationClass {
-        if classA.contains(actionType) { return .classA }
-        if classB.contains(actionType) { return .classB }
-        if free.contains(actionType) { return .free }
+        if classAActions.contains(actionType) { return .classA }
+        if classBActions.contains(actionType) { return .classB }
+        if freeActions.contains(actionType) { return .free }
         return .unknown
     }
 }

@@ -23,11 +23,11 @@ public struct CloudflareUsageService {
         let response = try await client.post(URI(string: CloudflareGraphQL.endpoint)) { req in
             req.headers.bearerAuthorization = .init(token: apiToken)
             req.headers.contentType = .json
-            try req.content.encode(
+            req.body = ByteBuffer(data: try JSONEncoder().encode(
                 CloudflareGraphQL.Request(accountTag: accountID, start: start, end: end)
-            )
+            ))
         }
-        guard response.status == .ok else {
+        guard response.status == HTTPStatus.ok else {
             let body = response.body.map { String(buffer: $0) } ?? ""
             throw UsageMonitorError.http(status: Int(response.status.code), body: body)
         }

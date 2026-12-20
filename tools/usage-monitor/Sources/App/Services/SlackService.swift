@@ -38,7 +38,7 @@ public struct SlackService {
             req.headers.contentType = .json
             try req.content.encode(PostMessage(channel: channelID, text: text))
         }
-        guard response.status == .ok else {
+        guard response.status == HTTPStatus.ok else {
             let body = response.body.map { String(buffer: $0) } ?? ""
             throw UsageMonitorError.http(status: Int(response.status.code), body: body)
         }
