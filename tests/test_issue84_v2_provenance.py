@@ -59,6 +59,11 @@ class ProvenanceTestCase(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(
+            HERE, 'backtest-walkforward-2026-12-05-combined.md')),
+        'backtest report moved to Drive (public-repo move '
+        '2026-12-20); restore locally to run this check')
     def test_committed_report_carries_provenance_and_v2(self):
         with open(os.path.join(
                 HERE, 'backtest-walkforward-2026-12-05-combined.md')) as f:

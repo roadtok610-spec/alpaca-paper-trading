@@ -9,3 +9,8 @@ state.json
 *.log
 .DS_Store
 edgar_filings_cache.json
+
+# Backtest result artifacts live in Drive ("Alpaca backtesting
+# results"), not in this public repo (2026-12-20 move).
+backtest-*.md
+backtest-*.csv

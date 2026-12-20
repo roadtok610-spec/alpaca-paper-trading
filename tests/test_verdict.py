@@ -209,6 +209,11 @@ class TestRescoreTradesCsv(unittest.TestCase):
             self.assertEqual(v['n_closed'], 1)
             self.assertEqual(v['n_open'], 0)
 
+    @unittest.skipUnless(
+        all(os.path.exists(os.path.join(ROOT, name))
+            for name, _end, _rep in KNOWN.values()),
+        'backtest result CSVs moved to Drive (public-repo move '
+        '2026-12-20); restore locally to run this check')
     def test_real_csvs_rank_d1_above_shell_above_v1_on_realized(self):
         # Calendar-independent check: realized P&L and closed counts
         # come from the event stream alone. The calendar passed here is
