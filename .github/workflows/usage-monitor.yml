@@ -1,0 +1,113 @@
+name: Usage monitor
+
+# Ben, 2026-12-19: hourly Cloudflare R2 usage status to Slack
+# #agent-status, Swift/Vapor, run from GitHub Actions.
+# INERT until Ben creates the Cloudflare account and adds secrets:
+# the monitor job exits neutral (success + notice) while
+# CLOUDFLARE_API_TOKEN is absent, so it does not fail hourly.
+# PRs touching the package get a build/test job; CI is the compiler
+# check (no Swift toolchain on the Primary VM).
+
+"on":
+  schedule:
+    - cron: "7 * * * *" # hourly, off the top of the hour
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/usage-monitor/**"
+      - ".github/workflows/usage-monitor.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usage-monitor-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-test:
+    name: Build + test usage-monitor
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tools/usage-monitor
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "5.10"
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: tools/usage-monitor/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('tools/usage-monitor/Package.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
+
+      - name: Build
+        run: swift build
+
+      - name: Test
+        run: swift test
+
+      - name: Dry-run smoke test (fixture, no secrets)
+        run: swift run Run poll-usage --fixture Fixtures/sample-usage.json
+
+  monitor:
+    name: Poll R2 usage, post to #agent-status
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tools/usage-monitor
+    steps:
+      - name: Guard — inert until Cloudflare secrets exist
+        id: guard
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN secret not set yet — usage monitor inert (account creation is Ben-only, post 2026-12-21 exam). Exiting neutral."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out
+        if: steps.guard.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Swift
+        if: steps.guard.outputs.configured == 'true'
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "5.10"
+
+      - name: Cache SwiftPM build
+        if: steps.guard.outputs.configured == 'true'
+        uses: actions/cache@v4
+        with:
+          path: tools/usage-monitor/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('tools/usage-monitor/Package.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
+
+      - name: Poll usage and post status
+        if: steps.guard.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+        # Exit 3 at >=95% of a free-tier metric fails this step on
+        # purpose, after the alert has been posted to #agent-status.
+        run: swift run -c release Run poll-usage
