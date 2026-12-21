@@ -68,6 +68,9 @@ def check_warmup_clause(text):
 
 
 class AtrWarmupNoteTestCase(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_report_states_atr_warmup_next_to_medians(self):
         with open(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')) as f:
             problems = check_warmup_clause(f.read())

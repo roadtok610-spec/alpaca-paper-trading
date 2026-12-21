@@ -44,8 +44,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EDGAR_CACHE = os.path.join(HERE, 'edgar_filings_cache.json')
 TICKERS_URL = 'https://www.sec.gov/files/company_tickers.json'
 SUBMISSIONS_URL = 'https://data.sec.gov/submissions/CIK{cik:010d}.json'
-USER_AGENT = ('alpaca-paper-trading-bot/1.0 (research; '
-              'contact bfaraone920@gmail.com)')
+# Contact identity comes from the environment, never a committed
+# personal address (public-repo move, 2026-12-20). Set EDGAR_USER_AGENT
+# to a full UA string with a contact email for SEC fair-access.
+USER_AGENT = os.environ.get(
+    'EDGAR_USER_AGENT', 'alpaca-paper-trading-bot/1.0 (research)')
 TICKERS_TTL_DAYS = 7
 # SEC asks for <= 10 req/s; 0.12s between calls stays well under it.
 CALL_GAP_S = 0.12

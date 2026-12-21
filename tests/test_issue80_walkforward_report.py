@@ -27,6 +27,9 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class WalkforwardReportTestCase(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-walkforward-2024-2026.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_committed_report_carries_generated_verdict(self):
         with open(os.path.join(
                 HERE, 'backtest-walkforward-2024-2026.md')) as f:

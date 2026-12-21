@@ -38,6 +38,9 @@ def read(name):
 
 
 class TestSingleSourceDefaults(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_argparse_defaults_fall_through_to_function_defaults(self):
         # A plain re-run (no CLI overrides) must emit exactly the
         # default bullet the committed report carries — there is no

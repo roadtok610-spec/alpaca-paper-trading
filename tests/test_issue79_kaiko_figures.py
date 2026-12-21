@@ -77,6 +77,9 @@ def _normalized(text):
 
 
 class KaikoFiguresTestCase(unittest.TestCase):
+    @unittest.skipUnless(
+        all(os.path.exists(os.path.join(HERE, name)) for name in FILES),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_cross_checks_cite_sourced_kaiko_figures(self):
         for name in FILES:
             with open(os.path.join(HERE, name)) as f:

@@ -38,6 +38,9 @@ class TestFirstBarsCsv(unittest.TestCase):
 
 
 class TestTrueCohortSplit(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(VA_LOG),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_va_split_sums_and_late_entrant_bound(self):
         _first, closed = load_log(VA_LOG)
         split, unknown = cohort_split(closed, first_bar_years())
@@ -50,6 +53,9 @@ class TestTrueCohortSplit(unittest.TestCase):
         self.assertAlmostEqual(
             split['2016']['realised'] + late, 7653.35, places=2)
 
+    @unittest.skipUnless(
+        os.path.exists(D1_LOG),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_d1_split_sums(self):
         _first, closed = load_log(D1_LOG)
         split, unknown = cohort_split(closed, first_bar_years())
