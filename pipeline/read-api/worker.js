@@ -1,8 +1,15 @@
-// Read-only Worker in front of R2 bucket `paper-alpaca-data`.
-// Reference implementation matching openapi.yaml exactly.
-// NOT deployed. Bindings: env.BUCKET (R2), env.READ_TOKEN (secret).
+// Worker in front of R2 bucket `paper-alpaca-data`: read API plus a
+// narrow curated-write endpoint for Data's editorial briefs.
+// Bindings: env.BUCKET (R2), env.READ_TOKEN + env.WRITE_TOKEN (secrets).
 
-const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/"];
+const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/"];
+const MAX_CURATED_BYTES = 1024 * 1024; // 1 MiB
+const CURATED_CONTENT_TYPES = new Set([
+  "application/json",
+  "application/x-ndjson",
+  "text/markdown",
+  "text/plain",
+]);
 const MAX_LIST_LIMIT = 1000;
 
 function jsonError(status, code, message, extraHeaders) {
@@ -33,10 +40,10 @@ function tokenMatches(provided, expected) {
   return diff === 0;
 }
 
-function authorized(request, env) {
+function authorized(request, env, secretName = "READ_TOKEN") {
   const header = request.headers.get("authorization") || "";
   const match = header.match(/^Bearer (.+)$/i);
-  return match !== null && tokenMatches(match[1], env.READ_TOKEN);
+  return match !== null && tokenMatches(match[1], env[secretName]);
 }
 
 function prefixAllowed(key) {
@@ -190,6 +197,64 @@ async function handleLatestManifest(request, env) {
   return new Response(obj.body, { status: 200, headers });
 }
 
+async function handlePutCurated(request, env, suffix) {
+  // Fail closed: no WRITE_TOKEN secret configured -> writes disabled.
+  if (typeof env.WRITE_TOKEN !== "string" || env.WRITE_TOKEN.length === 0) {
+    return jsonError(503, "write_unavailable", "curated writes are not configured");
+  }
+  // WRITE_TOKEN only; READ_TOKEN deliberately does not authorize writes.
+  if (!authorized(request, env, "WRITE_TOKEN")) {
+    return jsonError(401, "unauthorized", "missing or incorrect write bearer token");
+  }
+  if (!suffix || suffix.includes("..") || suffix.startsWith("/") ||
+      suffix.includes("\\") || /[\u0000-\u001f\u007f]/.test(suffix)) {
+    return jsonError(400, "bad_request", "invalid curated key");
+  }
+  const key = `curated/${suffix}`;
+  const contentType = (request.headers.get("content-type") || "")
+    .split(";")[0].trim().toLowerCase();
+  if (!CURATED_CONTENT_TYPES.has(contentType)) {
+    return jsonError(415, "unsupported_media_type",
+      "content-type must be application/json, application/x-ndjson, text/markdown, or text/plain");
+  }
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > MAX_CURATED_BYTES) {
+    return jsonError(413, "payload_too_large", "curated object exceeds 1 MiB cap");
+  }
+  let body;
+  try {
+    body = await request.arrayBuffer();
+  } catch (e) {
+    return jsonError(400, "bad_request", "could not read request body");
+  }
+  if (body.byteLength === 0) {
+    return jsonError(400, "bad_request", "empty body");
+  }
+  if (body.byteLength > MAX_CURATED_BYTES) {
+    return jsonError(413, "payload_too_large", "curated object exceeds 1 MiB cap");
+  }
+  try {
+    // Create-only, atomically: conditional put with etagDoesNotMatch "*"
+    // stores only if the key is absent; R2 returns null (and stores
+    // nothing) when the precondition fails, including a concurrent
+    // writer winning the race. Corrections are new versioned keys.
+    const obj = await env.BUCKET.put(key, body, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType },
+    });
+    if (!obj) {
+      return jsonError(409, "conflict", "object already exists; write a new versioned key");
+    }
+    return new Response(JSON.stringify({
+      key,
+      etag: obj && obj.etag ? obj.etag : undefined,
+      size: body.byteLength,
+    }), { status: 201, headers: { "content-type": "application/json" } });
+  } catch (e) {
+    return jsonError(500, "internal", "storage write failed");
+  }
+}
+
 export async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -207,8 +272,20 @@ export async function handle(request, env) {
   if (!path.startsWith("/v1/")) {
     return jsonError(404, "not_found", "unknown route");
   }
+  if (path.startsWith("/v1/curated/")) {
+    if (request.method !== "PUT") {
+      return jsonError(405, "method_not_allowed", "PUT only", { allow: "PUT" });
+    }
+    let suffix;
+    try {
+      suffix = decodeURIComponent(path.slice("/v1/curated/".length));
+    } catch (e) {
+      return jsonError(400, "bad_request", "malformed percent-encoding in key");
+    }
+    return handlePutCurated(request, env, suffix);
+  }
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return jsonError(405, "method_not_allowed", "read-only API", { allow: "GET, HEAD" });
+    return jsonError(405, "method_not_allowed", "method not allowed on read routes", { allow: "GET, HEAD" });
   }
   if (!authorized(request, env)) {
     return jsonError(401, "unauthorized", "missing or incorrect bearer token");

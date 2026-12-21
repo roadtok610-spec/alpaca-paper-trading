@@ -1,24 +1,30 @@
 openapi: 3.1.0
 info:
-  title: Alpaca pipeline read API
+  title: Alpaca pipeline read API + curated write
   version: 1.0.0
   description: |
-    Read-only HTTPS API in front of the R2 bucket `paper-alpaca-data`,
+    HTTPS API in front of the R2 bucket `paper-alpaca-data`,
     served by a Cloudflare Worker bound to the bucket. Exists so agents
     can read raw/normalized objects and per-run manifests with a
     card-provisioned bearer token, without holding S3 key pairs.
 
-    Read-only by construction: only GET/HEAD exist. Only keys under
-    `raw/`, `normalized/`, and `manifests/` are served; everything
-    else is denied by default. Account usage is intentionally NOT
+    Two-token model: READ_TOKEN (agents) authorizes GET/HEAD on
+    `raw/`, `normalized/`, `manifests/`, and `curated/`. WRITE_TOKEN
+    (Data only) authorizes exactly one write route,
+    `PUT /v1/curated/{key}`, create-only under `curated/`, for
+    editorial briefs: pipeline code normalizes and narrows
+    programmatically, Data reviews the shortlist and writes back
+    curated picks. READ_TOKEN never authorizes writes, and no
+    agent token can touch `raw/` or `normalized/`. Account usage
+    is intentionally NOT
     exposed here — that comes from Cloudflare's GraphQL Analytics API
     via the separate analytics token (usage monitor).
 servers:
   - url: https://{workerHost}
     variables:
       workerHost:
-        default: alpaca-read-api.example.workers.dev
-        description: Set at deployment time; not deployed yet.
+        default: alpaca-paper-trading.roadtok610.workers.dev
+        description: Deployed Dec 21, 2026 via Workers Builds.
 security:
   - bearerAuth: []
 paths:
@@ -43,7 +49,7 @@ paths:
           Full object key, URL-encoded, e.g.
           `normalized%2F2026-12-21%2Fbrief.json`. Must start with one
           of the allowlisted prefixes `raw/`, `normalized/`,
-          `manifests/` after decoding.
+          `manifests/`, `curated/` after decoding.
         schema:
           type: string
     get:
@@ -148,7 +154,7 @@ paths:
         - name: prefix
           in: query
           required: true
-          description: Must start with `raw/`, `normalized/`, or `manifests/`.
+          description: Must start with `raw/`, `normalized/`, `manifests/`, or `curated/`.
           schema:
             type: string
           example: normalized/2026-12-21/
@@ -210,6 +216,85 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/curated/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: |
+          Key suffix under `curated/` (the prefix is added by the
+          route), URL-encoded, e.g. `2026-12-21%2Fbrief.json`.
+          Traversal, leading slash, backslash, and control
+          characters are rejected (400).
+        schema:
+          type: string
+    put:
+      summary: Write one curated object (Data editorial briefs)
+      description: |
+        Authorized by WRITE_TOKEN only; READ_TOKEN gets 401.
+        Create-only: existing key is 409, corrections are new
+        versioned keys. Body cap 1 MiB (413). Content-Type must
+        be application/json, application/x-ndjson, text/markdown,
+        or text/plain (415 otherwise). Fails closed with 503
+        when WRITE_TOKEN is not configured on the Worker.
+      security:
+        - writeBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+          application/x-ndjson:
+            schema:
+              type: string
+          text/markdown:
+            schema:
+              type: string
+          text/plain:
+            schema:
+              type: string
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CuratedCreated'
+        '400':
+          description: Invalid key or empty body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Object already exists (create-only).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Body exceeds 1 MiB cap.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '415':
+          description: Unsupported content type.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: WRITE_TOKEN not configured; writes disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -217,7 +302,14 @@ components:
       scheme: bearer
       description: |
         Worker secret READ_TOKEN, card-provisioned to agents.
-        Rotation revokes all holders of the old token.
+        Read-only. Rotation revokes all holders of the old token.
+    writeBearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Worker secret WRITE_TOKEN, held by Data only, authorizes
+        PUT /v1/curated/{key} and nothing else. Set by Ben in the
+        dashboard; unset means the write route fails closed (503).
   headers:
     ETag:
       description: R2 object ETag, quoted.
@@ -238,7 +330,7 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     PrefixDenied:
-      description: Key/prefix outside the allowlist (raw/, normalized/, manifests/).
+      description: Key/prefix outside the allowlist (raw/, normalized/, manifests/, curated/).
       content:
         application/json:
           schema:
@@ -274,8 +366,24 @@ components:
                 - range_not_satisfiable
                 - bad_request
                 - method_not_allowed
+                - conflict
+                - payload_too_large
+                - unsupported_media_type
+                - write_unavailable
+                - internal
             message:
               type: string
+    CuratedCreated:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+          example: curated/2026-12-21/brief.json
+        etag:
+          type: string
+        size:
+          type: integer
     ListPage:
       type: object
       required: [keys, truncated]

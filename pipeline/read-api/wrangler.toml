@@ -1,11 +1,19 @@
-# Template only — NOT deployed. Fill account_id at deploy time.
-# READ_TOKEN is a Worker secret: `wrangler secret put READ_TOKEN`.
-# Never put secret values in this file.
-name = "alpaca-read-api"
+# Deployed via Workers Builds (GitHub connection, root pipeline/read-api).
+# READ_TOKEN and WRITE_TOKEN are Worker secrets set in the dashboard /
+# `wrangler secret put`. Never put secret values in this file.
+# WRITE_TOKEN is set by Ben after the curated-write PR merges; until then
+# the write endpoint fails closed (503).
+name = "alpaca-paper-trading"
 main = "worker.js"
 compatibility_date = "2026-12-21"
-# account_id = "<set at deploy time>"
+workers_dev = true
+preview_urls = true
 
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "paper-alpaca-data"
+
+# Required by `wrangler preview` (Workers Builds preview command for
+# non-production branches). Intentionally empty: previews get no R2
+# binding, so a preview deployment can never touch the production bucket.
+[previews]
