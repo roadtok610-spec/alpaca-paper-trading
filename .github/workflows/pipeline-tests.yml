@@ -24,3 +24,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 -m unittest discover -s pipeline/tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node pipeline/read-api/tests/test_worker.mjs

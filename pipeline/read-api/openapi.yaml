@@ -1,0 +1,306 @@
+openapi: 3.1.0
+info:
+  title: Alpaca pipeline read API
+  version: 1.0.0
+  description: |
+    Read-only HTTPS API in front of the R2 bucket `paper-alpaca-data`,
+    served by a Cloudflare Worker bound to the bucket. Exists so agents
+    can read raw/normalized objects and per-run manifests with a
+    card-provisioned bearer token, without holding S3 key pairs.
+
+    Read-only by construction: only GET/HEAD exist. Only keys under
+    `raw/`, `normalized/`, and `manifests/` are served; everything
+    else is denied by default. Account usage is intentionally NOT
+    exposed here — that comes from Cloudflare's GraphQL Analytics API
+    via the separate analytics token (usage monitor).
+servers:
+  - url: https://{workerHost}
+    variables:
+      workerHost:
+        default: alpaca-read-api.example.workers.dev
+        description: Set at deployment time; not deployed yet.
+security:
+  - bearerAuth: []
+paths:
+  /v1/health:
+    get:
+      summary: Liveness check
+      description: Unauthenticated; reveals nothing beyond liveness.
+      security: []
+      responses:
+        '200':
+          description: Worker is up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /v1/objects/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: |
+          Full object key, URL-encoded, e.g.
+          `normalized%2F2026-12-21%2Fbrief.json`. Must start with one
+          of the allowlisted prefixes `raw/`, `normalized/`,
+          `manifests/` after decoding.
+        schema:
+          type: string
+    get:
+      summary: Fetch one object
+      parameters:
+        - name: Range
+          in: header
+          required: false
+          description: |
+            Single byte range, e.g. `bytes=0-1023` or `bytes=1024-`.
+            Suffix (`bytes=-4`) and multi-ranges are unsupported (416).
+            End is clamped to object size; start beyond EOF is 416.
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          description: |
+            ETag from a previous response (weak, list, and `*`
+            forms accepted). On match the Worker answers 304 via
+            R2 conditional get (`onlyIf.etagDoesNotMatch`) or head,
+            without reading or transferring the object body. The
+            conditional/head operation itself is still Class B.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Object body.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            application/x-ndjson:
+              schema:
+                type: string
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+        '206':
+          description: Partial content (Range satisfied).
+          headers:
+            Content-Range:
+              description: e.g. `bytes 0-1023/4096`
+              schema:
+                type: string
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not modified (If-None-Match matched).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/PrefixDenied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '416':
+          description: Range not satisfiable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    head:
+      summary: Object metadata only
+      responses:
+        '200':
+          description: Headers only, no body.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Content-Length:
+              schema:
+                type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/PrefixDenied'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/list:
+    get:
+      summary: List keys under an allowlisted prefix
+      description: |
+        Cursor-paginated. Listing is a Class A R2 operation, so
+        `limit` must be 1-1000 (400 otherwise) and a prefix is required — there
+        is no list-the-whole-bucket call.
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          description: Must start with `raw/`, `normalized/`, or `manifests/`.
+          schema:
+            type: string
+          example: normalized/2026-12-21/
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque cursor from a previous response's `next_cursor`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        '200':
+          description: One page of keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListPage'
+        '400':
+          description: Missing/invalid parameters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/PrefixDenied'
+  /v1/manifests/latest:
+    get:
+      summary: Newest per-run manifest
+      description: |
+        Convenience over list+get: resolves the lexicographically
+        greatest key under `manifests/` (keys are timestamp-prefixed
+        by construction) and returns its body. 404 if no manifest
+        exists yet.
+      responses:
+        '200':
+          description: Latest manifest body.
+          headers:
+            X-Manifest-Key:
+              description: The resolved object key.
+              schema:
+                type: string
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Worker secret READ_TOKEN, card-provisioned to agents.
+        Rotation revokes all holders of the old token.
+  headers:
+    ETag:
+      description: R2 object ETag, quoted.
+      schema:
+        type: string
+    CacheControl:
+      description: |
+        Objects are immutable once written; responses carry
+        `private, max-age=300` so agent-side caches can absorb
+        repeat reads without another Class B operation.
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: Missing or incorrect bearer token.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PrefixDenied:
+      description: Key/prefix outside the allowlist (raw/, normalized/, manifests/).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such object.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - unauthorized
+                - prefix_denied
+                - not_found
+                - range_not_satisfiable
+                - bad_request
+                - method_not_allowed
+            message:
+              type: string
+    ListPage:
+      type: object
+      required: [keys, truncated]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyEntry'
+        truncated:
+          type: boolean
+          description: True when more keys exist beyond this page.
+        next_cursor:
+          type: string
+          nullable: true
+          description: Pass as `cursor` for the next page; null when not truncated.
+    KeyEntry:
+      type: object
+      required: [key, size]
+      properties:
+        key:
+          type: string
+        size:
+          type: integer
+        etag:
+          type: string
+        uploaded:
+          type: string
+          format: date-time

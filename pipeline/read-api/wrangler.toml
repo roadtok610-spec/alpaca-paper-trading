@@ -1,0 +1,11 @@
+# Template only — NOT deployed. Fill account_id at deploy time.
+# READ_TOKEN is a Worker secret: `wrangler secret put READ_TOKEN`.
+# Never put secret values in this file.
+name = "alpaca-read-api"
+main = "worker.js"
+compatibility_date = "2026-12-21"
+# account_id = "<set at deploy time>"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "paper-alpaca-data"
