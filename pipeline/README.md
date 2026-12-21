@@ -51,7 +51,12 @@ constructor change, not a rewrite.
   for agent access to the R2 bucket `paper-alpaca-data` via
   bearer tokens. Agents cannot hold S3 key pairs; the Worker
   reads R2 natively and serves only `raw/`, `normalized/`,
-  `manifests/`, `curated/` (READ_TOKEN). One narrow write
-  route, `PUT /v1/curated/{key}` (WRITE_TOKEN, Data only,
-  create-only), carries Data's editorial briefs. Deployed
+  `manifests/`, `curated/` (READ_TOKEN). Narrow write routes
+  under `curated/` (WRITE_TOKEN, Data only): create-only PUT
+  carries Data's editorial briefs
+  (`curated/YYYY-MM-DD/brief.v<N>.json`, corrections increment
+  N; `GET /v1/curated/latest` resolves the current one), batch
+  PUT writes up to 50 objects with per-item results, and
+  DELETE (single exact key, If-Match + key-echo confirmation)
+  prunes briefs older than ~2 months / undoes mistakes. Deployed
   Dec 21, 2026 via Workers Builds. See `read-api/README.md`.
