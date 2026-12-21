@@ -1,0 +1,74 @@
+"""Batcher + manifest.
+
+Records are packed into batched objects (never per-article objects);
+a per-run manifest lists record IDs, hashes, versions, and source
+objects. Key layout pinned in PR 1 (plan Phase 1; review with Primary
+and Data):
+
+- raw/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json
+- normalized/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json
+- manifests/<YYYYMMDDTHHMMSSZ>-<run-id>.json (timestamp-prefixed, so
+  the read API's latest-manifest lookup resolves lexicographically)
+"""
+import json
+
+from .canonical import CANONICALIZER_VERSION
+from .normalize import CODE_VERSION, SCHEMA_VERSION
+
+MAX_RECORDS_PER_BATCH = 500
+MAX_BATCH_BYTES = 1024 * 1024
+MANIFEST_VERSION = "manifest/v1"
+
+
+def batch_records(records, max_records=MAX_RECORDS_PER_BATCH,
+                  max_bytes=MAX_BATCH_BYTES):
+    """Split records into batches bounded by count and JSON bytes."""
+    batches = []
+    current = []
+    current_bytes = 2  # surrounding [ ]
+    for record in records:
+        encoded = json.dumps(record, sort_keys=True).encode("utf-8")
+        size = len(encoded) + (1 if current else 0)  # comma separator
+        if current and (len(current) >= max_records
+                        or current_bytes + size > max_bytes):
+            batches.append(current)
+            current = []
+            current_bytes = 2
+            size = len(encoded)
+        current.append(record)
+        current_bytes += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+def batch_key(layer, date_str, run_id, index):
+    return "%s/%s/%s/batch-%04d.json" % (layer, date_str, run_id, index)
+
+
+def manifest_key(compact_timestamp, run_id):
+    return "manifests/%s-%s.json" % (compact_timestamp, run_id)
+
+
+def build_manifest(*, run_id, started_at, finished_at, outcome,
+                   reason, sources, objects, cap_usage, writes_attempted,
+                   near_duplicate_hints, failures, registry_version):
+    """One per-run manifest: what happened, in lookupable form."""
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "run_id": run_id,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "outcome": outcome,
+        "reason": reason,
+        "code_version": CODE_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "registry_version": registry_version,
+        "canonicalizer_version": CANONICALIZER_VERSION,
+        "sources": sources,
+        "objects": objects,
+        "cap_usage": cap_usage,
+        "writes_attempted": writes_attempted,
+        "near_duplicate_hints": near_duplicate_hints,
+        "failures": failures,
+    }

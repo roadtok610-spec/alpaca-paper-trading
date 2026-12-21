@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Google News - earnings guidance</title>
+    <link>https://news.google.com/</link>
+    <description>Duplicate items and one syndicated copy of the same story.</description>
+    <item>
+      <title>Acme Corp raises full-year guidance after strong quarter</title>
+      <link>https://publisher.example/news/acme-raises-guidance</link>
+      <guid isPermaLink="false">gn-0001-acme-guidance</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>Acme Corp lifted its full-year outlook on Monday, citing demand.</description>
+    </item>
+    <item>
+      <title>Acme Corp raises full-year guidance after strong quarter</title>
+      <link>https://publisher.example/news/acme-raises-guidance</link>
+      <guid isPermaLink="false">gn-0001-acme-guidance</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>Acme Corp lifted its full-year outlook on Monday, citing demand.</description>
+    </item>
+    <item>
+      <title>Acme Corp raises full-year guidance after strong quarter</title>
+      <link>https://syndication.example/wires/acme-raises-guidance</link>
+      <guid isPermaLink="false">gn-0001b-acme-syndicated</guid>
+      <pubDate>Mon, 21 Dec 2026 15:05:10 GMT</pubDate>
+      <description>Acme Corp lifted its full-year outlook on Monday, citing demand.</description>
+    </item>
+    <item>
+      <title>Delta Systems beats on earnings, lifts guidance</title>
+      <link>https://publisher.example/news/delta-beats</link>
+      <guid isPermaLink="false">gn-0004-delta-beats</guid>
+      <pubDate>Mon, 21 Dec 2026 15:10:00 GMT</pubDate>
+      <description>Delta Systems topped estimates and raised its outlook.</description>
+    </item>
+  </channel>
+</rss>

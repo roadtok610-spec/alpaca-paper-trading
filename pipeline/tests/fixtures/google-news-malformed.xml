@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Google News - earnings guidance</title>
+    <link>https://news.google.com/</link>
+    <description>Two malformed items and one good item. Malformed items are
+    terminal failures with a reason, never silently dropped.</description>
+    <item>
+      <title>Story with no link at all</title>
+      <guid isPermaLink="false">gn-0010-no-link</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>This item has no link element.</description>
+    </item>
+    <item>
+      <link>https://publisher.example/news/no-title</link>
+      <guid isPermaLink="false">gn-0011-no-title</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>This item has no title element.</description>
+    </item>
+    <item>
+      <title>Epsilon Ltd narrows guidance range</title>
+      <link>https://publisher.example/news/epsilon-narrows</link>
+      <guid isPermaLink="false">gn-0012-epsilon-narrows</guid>
+      <pubDate>Mon, 21 Dec 2026 15:12:00 GMT</pubDate>
+      <description>Epsilon Ltd narrowed its full-year guidance range.</description>
+    </item>
+  </channel>
+</rss>
