@@ -24,6 +24,9 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class VolatilityMediansTestCase(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_report_cites_reproducible_volatility_medians(self):
         with open(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')) as f:
             text = f.read()

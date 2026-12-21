@@ -124,6 +124,9 @@ def i101_fixtures():
 
 
 class TestIssue101Rerun178(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue101-thincap-slice.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_recorded_report_byte_identical(self):
         base, exp, dec = i101_fixtures()
         lines = i101.build_report_lines(
@@ -264,6 +267,9 @@ class TestIssue92DegradeWhy178(unittest.TestCase):
 
 
 class TestIssue92Rerun178(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_recorded_report_byte_identical(self):
         base, exp, dec, dec_gross = i92_fixtures()
         verdict, why = i92.verdict_and_why(345.72, 0.03, 1.08, 1.05)
@@ -318,6 +324,9 @@ class TestIssue92Rerun178(unittest.TestCase):
 # --- #47 RERUN rows ------------------------------------------------
 
 class TestIssue47Rerun178(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue47-dataset.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_overlap_recorded_and_flipped(self):
         self.assertIn(i47.overlap_clause(),
                       read('backtest-issue47-dataset.md'))
@@ -329,6 +338,9 @@ class TestIssue47Rerun178(unittest.TestCase):
         self.assertNotIn('776', flipped)
         self.assertNotIn('agree to the cent', flipped)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue47-dataset.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_exe_seam_checked_against_runs(self):
         empty = (('D1', {'closed': [], 'positions': {}}),
                  ('V-A', {'closed': [], 'positions': {}}))
@@ -344,6 +356,9 @@ class TestIssue47Rerun178(unittest.TestCase):
         self.assertNotIn('No position was held', line)
         self.assertNotIn('P&L is unaffected', line)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue47-dataset.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_splits_ge_clause_gated(self):
         ge = [{'symbol': 'GE', 'date': '2021-08-02', 'ratio': 8}]
         self.assertIn(i47.splits_line(ge * 101),
@@ -353,6 +368,9 @@ class TestIssue47Rerun178(unittest.TestCase):
         self.assertIn('1 splits detected', line)
         self.assertNotIn('GE 1:8', line)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue47-dataset.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_sqlite_line_gated_on_db_presence(self):
         self.assertIn(i47.sqlite_line(False),
                       read('backtest-issue47-dataset.md'))
@@ -364,6 +382,9 @@ class TestIssue47Rerun178(unittest.TestCase):
 # --- #54 flagged cross-check + scope RERUN -------------------------
 
 class TestIssue54Rerun178(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_cross_check_recorded_and_flipped(self):
         self.assertIn(i54.cross_check_line(),
                       read('backtest-issue54-crypto-spread.md'))
@@ -374,6 +395,9 @@ class TestIssue54Rerun178(unittest.TestCase):
         self.assertIn('Not all three sit below', wide)
         self.assertNotIn('All three sit below', wide)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_scope_computed_from_closed(self):
         d1 = [{'kind': 'crypto', 'sym': 'BTC/USD'}] * 40 + \
              [{'kind': 'crypto', 'sym': 'ETH/USD'}] * 40
@@ -388,6 +412,9 @@ class TestIssue54Rerun178(unittest.TestCase):
         self.assertNotIn('only two', flipped)
         self.assertNotIn('80 D1', flipped)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_source_and_caveat_recompute(self):
         self.assertIn(i54.source_line(),
                       read('backtest-issue54-crypto-spread.md'))

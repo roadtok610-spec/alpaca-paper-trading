@@ -181,6 +181,9 @@ class TestSurvivorshipCaveat(unittest.TestCase):
         self.assertTrue(headings)
         self.assertEqual(args[headings[-1]].value, '## Method notes')
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_committed_report_carries_caveat_verbatim(self):
         with open(os.path.join(
                 ROOT, 'backtest-issue92-expanded-universe.md')) as f:

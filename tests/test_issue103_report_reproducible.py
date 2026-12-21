@@ -31,6 +31,9 @@ def read(name):
 
 
 class TestScreenRuntimeBullet(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_default_bullet_matches_committed_report(self):
         self.assertIn(driver.screen_runtime_bullet(),
                       read('backtest-issue92-expanded-universe.md'))
@@ -50,6 +53,9 @@ class TestScreenRuntimeBullet(unittest.TestCase):
     def test_no_placeholder_left_in_driver(self):
         self.assertNotIn('TBD', read('backtest_issue92_expanded.py'))
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_issue101_sentence_matches_report(self):
         sentence = 'filed as follow-up issue #101, not decided here.'
         self.assertIn(sentence,

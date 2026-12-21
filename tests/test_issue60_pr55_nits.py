@@ -99,6 +99,9 @@ class TestProvenanceDocs(unittest.TestCase):
         # same gap and must be named there too (issue #60, nit 1).
         self.assertIn('backtest-issue32-costs.md:82-86', section)
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(HERE, 'backtest-issue54-crypto-spread.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_issue54_report_states_numeric_rules(self):
         text = self._read('backtest-issue54-crypto-spread.md')
         start = text.index('## Verdict')

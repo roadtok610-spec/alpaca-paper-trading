@@ -113,6 +113,9 @@ class TestCandidateCounts(unittest.TestCase):
         # deliberate one.
         self.assertEqual(flat("don't"), 'don t')
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_report_clarifies_denominator(self):
         self.assertIn(self.phrase(), flat(read(
             'backtest-issue92-expanded-universe.md')))
@@ -123,6 +126,9 @@ class TestCandidateCounts(unittest.TestCase):
         self.assertIn(self.phrase(), flat(read(
             'backtest_issue92_expanded.py')))
 
+    @unittest.skipUnless(
+        os.path.exists(os.path.join(ROOT, 'backtest-issue92-expanded-universe.md')),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_unclarified_wording_gone(self):
         _total, passed, failed, _no_bars = parse_counts(
             read('universe_smallcap.txt'))

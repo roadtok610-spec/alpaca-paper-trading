@@ -67,6 +67,9 @@ class TestStress(unittest.TestCase):
 
 
 class TestCommittedLogs(unittest.TestCase):
+    @unittest.skipUnless(
+        os.path.exists(VA_LOG),
+        'backtest result artifact moved to Drive (public-repo move 2026-12-20); restore locally to run this check')
     def test_va_log_reproduces_published_realised(self):
         _first, closed = load_log(VA_LOG)
         self.assertEqual(len(closed), 4647)
