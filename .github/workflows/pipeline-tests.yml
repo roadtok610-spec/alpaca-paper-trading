@@ -1,0 +1,26 @@
+name: Pipeline tests
+
+# Mock-R2 test layer (PR #271): runs on changes under pipeline/ so the
+# release gate's executed count (tests/ only) is untouched.
+"on":
+  push:
+    paths: ["pipeline/**", ".github/workflows/pipeline-tests.yml"]
+  pull_request:
+    paths: ["pipeline/**", ".github/workflows/pipeline-tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Pipeline mock tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m unittest discover -s pipeline/tests -v
