@@ -10,7 +10,7 @@ a merge, and never merge straight to live.
 
 ## Schedule
 
-- Cron `daily-major-release`, daily ~14:30 PT (30 minutes after market
+- Cron `daily-major-release`, daily ~14:30 PT (90 minutes after market
   close). Owner: goal `alpaca-paper-trading-bot`.
 - First release under this process: Tue Dec 8, 2026. Live HEAD at process
   start: `f5c2a37` (PR #41, merged Dec 7 — pulled the old way; from here
