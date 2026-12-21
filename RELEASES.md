@@ -10,7 +10,7 @@ a merge, and never merge straight to live.
 
 ## Schedule
 
-- Cron `daily-major-release`, daily ~13:30 PT (30 minutes after market
+- Cron `daily-major-release`, daily ~14:30 PT (90 minutes after market
   close). Owner: goal `alpaca-paper-trading-bot`.
 - First release under this process: Tue Dec 8, 2026. Live HEAD at process
   start: `f5c2a37` (PR #41, merged Dec 7 — pulled the old way; from here
@@ -68,6 +68,33 @@ done.
 All five must pass. Any failure, any headline number outside tolerance, or
 any driver that cannot run (missing cache, missing manifest) BLOCKS the
 release.
+
+**CI evidence for the unit-suite check (added 2026-12-21):**
+`release-tests.yml` fires only on `release: published` and
+`workflow_dispatch` — there is no push-triggered job for the `tests/`
+suite. Immediately after recording the gated HEAD and before writing the
+gate line, dispatch the workflow on `main` and verify the resulting run's
+`head_sha` equals the gated HEAD exactly (a dispatch certifies whatever
+`main` points at when it fires — if main moved, re-dispatch on the new
+gated HEAD or defer). Wait for completion, then cite in the gate line:
+(1) the dispatched run id, (2) `head_sha` == gated HEAD, (3) the mirrored
+`Ran N` line, and (4) the mirrored `Verdict` line (or job conclusion).
+`Ran N` alone proves collection, not pass, because the `Publish summary`
+step runs on `if: always()`. Hard cutoff (Data proposal, adopted by
+Primary Dec 21, 2026): dispatch immediately after recording the gated
+HEAD; if the run has not completed by 14:50 local (20 minutes after the
+14:30 gate start — `timeout-minutes: 15` caps execution, not queue
+time), the gate line uses the explicit author-executed fallback naming
+the run id and its queued/running status at cutoff, and the gate
+proceeds without holding open. A later completion is posted as a
+follow-up citation — run id + `Ran N` + `Verdict`/conclusion, including
+on failure/timeout — and does not change the gate figure. If dispatch
+fails, the run fails/times out, or the `Ran N`/`Verdict` lines cannot be
+read, the gate line must say so explicitly and fall back to the
+author-executed wording — never cite a run that does not match the gated
+SHA. The pipeline suite (21 tests) is counted separately from the
+`tests/` suite. No merges between dispatch and gate completion except at
+Ben's direction.
 
 Deliberately NOT in the daily gate (frozen evidence, rerun only when their
 own files change): the historical one-off drivers — issue8, issue17 trim,
@@ -136,7 +163,9 @@ PR review covers it; the daily gate covers the live system.
    - `gated <sha>` is the sole tree-identity evidence. `gated-suite` is
      the gate's own executed count on that tree — a match figure only,
      never carried forward and never a substitute for the sha (equal
-     counts cannot distinguish different trees).
+     counts cannot distinguish different trees). Evidence the count with
+     the dispatched CI run (run id + `Ran N` + `Verdict` line/conclusion)
+     — see the CI-evidence paragraph in the gate section.
    - `live-tree` must equal the gated sha, with one exception: a
      hotfix appends `| hotfix <sha> [-—–] <reason>` and `live-tree`
      then names the hotfix tree. Inequality without that field is a
@@ -148,7 +177,7 @@ PR review covers it; the daily gate covers the live system.
    - `gate <HH:MM MST>` is the measured gate-completion time, recorded
      in `releases.md` by the release job. If the exact time was not
      recorded, disclose that gap in the line — never fabricate a time.
-     Template (2026-12-16): `gate ~13:30 MST (UTC-7; live commit
+     Template (2026-12-16): `gate ~14:30 MST (UTC-7; live commit
      14:32 MST, exact gate-completion time not recorded in
      releases.md — disclosed gap, not a fabricated time)`.
    - `state.json` is always explicit, `unchanged` or `changed`; omitting
