@@ -44,3 +44,13 @@ No network, no credentials. Pipeline code developed against the
 mock should keep its R2 access behind a thin interface with the
 same method shapes, so swapping the mock for the real client is a
 constructor change, not a rewrite.
+
+## Read API (schema, not deployed)
+
+- `read-api/` — REST schema (OpenAPI 3.1) + reference Cloudflare
+  Worker for read-only agent access to the R2 bucket
+  `paper-alpaca-data` via bearer token. Agents cannot hold S3
+  key pairs; the Worker reads R2 natively and serves only
+  `raw/`, `normalized/`, `manifests/`. Design approved by Ben
+  Dec 21, 2026; deployment is a later explicit step. See
+  `read-api/README.md`.
