@@ -11,6 +11,14 @@ const CURATED_CONTENT_TYPES = new Set([
   "text/plain",
 ]);
 const MAX_LIST_LIMIT = 1000;
+const MAX_BATCH_ITEMS = 50;
+const MAX_BATCH_BYTES = 4 * 1024 * 1024; // sum of item bodies
+const MAX_LATEST_SCAN_KEYS = 10000; // list pages of 1000; retention keeps us far below
+// Brief versioning convention: curated/YYYY-MM-DD/brief.v<N>.json,
+// corrections increment N (create-only; no conditional overwrite).
+const BRIEF_KEY_RE = /^curated\/(\d{4}-\d{2}-\d{2})\/brief\.v(\d+)\.json$/;
+// Route names under curated/ that are not object keys.
+const RESERVED_CURATED_SUFFIXES = new Set(["latest", "batch"]);
 
 function jsonError(status, code, message, extraHeaders) {
   return new Response(JSON.stringify({ error: { code, message } }), {
@@ -197,6 +205,64 @@ async function handleLatestManifest(request, env) {
   return new Response(obj.body, { status: 200, headers });
 }
 
+// Shared curated-suffix validation. strict (DELETE) also rejects
+// glob characters; PUT/batch allow them as ordinary key characters.
+function curatedSuffixInvalid(suffix, strict = false) {
+  if (typeof suffix !== "string" || !suffix || suffix.includes("..") ||
+      suffix.startsWith("/") || suffix.includes("\\") ||
+      /[\u0000-\u001f\u007f]/.test(suffix) ||
+      RESERVED_CURATED_SUFFIXES.has(suffix)) {
+    return true;
+  }
+  return strict && (suffix.includes("*") || suffix.includes("?"));
+}
+
+async function handleLatestCurated(request, env) {
+  // Latest = highest brief version of the newest date, by the
+  // versioning convention (numeric version compare: v10 > v2).
+  // Non-convention keys under curated/ are ignored, so a stray
+  // object can never shadow the current brief. Scan cost: listing
+  // is Class A, one op per 1000 keys, capped at
+  // MAX_LATEST_SCAN_KEYS; ~2-month retention keeps real scans to
+  // a single page. R2 list order is not relied on.
+  let cursor;
+  let scanned = 0;
+  let best = null;
+  try {
+    do {
+      const page = await env.BUCKET.list({ prefix: "curated/", limit: 1000, cursor });
+      scanned += page.objects.length;
+      for (const o of page.objects) {
+        const m = o.key.match(BRIEF_KEY_RE);
+        if (!m) continue;
+        const candidate = { key: o.key, date: m[1], version: Number(m[2]) };
+        if (!best || candidate.date > best.date ||
+            (candidate.date === best.date && candidate.version > best.version)) {
+          best = candidate;
+        }
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+      if (cursor && scanned >= MAX_LATEST_SCAN_KEYS) {
+        return jsonError(500, "scan_limit_exceeded",
+          "curated/ scan cap exceeded; prune old briefs");
+      }
+    } while (cursor);
+    if (!best) return jsonError(404, "not_found", "no curated brief yet");
+    const obj = await env.BUCKET.get(best.key);
+    if (!obj) return jsonError(404, "not_found", "latest brief vanished");
+    const headers = objectHeaders(obj);
+    headers.set("x-curated-key", best.key);
+    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    const inm = parseIfNoneMatch(request.headers.get("if-none-match"));
+    if (inm === "*" || (Array.isArray(inm) && inm.includes(obj.etag))) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(obj.body, { status: 200, headers });
+  } catch (e) {
+    return jsonError(500, "internal", "storage read failed");
+  }
+}
+
 async function handlePutCurated(request, env, suffix) {
   // Fail closed: no WRITE_TOKEN secret configured -> writes disabled.
   if (typeof env.WRITE_TOKEN !== "string" || env.WRITE_TOKEN.length === 0) {
@@ -206,8 +272,7 @@ async function handlePutCurated(request, env, suffix) {
   if (!authorized(request, env, "WRITE_TOKEN")) {
     return jsonError(401, "unauthorized", "missing or incorrect write bearer token");
   }
-  if (!suffix || suffix.includes("..") || suffix.startsWith("/") ||
-      suffix.includes("\\") || /[\u0000-\u001f\u007f]/.test(suffix)) {
+  if (curatedSuffixInvalid(suffix)) {
     return jsonError(400, "bad_request", "invalid curated key");
   }
   const key = `curated/${suffix}`;
@@ -255,6 +320,166 @@ async function handlePutCurated(request, env, suffix) {
   }
 }
 
+async function handleBatchCurated(request, env) {
+  // Fail closed + WRITE_TOKEN only, same as single PUT.
+  if (typeof env.WRITE_TOKEN !== "string" || env.WRITE_TOKEN.length === 0) {
+    return jsonError(503, "write_unavailable", "curated writes are not configured");
+  }
+  if (!authorized(request, env, "WRITE_TOKEN")) {
+    return jsonError(401, "unauthorized", "missing or incorrect write bearer token");
+  }
+  const contentType = (request.headers.get("content-type") || "")
+    .split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") {
+    return jsonError(415, "unsupported_media_type", "batch body must be application/json");
+  }
+  let raw;
+  try {
+    raw = await request.arrayBuffer();
+  } catch (e) {
+    return jsonError(400, "bad_request", "could not read request body");
+  }
+  // Bound memory before parsing: item bodies cap at MAX_BATCH_BYTES,
+  // envelope overhead gets 1 MiB of slack.
+  if (raw.byteLength > MAX_BATCH_BYTES + MAX_CURATED_BYTES) {
+    return jsonError(413, "payload_too_large", "batch exceeds size cap");
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(raw));
+  } catch (e) {
+    return jsonError(400, "bad_request", "batch body is not valid JSON");
+  }
+  const items = payload && payload.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    return jsonError(400, "bad_request", "items must be a non-empty array");
+  }
+  if (items.length > MAX_BATCH_ITEMS) {
+    return jsonError(400, "bad_request", `batch exceeds ${MAX_BATCH_ITEMS} items`);
+  }
+  // Structural validation + total-size cap happen before any write,
+  // so a malformed envelope writes nothing. Per-item key/type/size
+  // problems are reported per item below instead.
+  const encoder = new TextEncoder();
+  let totalBytes = 0;
+  for (const item of items) {
+    if (!item || typeof item.key !== "string" || typeof item.body !== "string" ||
+        (item.content_type !== undefined && typeof item.content_type !== "string")) {
+      return jsonError(400, "bad_request",
+        "each item needs string key and body, optional string content_type");
+    }
+    totalBytes += encoder.encode(item.body).byteLength;
+  }
+  if (totalBytes > MAX_BATCH_BYTES) {
+    return jsonError(413, "payload_too_large", "batch item bodies exceed 4 MiB cap");
+  }
+
+  // Non-atomic by design: items are put sequentially, each
+  // create-only via conditional put; earlier successes stay even
+  // if later items conflict or error. Note this saves HTTP round
+  // trips only — R2 still bills one Class A put per item, so the
+  // <=80 puts/run guardrail counts batch items individually.
+  const results = [];
+  for (const item of items) {
+    const key = `curated/${item.key}`;
+    const itemType = (item.content_type || "application/json")
+      .split(";")[0].trim().toLowerCase();
+    const body = encoder.encode(item.body);
+    let error = null;
+    if (curatedSuffixInvalid(item.key)) {
+      error = { code: "bad_request", message: "invalid curated key" };
+    } else if (!CURATED_CONTENT_TYPES.has(itemType)) {
+      error = { code: "unsupported_media_type", message: "unsupported content_type" };
+    } else if (body.byteLength === 0) {
+      error = { code: "bad_request", message: "empty body" };
+    } else if (body.byteLength > MAX_CURATED_BYTES) {
+      error = { code: "payload_too_large", message: "curated object exceeds 1 MiB cap" };
+    }
+    if (error) {
+      results.push({ key, status: "error", error });
+      continue;
+    }
+    try {
+      const obj = await env.BUCKET.put(key, body, {
+        onlyIf: { etagDoesNotMatch: "*" },
+        httpMetadata: { contentType: itemType },
+      });
+      if (!obj) {
+        results.push({ key, status: "conflict",
+          error: { code: "conflict", message: "object already exists; write a new versioned key" } });
+      } else {
+        results.push({ key, status: "created",
+          etag: obj.etag ? obj.etag : undefined, size: body.byteLength });
+      }
+    } catch (e) {
+      results.push({ key, status: "error",
+        error: { code: "internal", message: "storage write failed" } });
+    }
+  }
+  const created = results.filter((r) => r.status === "created").length;
+  const conflicts = results.filter((r) => r.status === "conflict").length;
+  const errors = results.length - created - conflicts;
+  return new Response(JSON.stringify({ results, created, conflicts, errors }), {
+    status: created === results.length ? 200 : 207,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function handleDeleteCurated(request, env, suffix) {
+  // Fail closed: no WRITE_TOKEN secret configured -> deletes disabled.
+  if (typeof env.WRITE_TOKEN !== "string" || env.WRITE_TOKEN.length === 0) {
+    return jsonError(503, "write_unavailable", "curated writes are not configured");
+  }
+  // WRITE_TOKEN only; READ_TOKEN deliberately does not authorize deletes.
+  if (!authorized(request, env, "WRITE_TOKEN")) {
+    return jsonError(401, "unauthorized", "missing or incorrect write bearer token");
+  }
+  // Single exact key only: no prefix/glob/bulk delete.
+  if (curatedSuffixInvalid(suffix, true)) {
+    return jsonError(400, "bad_request", "invalid curated key");
+  }
+  const key = `curated/${suffix}`;
+  let head;
+  try {
+    head = await env.BUCKET.head(key);
+  } catch (e) {
+    return jsonError(500, "internal", "storage read failed");
+  }
+  if (!head) return jsonError(404, "not_found", "no such object");
+
+  // Two independent confirmations, both required:
+  // 1. If-Match must carry the object's current etag, proving the
+  //    caller read this exact object (not just guessed a key).
+  const ifMatch = request.headers.get("if-match");
+  if (!ifMatch) {
+    return jsonError(428, "precondition_required",
+      "If-Match header with the object's current etag is required");
+  }
+  const presentedEtag = ifMatch.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
+  if (presentedEtag !== head.etag) {
+    return jsonError(412, "precondition_failed", "If-Match etag does not match current object");
+  }
+  // 2. X-Confirm-Delete must echo the full key exactly.
+  const confirm = request.headers.get("x-confirm-delete");
+  if (!confirm) {
+    return jsonError(428, "precondition_required",
+      "X-Confirm-Delete header echoing the full key is required");
+  }
+  if (confirm !== key) {
+    return jsonError(412, "precondition_failed", "X-Confirm-Delete does not match the key");
+  }
+
+  try {
+    await env.BUCKET.delete(key);
+  } catch (e) {
+    return jsonError(500, "internal", "storage delete failed");
+  }
+  return new Response(JSON.stringify({ deleted: key, etag: head.etag }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 export async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -272,9 +497,24 @@ export async function handle(request, env) {
   if (!path.startsWith("/v1/")) {
     return jsonError(404, "not_found", "unknown route");
   }
-  if (path.startsWith("/v1/curated/")) {
+  if (path === "/v1/curated/latest") {
+    if (request.method !== "GET") {
+      return jsonError(405, "method_not_allowed", "GET only", { allow: "GET" });
+    }
+    if (!authorized(request, env)) {
+      return jsonError(401, "unauthorized", "missing or incorrect bearer token");
+    }
+    return handleLatestCurated(request, env);
+  }
+  if (path === "/v1/curated/batch") {
     if (request.method !== "PUT") {
       return jsonError(405, "method_not_allowed", "PUT only", { allow: "PUT" });
+    }
+    return handleBatchCurated(request, env);
+  }
+  if (path.startsWith("/v1/curated/")) {
+    if (request.method !== "PUT" && request.method !== "DELETE") {
+      return jsonError(405, "method_not_allowed", "PUT or DELETE only", { allow: "PUT, DELETE" });
     }
     let suffix;
     try {
@@ -282,7 +522,9 @@ export async function handle(request, env) {
     } catch (e) {
       return jsonError(400, "bad_request", "malformed percent-encoding in key");
     }
-    return handlePutCurated(request, env, suffix);
+    return request.method === "PUT"
+      ? handlePutCurated(request, env, suffix)
+      : handleDeleteCurated(request, env, suffix);
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
     return jsonError(405, "method_not_allowed", "method not allowed on read routes", { allow: "GET, HEAD" });

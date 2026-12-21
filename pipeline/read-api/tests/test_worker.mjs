@@ -43,14 +43,20 @@ const BUCKET = {
     });
     return { key, etag, size: text.length };
   },
+  async delete(key) {
+    store.delete(key);
+  },
   async list({ prefix, limit, cursor }) {
     if (cursor === "bogus") throw new Error("invalid cursor");
-    const objects = [...store.entries()]
+    const all = [...store.entries()]
       .filter(([k]) => k.startsWith(prefix))
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .slice(0, limit)
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const start = cursor ? Number(cursor) : 0;
+    const objects = all
+      .slice(start, start + limit)
       .map(([key, o]) => ({ key, size: o.size, etag: o.etag, uploaded: new Date(0) }));
-    return { objects, truncated: false, cursor: undefined };
+    const truncated = start + limit < all.length;
+    return { objects, truncated, cursor: truncated ? String(start + limit) : undefined };
   },
 };
 
@@ -226,9 +232,212 @@ r = await handle(req("/v1/curated/2026-12-21/brief2.json",
 assert.equal(r.status, 503, "unset WRITE_TOKEN -> 503 fail-closed");
 assert.ok(!store.has("curated/2026-12-21/brief2.json"), "nothing written when unconfigured");
 
-// Non-PUT on curated route -> 405
+// Non-PUT/DELETE on curated route -> 405
 r = await handle(req("/v1/curated/2026-12-21/brief.json", { headers: auth }), env);
 assert.equal(r.status, 405, "GET curated route -> 405");
+assert.equal(r.headers.get("allow"), "PUT, DELETE");
+
+// Curated delete endpoint: two confirmations, single exact key.
+// Seed a brief to delete plus a bystander that must survive.
+const delWrite = { authorization: "Bearer write-token", "content-type": "application/json" };
+r = await handle(req("/v1/curated/2026-10-01/old-brief.json",
+  { method: "PUT", headers: delWrite, body: '{"picks":["old"]}' }), env);
+assert.equal(r.status, 201, "seed brief to delete");
+const delEtag = (await r.json()).etag;
+const delPath = "/v1/curated/2026-10-01/old-brief.json";
+const delKey = "curated/2026-10-01/old-brief.json";
+const delAuth = { authorization: "Bearer write-token" };
+const goodConfirm = { ...delAuth, "if-match": `"${delEtag}"`, "x-confirm-delete": delKey };
+
+// READ_TOKEN / no token must not authorize deletes
+r = await handle(req(delPath, { method: "DELETE", headers: { ...auth, "if-match": `"${delEtag}"`, "x-confirm-delete": delKey } }), env);
+assert.equal(r.status, 401, "read token rejected for delete");
+r = await handle(req(delPath, { method: "DELETE", headers: { "if-match": `"${delEtag}"`, "x-confirm-delete": delKey } }), env);
+assert.equal(r.status, 401, "no token rejected for delete");
+assert.ok(store.has(delKey), "unauthorized deletes remove nothing");
+
+// Missing / mismatched If-Match
+r = await handle(req(delPath, { method: "DELETE", headers: { ...delAuth, "x-confirm-delete": delKey } }), env);
+assert.equal(r.status, 428, "missing If-Match -> 428");
+assert.equal((await r.json()).error.code, "precondition_required");
+r = await handle(req(delPath, { method: "DELETE", headers: { ...delAuth, "if-match": '"wrong-etag"', "x-confirm-delete": delKey } }), env);
+assert.equal(r.status, 412, "mismatched If-Match -> 412");
+r = await handle(req(delPath, { method: "DELETE", headers: { ...delAuth, "if-match": "*", "x-confirm-delete": delKey } }), env);
+assert.equal(r.status, 412, "If-Match * is not a read proof -> 412");
+assert.ok(store.has(delKey), "failed If-Match removes nothing");
+
+// Missing / mismatched confirm header
+r = await handle(req(delPath, { method: "DELETE", headers: { ...delAuth, "if-match": `"${delEtag}"` } }), env);
+assert.equal(r.status, 428, "missing X-Confirm-Delete -> 428");
+r = await handle(req(delPath, { method: "DELETE", headers: { ...delAuth, "if-match": `"${delEtag}"`, "x-confirm-delete": "curated/2026-10-01/other.json" } }), env);
+assert.equal(r.status, 412, "mismatched X-Confirm-Delete -> 412");
+assert.ok(store.has(delKey), "failed confirm removes nothing");
+
+// Nonexistent key -> 404; traversal/glob -> 400, no escape
+r = await handle(req("/v1/curated/2026-10-01/nope.json",
+  { method: "DELETE", headers: { ...delAuth, "if-match": '"x"', "x-confirm-delete": "curated/2026-10-01/nope.json" } }), env);
+assert.equal(r.status, 404, "nonexistent key -> 404");
+r = await handle(req("/v1/curated/..%2Fraw%2Fevil.json",
+  { method: "DELETE", headers: { ...delAuth, "if-match": '"x"', "x-confirm-delete": "curated/../raw/evil.json" } }), env);
+assert.equal(r.status, 400, "traversal delete -> 400");
+r = await handle(req("/v1/curated/2026-10-01%2F*",
+  { method: "DELETE", headers: { ...delAuth, "if-match": '"x"', "x-confirm-delete": "curated/2026-10-01/*" } }), env);
+assert.equal(r.status, 400, "glob delete -> 400");
+r = await handle(req("/v1/curated/%E0%A4%A", { method: "DELETE", headers: delAuth }), env);
+assert.equal(r.status, 400, "malformed encoding delete -> 400");
+
+// Unset WRITE_TOKEN fails closed
+r = await handle(req(delPath, { method: "DELETE", headers: goodConfirm }), envNoWrite);
+assert.equal(r.status, 503, "unset WRITE_TOKEN delete -> 503 fail-closed");
+assert.ok(store.has(delKey), "unconfigured delete removes nothing");
+
+// Happy path: 200 with deleted key + etag, object gone, others untouched
+const bystanderBefore = store.get("curated/2026-12-21/brief.json");
+r = await handle(req(delPath, { method: "DELETE", headers: goodConfirm }), env);
+assert.equal(r.status, 200, "delete happy path");
+const deleted = await r.json();
+assert.equal(deleted.deleted, delKey);
+assert.equal(deleted.etag, delEtag);
+assert.ok(!store.has(delKey), "object actually gone after delete");
+assert.equal(store.get("curated/2026-12-21/brief.json"), bystanderBefore,
+  "other keys untouched by delete");
+r = await handle(req("/v1/objects/curated%2F2026-10-01%2Fold-brief.json", { headers: auth }), env);
+assert.equal(r.status, 404, "deleted brief no longer readable");
+r = await handle(req(delPath, { method: "DELETE", headers: goodConfirm }), env);
+assert.equal(r.status, 404, "second delete of same key -> 404");
+
+// Latest-brief pointer + versioning convention
+// curated/YYYY-MM-DD/brief.v<N>.json; corrections increment N.
+// Non-convention keys (brief.json above) never count as latest.
+r = await handle(req("/v1/curated/latest", { headers: auth }), env);
+assert.equal(r.status, 404, "no convention brief yet -> 404");
+r = await handle(req("/v1/curated/latest"), env);
+assert.equal(r.status, 401, "latest without token -> 401");
+r = await handle(req("/v1/curated/latest",
+  { headers: { authorization: "Bearer write-token" } }), env);
+assert.equal(r.status, 401, "write token does not authorize latest read");
+r = await handle(req("/v1/curated/latest", { method: "HEAD", headers: auth }), env);
+assert.equal(r.status, 405, "HEAD latest -> 405");
+assert.equal(r.headers.get("allow"), "GET");
+
+// Reserved route names are not writable/deletable keys: the
+// routes shadow them (405), and batch items may not use them.
+r = await handle(req("/v1/curated/latest",
+  { method: "PUT", headers: writeAuth, body: "{}" }), env);
+assert.equal(r.status, 405, "PUT curated/latest is the latest route -> 405");
+r = await handle(req("/v1/curated/batch",
+  { method: "DELETE", headers: delAuth }), env);
+assert.equal(r.status, 405, "DELETE curated/batch is the batch route -> 405");
+assert.ok(!store.has("curated/latest") && !store.has("curated/batch"),
+  "reserved keys never stored");
+
+for (const [path, body] of [
+  ["/v1/curated/2026-12-20/brief.v99.json", '{"day":"20","v":99}'],
+  ["/v1/curated/2026-12-21/brief.v2.json", '{"day":"21","v":2}'],
+  ["/v1/curated/2026-12-21/brief.v10.json", '{"day":"21","v":10}'],
+]) {
+  r = await handle(req(path, { method: "PUT", headers: writeAuth, body }), env);
+  assert.equal(r.status, 201, `seed ${path}`);
+}
+r = await handle(req("/v1/curated/latest", { headers: auth }), env);
+assert.equal(r.status, 200, "latest happy path");
+assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-21/brief.v10.json",
+  "latest = highest numeric version of newest date (v10 > v2, date beats v99)");
+assert.equal(await r.text(), '{"day":"21","v":10}');
+const latestEtag = r.headers.get("etag");
+r = await handle(req("/v1/curated/latest",
+  { headers: { ...auth, "if-none-match": latestEtag } }), env);
+assert.equal(r.status, 304, "latest If-None-Match -> 304");
+assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-21/brief.v10.json");
+
+r = await handle(req("/v1/curated/2026-12-22/brief.v1.json",
+  { method: "PUT", headers: writeAuth, body: '{"day":"22","v":1}' }), env);
+assert.equal(r.status, 201, "seed newer date v1");
+r = await handle(req("/v1/curated/latest", { headers: auth }), env);
+assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-22/brief.v1.json",
+  "newer date wins regardless of version");
+
+// Batch write
+const batchAuth = { authorization: "Bearer write-token", "content-type": "application/json" };
+const batch = (items, headers = batchAuth, envOverride = env) =>
+  handle(req("/v1/curated/batch",
+    { method: "PUT", headers, body: JSON.stringify({ items }) }), envOverride);
+
+r = await batch([
+  { key: "2026-12-21/entries/a.json", body: '{"a":1}' },
+  { key: "2026-12-21/entries/b.md", content_type: "text/markdown", body: "# b" },
+]);
+assert.equal(r.status, 200, "batch all created -> 200");
+let batchBody = await r.json();
+assert.deepEqual(batchBody.results.map((x) => x.status), ["created", "created"]);
+assert.equal(batchBody.created, 2);
+assert.ok(batchBody.results[0].etag, "batch result carries etag");
+assert.equal(store.get("curated/2026-12-21/entries/b.md").httpMetadata.contentType,
+  "text/markdown");
+
+// Mixed batch: conflict + created + bad key + bad type -> 207, non-atomic
+r = await batch([
+  { key: "2026-12-21/entries/a.json", body: '{"a":2}' },
+  { key: "2026-12-21/entries/c.json", body: '{"c":1}' },
+  { key: "../raw/evil.json", body: "{}" },
+  { key: "2026-12-21/entries/d.bin", content_type: "application/octet-stream", body: "zz" },
+  { key: "2026-12-21/entries/e.json", body: "" },
+]);
+assert.equal(r.status, 207, "mixed batch -> 207");
+batchBody = await r.json();
+assert.deepEqual(batchBody.results.map((x) => x.status),
+  ["conflict", "created", "error", "error", "error"]);
+assert.deepEqual([batchBody.created, batchBody.conflicts, batchBody.errors], [1, 1, 3]);
+assert.ok(store.has("curated/2026-12-21/entries/c.json"),
+  "non-atomic: created item stays despite sibling failures");
+assert.equal(store.get("curated/2026-12-21/entries/a.json").body, '{"a":1}',
+  "conflict item not overwritten");
+assert.ok(!store.has("raw/evil.json"), "batch traversal cannot escape curated/");
+
+// Duplicate key within one batch: first wins, second conflicts
+r = await batch([
+  { key: "2026-12-21/entries/dup.json", body: '{"n":1}' },
+  { key: "2026-12-21/entries/dup.json", body: '{"n":2}' },
+]);
+assert.equal(r.status, 207, "duplicate-in-batch -> 207");
+assert.deepEqual((await r.json()).results.map((x) => x.status), ["created", "conflict"]);
+assert.equal(store.get("curated/2026-12-21/entries/dup.json").body, '{"n":1}');
+
+// Batch auth: read token / no token -> 401, unset WRITE_TOKEN -> 503
+r = await batch([{ key: "x.json", body: "{}" }],
+  { ...auth, "content-type": "application/json" });
+assert.equal(r.status, 401, "read token rejected for batch");
+r = await batch([{ key: "x.json", body: "{}" }], { "content-type": "application/json" });
+assert.equal(r.status, 401, "no token rejected for batch");
+r = await batch([{ key: "2026-12-21/entries/never.json", body: "{}" }],
+  batchAuth, envNoWrite);
+assert.equal(r.status, 503, "unset WRITE_TOKEN batch -> 503 fail-closed");
+assert.ok(!store.has("curated/2026-12-21/entries/never.json"),
+  "nothing written when unconfigured");
+r = await handle(req("/v1/curated/batch", { headers: auth }), env);
+assert.equal(r.status, 405, "GET batch -> 405");
 assert.equal(r.headers.get("allow"), "PUT");
+
+// Batch envelope validation writes nothing
+r = await handle(req("/v1/curated/batch",
+  { method: "PUT", headers: batchAuth, body: "not json" }), env);
+assert.equal(r.status, 400, "malformed batch JSON -> 400");
+r = await batch([]);
+assert.equal(r.status, 400, "empty items -> 400");
+r = await batch(Array.from({ length: 51 },
+  (_, i) => ({ key: `2026-12-21/many/${i}.json`, body: "{}" })));
+assert.equal(r.status, 400, "51 items -> 400 over item cap");
+assert.ok(!store.has("curated/2026-12-21/many/0.json"),
+  "over-cap batch writes nothing");
+r = await batch(Array.from({ length: 5 },
+  (_, i) => ({ key: `2026-12-21/heavy/${i}.json`, body: "x".repeat(900 * 1024) })));
+assert.equal(r.status, 413, "item bodies over 4 MiB total -> 413");
+assert.ok(!store.has("curated/2026-12-21/heavy/0.json"),
+  "over-size batch writes nothing");
+r = await batch([{ key: "2026-12-21/entries/big.json", body: "x".repeat(1024 * 1024 + 1) }]);
+assert.equal(r.status, 207, "single oversize item -> per-item error");
+batchBody = await r.json();
+assert.equal(batchBody.results[0].status, "error");
+assert.equal(batchBody.results[0].error.code, "payload_too_large");
 
 console.log("test_worker.mjs: all assertions passed");
