@@ -27,6 +27,22 @@ const BUCKET = {
   async head(key) {
     return store.get(key) || null;
   },
+  async put(key, body, opts) {
+    // R2 conditional put: failed precondition returns null, stores nothing.
+    // Check-and-set is synchronous here, mirroring R2's atomicity.
+    const cond = opts && opts.onlyIf && opts.onlyIf.etagDoesNotMatch;
+    if (cond !== undefined) {
+      const existing = store.get(key);
+      if (existing && (cond === "*" || cond === existing.etag)) return null;
+    }
+    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    const etag = `etag-${store.size + 1}`;
+    store.set(key, {
+      body: text, etag, size: text.length,
+      httpMetadata: (opts && opts.httpMetadata) || {},
+    });
+    return { key, etag, size: text.length };
+  },
   async list({ prefix, limit, cursor }) {
     if (cursor === "bogus") throw new Error("invalid cursor");
     const objects = [...store.entries()]
@@ -38,7 +54,7 @@ const BUCKET = {
   },
 };
 
-const env = { BUCKET, READ_TOKEN: "test-token" };
+const env = { BUCKET, READ_TOKEN: "test-token", WRITE_TOKEN: "write-token" };
 const auth = { authorization: "Bearer test-token" };
 const req = (path, init = {}) =>
   new Request(`https://example.workers.dev${path}`, init);
@@ -136,5 +152,83 @@ assert.equal(r.status, 200, "lowercase bearer accepted");
 r = await handle(req("/v1/list?prefix=manifests/", { method: "HEAD", headers: auth }), env);
 assert.equal(r.status, 405, "HEAD /v1/list -> 405");
 assert.equal(r.headers.get("allow"), "GET");
+
+// Curated write endpoint
+const writeAuth = { authorization: "Bearer write-token", "content-type": "application/json" };
+r = await handle(req("/v1/curated/2026-12-21/brief.json",
+  { method: "PUT", headers: writeAuth, body: '{"picks":[]}' }), env);
+assert.equal(r.status, 201, "curated write happy path");
+const created = await r.json();
+assert.equal(created.key, "curated/2026-12-21/brief.json");
+assert.ok(created.etag, "201 carries etag");
+assert.equal(created.size, 12);
+
+// Written brief is readable via read token (curated/ allowlisted)
+r = await handle(req("/v1/objects/curated%2F2026-12-21%2Fbrief.json", { headers: auth }), env);
+assert.equal(r.status, 200, "curated readable with READ_TOKEN");
+assert.equal(await r.text(), '{"picks":[]}');
+r = await handle(req("/v1/list?prefix=curated/", { headers: auth }), env);
+assert.equal(r.status, 200, "curated listable");
+
+// READ_TOKEN must not authorize writes
+r = await handle(req("/v1/curated/2026-12-21/other.json",
+  { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: "{}" }), env);
+assert.equal(r.status, 401, "read token rejected for write");
+r = await handle(req("/v1/curated/2026-12-21/other.json",
+  { method: "PUT", headers: { "content-type": "application/json" }, body: "{}" }), env);
+assert.equal(r.status, 401, "no token rejected for write");
+
+// Create-only: overwrite -> 409
+r = await handle(req("/v1/curated/2026-12-21/brief.json",
+  { method: "PUT", headers: writeAuth, body: '{"picks":[1]}' }), env);
+assert.equal(r.status, 409, "overwrite -> 409");
+assert.equal((await r.json()).error.code, "conflict");
+
+// Create-only under concurrency: two simultaneous PUTs to a fresh key,
+// exactly one wins (201), the loser gets 409 via conditional-put null,
+// and the stored body is the winner's (Data BLOCK B1 race).
+const raceKey = "/v1/curated/2026-12-21/race.json";
+const raceResults = await Promise.all([
+  handle(req(raceKey, { method: "PUT", headers: writeAuth, body: '{"writer":"a"}' }), env),
+  handle(req(raceKey, { method: "PUT", headers: writeAuth, body: '{"writer":"b"}' }), env),
+]);
+assert.deepEqual(raceResults.map((x) => x.status).sort(), [201, 409],
+  "concurrent create: one 201, one 409");
+const raceStored = store.get("curated/2026-12-21/race.json").body;
+assert.ok(raceStored === '{"writer":"a"}' || raceStored === '{"writer":"b"}',
+  "stored body is a single writer's, not overwritten after 201");
+r = await handle(req(raceKey, { method: "PUT", headers: writeAuth, body: '{"writer":"c"}' }), env);
+assert.equal(r.status, 409, "post-race overwrite -> 409");
+assert.equal(store.get("curated/2026-12-21/race.json").body, raceStored,
+  "losing writes never modify stored body");
+
+// Oversize -> 413, bad content-type -> 415
+r = await handle(req("/v1/curated/big.json",
+  { method: "PUT", headers: writeAuth, body: "x".repeat(1024 * 1024 + 1) }), env);
+assert.equal(r.status, 413, "oversize -> 413");
+r = await handle(req("/v1/curated/x.bin",
+  { method: "PUT", headers: { authorization: "Bearer write-token", "content-type": "application/octet-stream" }, body: "zz" }), env);
+assert.equal(r.status, 415, "bad content-type -> 415");
+
+// Traversal / malformed encoding -> 400, cannot escape curated/
+r = await handle(req("/v1/curated/..%2Fraw%2Fevil.json",
+  { method: "PUT", headers: writeAuth, body: "{}" }), env);
+assert.equal(r.status, 400, "traversal -> 400");
+assert.ok(!store.has("raw/evil.json"), "no escape from curated/");
+r = await handle(req("/v1/curated/%E0%A4%A",
+  { method: "PUT", headers: writeAuth, body: "{}" }), env);
+assert.equal(r.status, 400, "malformed encoding -> 400");
+
+// Unset WRITE_TOKEN fails closed even with a presented token
+const envNoWrite = { BUCKET, READ_TOKEN: "test-token" };
+r = await handle(req("/v1/curated/2026-12-21/brief2.json",
+  { method: "PUT", headers: writeAuth, body: "{}" }), envNoWrite);
+assert.equal(r.status, 503, "unset WRITE_TOKEN -> 503 fail-closed");
+assert.ok(!store.has("curated/2026-12-21/brief2.json"), "nothing written when unconfigured");
+
+// Non-PUT on curated route -> 405
+r = await handle(req("/v1/curated/2026-12-21/brief.json", { headers: auth }), env);
+assert.equal(r.status, 405, "GET curated route -> 405");
+assert.equal(r.headers.get("allow"), "PUT");
 
 console.log("test_worker.mjs: all assertions passed");
