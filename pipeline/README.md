@@ -18,7 +18,8 @@ storage class only.
   before any Cloudflare account exists:
   - **Attempts-counting caps:** post-auth Put failures count as
     Class A attempts; auth-style failures are unbilled. Class A =
-    writes, Class B = reads.
+    writes/lists (put/list), Class B = reads (get/head), deletes
+    are free.
   - **Storage-class guard:** Standard only; Infrequent Access is
     rejected (it breaks the $0 rule at design volume).
   - **Byte accounting:** exact stored bytes / object count, shaped
