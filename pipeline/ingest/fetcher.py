@@ -116,10 +116,17 @@ class _HostLease:
 
 
 def fetch_feed(url, transport, *, conditional_state=None, timeout=10,
-               max_attempts=3, sleep=time.sleep):
-    """GET a feed with conditional requests and bounded retries."""
+               max_attempts=3, sleep=time.sleep, extra_headers=None):
+    """GET a feed with conditional requests and bounded retries.
+
+    extra_headers carries per-source headers (e.g. API auth read from
+    the environment by the caller). Values are never logged here:
+    error messages name the URL and status only.
+    """
     headers = {"User-Agent": "alpaca-paper-trading-news-ingest/1.0",
                "Accept": "application/rss+xml, application/xml, text/xml"}
+    if extra_headers:
+        headers.update(extra_headers)
     headers.update(conditional_headers(
         (conditional_state or {}).get(url)))
     last_error = None

@@ -15,6 +15,7 @@ record_id/content_hash mismatch in the manifests, not linked here.
 Both land with scheduled runs (Phase 4).
 """
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -41,6 +42,7 @@ from .fetcher import (
     min_interval_seconds,
     update_conditional_state,
 )
+from .alpaca_news import parse_alpaca_news
 from .edgar import parse_atom
 from .normalize import (
     build_normalized_record,
@@ -158,7 +160,8 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
 def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
-               deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None):
+               deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
+               environ=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
@@ -220,9 +223,32 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         all_raw = []
         all_normalized = []
         last_fetch_at = None
+        environ = os.environ if environ is None else environ
         for entry in enabled:
             guard.check()
             url = feed_url(entry)
+            extra_headers = None
+            if entry["family"] == "alpaca-news":
+                # Auth values come from the environment under the
+                # secret NAMES in the registry (Ben sets the repo
+                # secrets; the workflow maps them to env in the
+                # enablement PR). Missing/blank fails closed BEFORE
+                # any fetch; values never enter the report/manifest.
+                key_name = entry.get("api_key_secret_name") or ""
+                secret_name = entry.get("api_secret_secret_name") or ""
+                key_value = environ.get(key_name) or ""
+                secret_value = environ.get(secret_name) or ""
+                if not key_value.strip() or not secret_value.strip():
+                    raise _RunFailed(
+                        "missing_credentials",
+                        "alpaca-news env %s/%s not set; refusing to "
+                        "poll unauthenticated"
+                        % (key_name or "?", secret_name or "?"))
+                extra_headers = {
+                    "Accept": "application/json",
+                    "APCA-API-KEY-ID": key_value,
+                    "APCA-API-SECRET-KEY": secret_value,
+                }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
             if last_fetch_at is not None:
@@ -234,7 +260,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             with limiter.acquire(entry["host"]):
                 result = fetch_feed(url, transport,
                                     conditional_state=conditional_state,
-                                    sleep=sleep)
+                                    sleep=sleep,
+                                    extra_headers=extra_headers)
             last_fetch_at = time.monotonic()
             update_conditional_state(conditional_state, url, result)
             if result.not_modified:
@@ -253,7 +280,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 })
                 continue
             try:
-                if entry["kind"] == "atom":
+                if entry["kind"] == "alpaca-json":
+                    parsed = parse_alpaca_news(result.body)
+                elif entry["kind"] == "atom":
                     parsed = parse_atom(result.body, entry["family"])
                 elif entry["kind"] == "rss":
                     parsed = parse_rss(result.body, entry["family"])
@@ -297,6 +326,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 "failures": source_failures,
                 "record_ids": [r["record_id"] for r in records],
                 "content_hashes": [r["content_hash"] for r in records],
+                "next_page_token_present":
+                    parsed.next_page_token_present,
             })
         guard.check()
         for layer, recs in (("raw", all_raw),

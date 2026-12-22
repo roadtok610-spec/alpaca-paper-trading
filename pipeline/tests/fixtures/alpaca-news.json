@@ -1,0 +1,36 @@
+{
+  "_comment": "Synthetic fixture shaped like Alpaca News API GET /v1beta1/news. Fictional articles; never captured live.",
+  "news": [
+    {
+      "id": 900000001,
+      "headline": "Acme Corp raises full-year guidance",
+      "summary": "Acme Corp lifted its outlook after stronger demand.",
+      "author": "Example Wire",
+      "created_at": "2026-12-22T06:15:00Z",
+      "updated_at": "2026-12-22T06:20:00Z",
+      "url": "https://example.invalid/news/acme-guidance",
+      "source": "example-wire",
+      "symbols": ["ACME", "ACME", "BETA"]
+    },
+    {
+      "id": 900000002,
+      "headline": "Beta Industries names new chief executive",
+      "summary": "",
+      "author": "",
+      "created_at": "2026-12-22T05:40:00Z",
+      "updated_at": "2026-12-22T05:40:00Z",
+      "url": "https://example.invalid/news/beta-ceo",
+      "source": "example-wire",
+      "symbols": ["BETA", 42, ""]
+    },
+    {
+      "id": 900000003,
+      "headline": "Gamma Holdings item without a link",
+      "summary": "Missing url on purpose: terminal failure, not dropped.",
+      "created_at": "2026-12-22T05:10:00Z",
+      "source": "example-wire",
+      "symbols": ["GAMMA"]
+    }
+  ],
+  "next_page_token": "synthetic-page-token"
+}

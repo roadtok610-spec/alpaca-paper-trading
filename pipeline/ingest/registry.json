@@ -148,6 +148,20 @@
       "rate_limit_per_minute": 4,
       "reconciliation": "enumerable",
       "terms_status": "pending-user-agent-contact"
+    },
+    {
+      "enabled": false,
+      "family": "alpaca-news",
+      "host": "data.alpaca.markets",
+      "id": "alpaca-news",
+      "kind": "alpaca-json",
+      "limit": 50,
+      "max_concurrent": 1,
+      "notes": "Registered disabled (plan Phase 5b, source protocol steps 1-3: register, fixture, parser). Parallel ingest only; the live trading path is untouched. Never polled until Ben enables it AND sets repo secrets whose names are recorded here as api_key_secret_name/api_secret_secret_name (names only, values read from the environment at run time; missing env fails the run closed before any fetch). Article id is the identity; one 50-item page per poll, next_page_token presence surfaced in the report, so reconciliation is enumerable, not deterministic. Known gaps: no crypto coverage, partial analyst-action coverage (DATA.md).",
+      "poll_interval_minutes": 15,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "enumerable",
+      "terms_status": "pending-credential-wiring"
     }
   ],
   "version": "registry/v1"
