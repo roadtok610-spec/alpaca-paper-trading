@@ -88,6 +88,21 @@ call, one gated PR at a time (implementation plan, Drive).
   `next_page_token_present` in the source report, never silent.
   Parallel ingest only — the live trading path is untouched. Known
   gaps: no crypto coverage, partial analyst-action coverage.
+- Outlet RSS (Phase 6a dormant prep): CNBC Finance, MarketWatch Top
+  Stories, and Benzinga registered **disabled**, each its own family
+  (record_id is outlet-level) with an explicit registry `feed_url`
+  (https, host must match the declared rate-limit host, no
+  credentials/fragment). Nothing polls them: registry validation
+  rejects enabling an outlet until feed existence/terms/host
+  tolerance are verified and recorded as `terms_status: verified`
+  (source protocol step 2), and enablement stays Ben's call.
+  Statistical-only reconciliation. Outlet items carry no `<source>`
+  element, so outlet name/url are stamped from the registry into
+  provenance when the item lacks them (item-level `<source>` is never
+  overwritten). Benzinga category tags are not mapped to tickers at
+  ingest — that is an enablement-review decision. MarketWatch
+  MarketPulse/real-time-headlines are reported stale since mid-2025
+  and are deliberately not registered.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
   hash).

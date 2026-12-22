@@ -1,0 +1,203 @@
+"""Tests for outlet RSS dormant prep (plan Phase 6a, protocol 1-3).
+
+CNBC / MarketWatch / Benzinga are registered DISABLED. Nothing polls
+them: enabling requires terms/host-tolerance verification recorded as
+terms_status="verified" (protocol step 2), enforced in registry
+validation, plus Ben's enablement go-ahead. Fixture is synthetic,
+never captured live. Each outlet is its own family so record_id is
+outlet-level (guid collisions across outlets cannot merge records).
+"""
+import copy
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+
+from pipeline.ingest.registry import (  # noqa: E402
+    OUTLET_FAMILIES,
+    RegistryError,
+    enabled_sources,
+    feed_url,
+    load_registry,
+    validate_registry,
+)
+from pipeline.ingest.rss import parse_rss  # noqa: E402
+from pipeline.ingest.run import (  # noqa: E402
+    run_ingest,
+    stamp_outlet_provenance,
+)
+
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "fixtures")
+
+EXPECTED = {
+    "cnbc-finance": (
+        "cnbc", "www.cnbc.com",
+        "https://www.cnbc.com/id/10000664/device/rss/rss.html"),
+    "marketwatch-top-stories": (
+        "marketwatch", "feeds.content.dowjones.io",
+        "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
+    "benzinga-top-stories": (
+        "benzinga", "www.benzinga.com",
+        "https://www.benzinga.com/feed"),
+}
+
+
+def fixture_bytes(name):
+    with open(os.path.join(FIXTURES, name), "rb") as fh:
+        return fh.read()
+
+
+class OutletRegistryTestCase(unittest.TestCase):
+    def setUp(self):
+        self.registry = load_registry()
+        self.outlets = [s for s in self.registry["sources"]
+                        if s["family"] in OUTLET_FAMILIES]
+
+    def test_outlets_registered_disabled(self):
+        self.assertEqual(sorted(s["id"] for s in self.outlets),
+                         sorted(EXPECTED))
+        for source in self.outlets:
+            family, host, url = EXPECTED[source["id"]]
+            self.assertFalse(source["enabled"])
+            self.assertEqual(source["family"], family)
+            self.assertEqual(source["kind"], "rss")
+            self.assertEqual(source["host"], host)
+            self.assertEqual(source["feed_url"], url)
+            self.assertEqual(feed_url(source), url)
+            self.assertEqual(source["reconciliation"],
+                             "statistical-only")
+            self.assertEqual(source["terms_status"],
+                             "pending-verification")
+            self.assertTrue(source["outlet_name"].strip())
+            self.assertTrue(source["outlet_url"].startswith("https://"))
+        enabled = enabled_sources(self.registry)
+        self.assertEqual([s["id"] for s in enabled],
+                         ["google-news-earnings-guidance"])
+
+    def test_enabling_without_terms_verification_rejected(self):
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "cnbc-finance":
+                source["enabled"] = True
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
+    def test_enabling_with_terms_verified_passes(self):
+        ok = copy.deepcopy(self.registry)
+        for source in ok["sources"]:
+            if source["id"] == "cnbc-finance":
+                source["enabled"] = True
+                source["terms_status"] = "verified"
+        validate_registry(ok)  # no raise
+
+    def test_feed_url_host_mismatch_rejected(self):
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "benzinga-top-stories":
+                source["feed_url"] = "https://evil.example/feed"
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
+    def test_non_https_or_credentialed_feed_url_rejected(self):
+        for url in ("http://www.benzinga.com/feed",
+                    "https://user:pass@www.benzinga.com/feed",
+                    "https://www.benzinga.com/feed#frag"):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "benzinga-top-stories":
+                    source["feed_url"] = url
+            with self.assertRaises(RegistryError, msg=url):
+                validate_registry(bad)
+
+    def test_missing_feed_url_or_outlet_name_rejected(self):
+        for field in ("feed_url", "outlet_name", "outlet_url"):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "marketwatch-top-stories":
+                    del source[field]
+            with self.assertRaises(RegistryError, msg=field):
+                validate_registry(bad)
+
+    def test_outlet_kind_must_be_rss(self):
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "cnbc-finance":
+                source["kind"] = "atom"
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
+
+class OutletParseTestCase(unittest.TestCase):
+    def test_fixture_golden(self):
+        result = parse_rss(fixture_bytes("outlet-rss.xml"), "cnbc")
+        self.assertEqual(len(result.records), 2)
+        first, second = result.records
+        self.assertEqual(first.source_native_id, "outlet-0001-acme")
+        self.assertEqual(first.title,
+                         "Acme shares climb after guidance raise")
+        # Permalink guid is the identity when that is what feed gives.
+        self.assertEqual(second.source_native_id, second.link)
+        # Outlet items carry no <source>; provenance is stamped from
+        # the registry at run time (see dispatch test), not invented
+        # by the parser.
+        self.assertEqual(first.source_name, "")
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.failures[0]["field"], "link")
+        self.assertTrue(result.failures[0]["terminal"])
+
+
+class _FixtureTransport:
+    def __init__(self, body):
+        self.body = body
+        self.urls = []
+
+    def get(self, url, headers, timeout):
+        self.urls.append(url)
+        return 200, {}, self.body
+
+
+class OutletRunDispatchTestCase(unittest.TestCase):
+    def test_run_dispatches_outlet_rss_dry_run(self):
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = source["id"] == "cnbc-finance"
+            if source["id"] == "cnbc-finance":
+                source["terms_status"] = "verified"
+        validate_registry(registry)
+        transport = _FixtureTransport(fixture_bytes("outlet-rss.xml"))
+        report = run_ingest(registry=registry, transport=transport,
+                            sleep=lambda _s: None)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["sources"][0]["source"],
+                         "cnbc-finance")
+        self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(transport.urls, [EXPECTED["cnbc-finance"][2]])
+        self.assertEqual(report["manifest"]["sources"][0]["family"],
+                         "cnbc")
+
+    def test_registry_outlet_identity_stamped_when_no_source_element(self):
+        entry = [s for s in load_registry()["sources"]
+                 if s["id"] == "cnbc-finance"][0]
+        parsed = parse_rss(fixture_bytes("outlet-rss.xml"), "cnbc")
+        stamp_outlet_provenance(parsed.records, entry)
+        for record in parsed.records:
+            self.assertEqual(record.source_name, entry["outlet_name"])
+            self.assertEqual(record.source_url, entry["outlet_url"])
+        # An item-level <source> (Google News shape) is never
+        # overwritten by a registry fallback.
+        parsed.records[0].source_name = "Item Outlet"
+        stamp_outlet_provenance(parsed.records, entry)
+        self.assertEqual(parsed.records[0].source_name, "Item Outlet")
+        # Entries without outlet identity (Google News) stamp nothing.
+        google = enabled_sources(load_registry())[0]
+        parsed.records[1].source_name = ""
+        stamp_outlet_provenance(parsed.records, google)
+        self.assertEqual(parsed.records[1].source_name, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
