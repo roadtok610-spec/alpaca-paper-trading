@@ -78,7 +78,8 @@ class GoldenRecordTestCase(unittest.TestCase):
     def test_date_only_precision_preserved(self):
         record = build_normalized_record(
             basic_item(1), source="google-news", feed_url=FEED_URL,
-            fetched_at=FETCHED_AT, registry_version="registry/v1")
+            fetched_at=FETCHED_AT, registry_version="registry/v1",
+            source_id="google-news-earnings-guidance")
         self.assertEqual(record["published_at_raw"], "2026-12-21")
         self.assertEqual(record["published_at_precision"], "date")
 
@@ -89,7 +90,8 @@ class GoldenRecordTestCase(unittest.TestCase):
     def test_version_linking(self):
         first = build_normalized_record(
             basic_item(0), source="google-news", feed_url=FEED_URL,
-            fetched_at=FETCHED_AT, registry_version="registry/v1")
+            fetched_at=FETCHED_AT, registry_version="registry/v1",
+            source_id="google-news-earnings-guidance")
         with open(os.path.join(FIXTURES, "google-news-edited.xml"),
                   "rb") as fh:
             edited = parse_rss(fh.read(), "google-news").records[0]
@@ -100,7 +102,7 @@ class GoldenRecordTestCase(unittest.TestCase):
             previous_version={
                 "content_hash": first["content_hash"],
                 "fetched_at": first["fetched_at"],
-            })
+            }, source_id="google-news-earnings-guidance")
         # Same identity, new version: never a silent refresh.
         self.assertEqual(second["record_id"], first["record_id"])
         self.assertEqual(second["version"], 2)
@@ -134,7 +136,66 @@ class RawObservationTestCase(unittest.TestCase):
                          build_normalized_record(
                              basic_item(0), source="google-news",
                              feed_url=FEED_URL, fetched_at=FETCHED_AT,
-                             registry_version="registry/v1")["record_id"])
+                             registry_version="registry/v1",
+                             source_id="google-news-earnings-guidance"
+                             )["record_id"])
+
+
+class SourceIdRequiredTestCase(unittest.TestCase):
+    """PR 2 (Data nit on PR #276): source_id is a required kwarg —
+    a blank attribution must be impossible, not a silent default."""
+
+    def test_normalized_requires_source_id(self):
+        with self.assertRaises(TypeError):
+            build_normalized_record(
+                basic_item(0), source="google-news", feed_url=FEED_URL,
+                fetched_at=FETCHED_AT, registry_version="registry/v1")
+
+    def test_raw_requires_source_id(self):
+        with self.assertRaises(TypeError):
+            build_raw_observation(
+                basic_item(0), source="google-news", feed_url=FEED_URL,
+                fetched_at=FETCHED_AT)
+
+    def test_empty_source_id_rejected(self):
+        with self.assertRaises(ValueError):
+            build_normalized_record(
+                basic_item(0), source="google-news", feed_url=FEED_URL,
+                fetched_at=FETCHED_AT, registry_version="registry/v1",
+                source_id="")
+        with self.assertRaises(ValueError):
+            build_raw_observation(
+                basic_item(0), source="google-news", feed_url=FEED_URL,
+                fetched_at=FETCHED_AT, source_id="  ")
+
+
+class MalformedLinkRawRetentionTestCase(unittest.TestCase):
+    """PR 2 (Data nit): raw retains the malformed link verbatim so a
+    later canonicalizer fix can replay it; normalized still excludes
+    it (terminal failure in run.py)."""
+
+    def test_raw_keeps_malformed_link_verbatim(self):
+        item = basic_item(0)
+        item.link = "https://publisher.example:99999/news/bad"
+        raw = build_raw_observation(
+            item, source="google-news", feed_url=FEED_URL,
+            fetched_at=FETCHED_AT,
+            source_id="google-news-earnings-guidance")
+        self.assertEqual(raw["link"],
+                         "https://publisher.example:99999/news/bad")
+        self.assertIsNone(raw["record_id"])
+        self.assertTrue(raw["malformed_link"])
+        self.assertEqual(raw["source_id"],
+                         "google-news-earnings-guidance")
+        self.assertEqual(raw["title"], item.title)
+
+    def test_valid_raw_not_flagged_malformed(self):
+        raw = build_raw_observation(
+            basic_item(0), source="google-news", feed_url=FEED_URL,
+            fetched_at=FETCHED_AT,
+            source_id="google-news-earnings-guidance")
+        self.assertFalse(raw["malformed_link"])
+        self.assertIsNotNone(raw["record_id"])
 
 
 if __name__ == "__main__":

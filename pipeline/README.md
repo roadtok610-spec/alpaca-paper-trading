@@ -77,8 +77,14 @@ call, one gated PR at a time (implementation plan, Drive).
   via two queries of one family = one record); the registry
   `source_id` and the outlet name/url from the feed `<source>`
   element are stamped in provenance (normalized) and as fields (raw).
-  Malformed links (bad port/host) are terminal per-item failures;
-  canonicalization strips userinfo and brackets IPv6 hosts. The
+  Malformed links (bad port/host) are terminal per-item failures for
+  the normalized layer, but the raw layer retains them verbatim
+  (`malformed_link: true`, `record_id: null`) and the failure record
+  carries the structured `raw_link` + `source_id`, so a later
+  canonicalizer fix can replay them. `source_id` is a required
+  argument everywhere attribution is stamped — blank attribution is
+  impossible. Canonicalization strips userinfo and brackets IPv6
+  hosts. The
   per-run manifest ledger foots: its `cap_usage`/`objects` include
   the manifest put itself, and `finished_at` is the real finish
   time.
@@ -86,7 +92,10 @@ call, one gated PR at a time (implementation plan, Drive).
   manifest. Key layout pinned in PR 1:
   `raw/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json`,
   `normalized/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json`,
-  `manifests/<YYYYMMDDTHHMMSSZ>-<run-id>.json`.
+  `manifests/<YYYYMMDDTHHMMSSZ>-<run-id>.json`. The date partition
+  is the **UTC** day, intentionally: an evening run in Vancouver
+  lands under the next UTC date, and shadow/daily counts bucket the
+  same way — never diff a UTC day against a local day.
 - `caps.py` — settled per-run caps enforced pre-request with
   reserve-before-request counting (≤100 Class A, ≤80 Put, ≤500
   Class B, ≤50 MB per run; 120s in-run runtime guard). A counter

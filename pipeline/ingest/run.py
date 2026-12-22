@@ -62,7 +62,7 @@ def _iso_z(moment):
 
 
 def apply_observations(prior_by_id, observations, *, source, feed_url,
-                       fetched_at, registry_version, source_id=""):
+                       fetched_at, registry_version, source_id):
     """Dedupe + version-link observations against prior records.
 
     Same identity + same content hash -> exact duplicate (counted,
@@ -90,6 +90,10 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
                 "item_index": index,
                 "reason": "malformed_link",
                 "detail": str(exc),
+                # Structured retention (PR 2): the verbatim link and
+                # its registry attribution, not only a detail string.
+                "raw_link": observation.link,
+                "source_id": source_id,
                 "guid": observation.guid,
                 "terminal": True,
             })
@@ -140,7 +144,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     never a copy of started_at.
     """
     clock = clock or (lambda: datetime.now(timezone.utc))
-    now = now or clock()
+    # Date partitions bucket by UTC day, intentionally (Data pin on
+    # the Phase 1 exit gate): a Dec 21 evening run in Vancouver
+    # lands under raw/<Dec 22 UTC>/. Convert before deriving the
+    # partition/run-id stamps so a non-UTC `now` cannot bucket by
+    # local day.
+    now = (now or clock()).astimezone(timezone.utc)
     started_at = _iso_z(now)
     compact = now.strftime("%Y%m%dT%H%M%SZ")
     date_str = now.strftime("%Y-%m-%d")
@@ -220,19 +229,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     feed_url=url, fetched_at=fetched_at,
                     registry_version=registry["version"],
                     source_id=entry["id"])
-            # Raw keeps every valid observation verbatim (duplicates
-            # included); malformed-link items are terminal failures
-            # above and enter neither layer.
-            from .canonical import InvalidUrlError, canonicalize_url
-            raw_obs = []
-            for obs in parsed.records:
-                try:
-                    canonicalize_url(obs.link)
-                except InvalidUrlError:
-                    continue
-                raw_obs.append(build_raw_observation(
+            # Raw keeps every parsed observation verbatim (duplicates
+            # and malformed-link items included, the latter flagged
+            # malformed_link with record_id=None); normalized above
+            # excludes malformed links as terminal failures.
+            raw_obs = [
+                build_raw_observation(
                     obs, source=entry["family"], feed_url=url,
-                    fetched_at=fetched_at, source_id=entry["id"]))
+                    fetched_at=fetched_at, source_id=entry["id"])
+                for obs in parsed.records]
             all_raw.extend(raw_obs)
             all_normalized.extend(records)
             hints_all.extend(hints)
