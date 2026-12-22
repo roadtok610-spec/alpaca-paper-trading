@@ -73,6 +73,15 @@ call, one gated PR at a time (implementation plan, Drive).
   hash).
 - `normalize.py` — structural normalization only (`normalized/v1`);
   published-at precision preserved (date-only is never upgraded).
+  `source` is the family and `record_id` is family-level (same story
+  via two queries of one family = one record); the registry
+  `source_id` and the outlet name/url from the feed `<source>`
+  element are stamped in provenance (normalized) and as fields (raw).
+  Malformed links (bad port/host) are terminal per-item failures;
+  canonicalization strips userinfo and brackets IPv6 hosts. The
+  per-run manifest ledger foots: its `cap_usage`/`objects` include
+  the manifest put itself, and `finished_at` is the real finish
+  time.
 - `batcher.py` — batched objects (never per-article) + per-run
   manifest. Key layout pinned in PR 1:
   `raw/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json`,

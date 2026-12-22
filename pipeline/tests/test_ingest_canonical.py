@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 from pipeline.ingest.canonical import (  # noqa: E402
     CANONICALIZER_VERSION,
+    InvalidUrlError,
     CONTENT_HASH_VERSION,
     canonicalize_url,
     content_hash,
@@ -66,6 +67,29 @@ class CanonicalizeUrlTestCase(unittest.TestCase):
         b = canonicalize_url(
             "https://publisher.example/a?utm_source=bing&x=1")
         self.assertEqual(a, b)
+
+    def test_strips_userinfo(self):
+        self.assertEqual(
+            canonicalize_url(
+                "https://user:pass@publisher.example/news/acme"),
+            "https://publisher.example/news/acme")
+
+    def test_ipv6_host_keeps_brackets(self):
+        self.assertEqual(
+            canonicalize_url("https://[2001:db8::1]:8443/a"),
+            "https://[2001:db8::1]:8443/a")
+        self.assertEqual(
+            canonicalize_url("https://[2001:db8::1]/a"),
+            "https://[2001:db8::1]/a")
+
+    def test_malformed_links_raise_invalid_url(self):
+        for bad in ("https://publisher.example:99999/a",
+                    "https://publisher.example:notaport/a",
+                    "https:///no-host",
+                    "not-a-url",
+                    "ftp://publisher.example/a"):
+            with self.assertRaises(InvalidUrlError, msg=bad):
+                canonicalize_url(bad)
 
     def test_version_constant(self):
         self.assertEqual(CANONICALIZER_VERSION, "canonicalizer/v1")

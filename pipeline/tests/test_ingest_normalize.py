@@ -37,7 +37,8 @@ class GoldenRecordTestCase(unittest.TestCase):
     def test_golden_normalized_record(self):
         record = build_normalized_record(
             basic_item(0), source="google-news", feed_url=FEED_URL,
-            fetched_at=FETCHED_AT, registry_version="registry/v1")
+            fetched_at=FETCHED_AT, registry_version="registry/v1",
+            source_id="google-news-earnings-guidance")
         self.assertEqual(record, {
             "record_id":
                 "789a42f647b7a2e1f755f19015a6fa847e65b0a42ccab92cccc7984862"
@@ -66,6 +67,9 @@ class GoldenRecordTestCase(unittest.TestCase):
             "code_version": "ingest/v1",
             "tickers": [],
             "provenance": {
+                "source_id": "google-news-earnings-guidance",
+                "outlet_name": "Publisher Example",
+                "outlet_url": "https://publisher.example/",
                 "feed_url": FEED_URL,
                 "feed_item_guid": "gn-0001-acme-guidance",
             },
@@ -112,8 +116,14 @@ class RawObservationTestCase(unittest.TestCase):
     def test_raw_observation_keeps_raw_fields(self):
         raw = build_raw_observation(
             basic_item(0), source="google-news", feed_url=FEED_URL,
-            fetched_at=FETCHED_AT)
+            fetched_at=FETCHED_AT,
+            source_id="google-news-earnings-guidance")
         self.assertEqual(raw["source"], "google-news")
+        # Registry attribution + outlet provenance survive to raw.
+        self.assertEqual(raw["source_id"],
+                         "google-news-earnings-guidance")
+        self.assertEqual(raw["outlet_name"], "Publisher Example")
+        self.assertEqual(raw["outlet_url"], "https://publisher.example/")
         self.assertEqual(raw["source_native_id"], "gn-0001-acme-guidance")
         self.assertEqual(raw["fetched_at"], FETCHED_AT)
         self.assertEqual(raw["feed_url"], FEED_URL)

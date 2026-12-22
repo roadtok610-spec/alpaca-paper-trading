@@ -62,20 +62,38 @@ def _iso_z(moment):
 
 
 def apply_observations(prior_by_id, observations, *, source, feed_url,
-                       fetched_at, registry_version):
+                       fetched_at, registry_version, source_id=""):
     """Dedupe + version-link observations against prior records.
 
     Same identity + same content hash -> exact duplicate (counted,
-    skipped). Same identity + changed hash -> new linked version.
-    Returns (records, duplicates, near_duplicate_hints). Hints are
-    evidence only and never suppress records.
+    skipped). Same identity + changed hash -> new linked version. A
+    malformed link is a terminal per-item failure with a reason, never
+    a run-killing exception. Returns (records, duplicates,
+    near_duplicate_hints, failures). Hints are evidence only and never
+    suppress records.
     """
-    from .canonical import canonicalize_url, content_hash, record_id
+    from .canonical import (
+        InvalidUrlError,
+        canonicalize_url,
+        content_hash,
+        record_id,
+    )
 
     records = []
     duplicates = 0
-    for observation in observations:
-        canonical_url = canonicalize_url(observation.link)
+    failures = []
+    for index, observation in enumerate(observations):
+        try:
+            canonical_url = canonicalize_url(observation.link)
+        except InvalidUrlError as exc:
+            failures.append({
+                "item_index": index,
+                "reason": "malformed_link",
+                "detail": str(exc),
+                "guid": observation.guid,
+                "terminal": True,
+            })
+            continue
         digest = content_hash(observation.title, observation.description)
         rid = record_id(source, observation.source_native_id,
                         canonical_url)
@@ -93,7 +111,8 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
         record = build_normalized_record(
             observation, source=source, feed_url=feed_url,
             fetched_at=fetched_at, registry_version=registry_version,
-            version=version, previous_version=previous)
+            version=version, previous_version=previous,
+            source_id=source_id)
         records.append(record)
         prior_by_id[rid] = record
     hints = []
@@ -107,15 +126,21 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
             hints.append({"type": "shared_content_hash",
                           "content_hash": digest,
                           "record_ids": record_ids})
-    return records, duplicates, hints
+    return records, duplicates, hints, failures
 
 
 def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
-               deadline_seconds=RUNTIME_SECONDS, caps=None):
-    """Run one ingest tick; return the run report dict."""
-    now = now or datetime.now(timezone.utc)
+               deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None):
+    """Run one ingest tick; return the run report dict.
+
+    `now` pins the run start (tests, replay); `clock` supplies the
+    real finish time so finished_at is when the run actually ended,
+    never a copy of started_at.
+    """
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    now = now or clock()
     started_at = _iso_z(now)
     compact = now.strftime("%Y%m%dT%H%M%SZ")
     date_str = now.strftime("%Y-%m-%d")
@@ -189,17 +214,30 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 parsed = parse_rss(result.body, entry["family"])
             except FeedParseError as exc:
                 raise _RunFailed("feed_parse_error", str(exc))
-            records, duplicates, hints = apply_observations(
-                prior_by_id, parsed.records, source=entry["family"],
-                feed_url=url, fetched_at=fetched_at,
-                registry_version=registry["version"])
-            raw_obs = [build_raw_observation(
-                obs, source=entry["family"], feed_url=url,
-                fetched_at=fetched_at) for obs in parsed.records]
+            records, duplicates, hints, link_failures = \
+                apply_observations(
+                    prior_by_id, parsed.records, source=entry["family"],
+                    feed_url=url, fetched_at=fetched_at,
+                    registry_version=registry["version"],
+                    source_id=entry["id"])
+            # Raw keeps every valid observation verbatim (duplicates
+            # included); malformed-link items are terminal failures
+            # above and enter neither layer.
+            from .canonical import InvalidUrlError, canonicalize_url
+            raw_obs = []
+            for obs in parsed.records:
+                try:
+                    canonicalize_url(obs.link)
+                except InvalidUrlError:
+                    continue
+                raw_obs.append(build_raw_observation(
+                    obs, source=entry["family"], feed_url=url,
+                    fetched_at=fetched_at, source_id=entry["id"]))
             all_raw.extend(raw_obs)
             all_normalized.extend(records)
             hints_all.extend(hints)
-            failures.extend(parsed.failures)
+            source_failures = parsed.failures + link_failures
+            failures.extend(source_failures)
             sources_report.append({
                 "source": entry["id"],
                 "family": entry["family"],
@@ -208,7 +246,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 "items_seen": len(parsed.records) + len(parsed.failures),
                 "records": len(records),
                 "duplicates": duplicates,
-                "failures": parsed.failures,
+                "failures": source_failures,
                 "record_ids": [r["record_id"] for r in records],
                 "content_hashes": [r["content_hash"] for r in records],
             })
@@ -223,17 +261,41 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 writer.put(key, body, content_type="application/json")
                 objects.append({"key": key, "size": len(body),
                                 "records": len(batch), "layer": layer})
-        finished_at = _iso_z(now)
+        finished_at = _iso_z(clock())
         manifest_key_value = manifest_key(compact, run_id)
-        manifest = build_manifest(
-            run_id=run_id, started_at=started_at,
-            finished_at=finished_at, outcome="success", reason=None,
-            sources=sources_report, objects=list(objects),
-            cap_usage=caps.usage(),
-            writes_attempted=writer.writes_attempted,
-            near_duplicate_hints=hints_all, failures=failures,
-            registry_version=registry["version"])
-        body = json.dumps(manifest, sort_keys=True).encode("utf-8")
+        # The manifest ledger must foot: its cap_usage and objects
+        # include the manifest put itself. The manifest's own size is
+        # part of that ledger, so iterate to a fixed point — build
+        # with the projected reservation (current usage + 1 Class A /
+        # 1 Put / manifest bytes) until the serialized size is stable.
+        # writer.put then reserves exactly the projected amounts, so
+        # manifest cap_usage == final report cap_usage. A cap refusal
+        # at put still fails closed with nothing recorded.
+        base_usage = caps.usage()
+        manifest_size = 0
+        for _attempt in range(10):
+            projected = dict(base_usage)
+            projected["class_a_attempts"] += 1
+            projected["put_attempts"] += 1
+            projected["bytes_written"] += manifest_size
+            manifest = build_manifest(
+                run_id=run_id, started_at=started_at,
+                finished_at=finished_at, outcome="success", reason=None,
+                sources=sources_report,
+                objects=list(objects) + [{
+                    "key": manifest_key_value, "size": manifest_size,
+                    "records": 0, "layer": "manifest"}],
+                cap_usage=projected,
+                writes_attempted=writer.writes_attempted,
+                near_duplicate_hints=hints_all, failures=failures,
+                registry_version=registry["version"])
+            body = json.dumps(manifest, sort_keys=True).encode("utf-8")
+            if len(body) == manifest_size:
+                break
+            manifest_size = len(body)
+        else:
+            raise _RunFailed("manifest_size_unstable",
+                             "manifest size did not converge")
         writer.put(manifest_key_value, body,
                    content_type="application/json")
         objects.append({"key": manifest_key_value, "size": len(body),
@@ -269,7 +331,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     return {
         "run_id": run_id,
         "started_at": started_at,
-        "finished_at": _iso_z(now),
+        "finished_at": (manifest["finished_at"] if manifest
+                        else _iso_z(clock())),
         "outcome": outcome,
         "reason": reason,
         "mode": mode,

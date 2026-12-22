@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -101,6 +101,34 @@ class DryRunTestCase(unittest.TestCase):
         self.assertTrue(all(h.startswith("sha256:")
                             for h in manifest["sources"][0]["content_hashes"]))
 
+    def test_manifest_ledger_foots(self):
+        report = self.run_basic()
+        manifest = report["manifest"]
+        # Manifest cap_usage/objects include the manifest put itself:
+        # they equal the final report totals exactly.
+        self.assertEqual(manifest["cap_usage"], report["cap_usage"])
+        self.assertEqual(manifest["objects"], report["objects"])
+        self.assertEqual(manifest["cap_usage"]["class_a_attempts"], 3)
+        self.assertEqual(manifest["cap_usage"]["put_attempts"], 3)
+        self.assertEqual(
+            manifest["cap_usage"]["bytes_written"],
+            sum(o["size"] for o in report["objects"]))
+
+    def test_finished_at_is_real_not_started_at(self):
+        finish = NOW + timedelta(seconds=7)
+        report = self.run_basic(clock=lambda: finish)
+        self.assertEqual(report["started_at"], "2026-12-21T16:04:33Z")
+        self.assertEqual(report["finished_at"], "2026-12-21T16:04:40Z")
+        self.assertEqual(report["manifest"]["finished_at"],
+                         report["finished_at"])
+
+    def test_outlet_and_source_id_in_provenance_end_to_end(self):
+        # Normalized provenance is asserted in the golden test; here
+        # the run must stamp the registry id, not just the family.
+        report = self.run_basic()
+        self.assertEqual(report["sources"][0]["source"],
+                         "google-news-earnings-guidance")
+
     def test_report_is_json_serializable(self):
         json.dumps(self.run_basic())  # no raise
 
@@ -145,13 +173,13 @@ class DedupeTestCase(unittest.TestCase):
                           "google-news").records
         edited = parse_rss(read_fixture("google-news-edited.xml"),
                            "google-news").records
-        records, duplicates, _hints = apply_observations(
+        records, duplicates, _hints, _failures = apply_observations(
             {}, basic, source="google-news",
             feed_url="https://news.google.com/rss/search?q=x",
             fetched_at="2026-12-21T16:04:33Z",
             registry_version="registry/v1")
         prior = {r["record_id"]: r for r in records}
-        again, duplicates2, _h = apply_observations(
+        again, duplicates2, _h, _f = apply_observations(
             prior, edited, source="google-news",
             feed_url="https://news.google.com/rss/search?q=x",
             fetched_at="2026-12-21T16:19:33Z",
@@ -174,6 +202,47 @@ class DedupeTestCase(unittest.TestCase):
         self.assertEqual(source["items_seen"], 3)
         self.assertEqual(source["records"], 1)
         self.assertEqual(len(source["failures"]), 2)
+
+
+BAD_LINK_FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>Google News</title><link>https://news.google.com/</link>
+<item><title>Bad port story</title>
+<link>https://publisher.example:99999/news/bad</link>
+<guid isPermaLink="false">gn-bad-port</guid>
+<pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+<description>Malformed link.</description>
+<source url="https://publisher.example/">Publisher Example</source>
+</item>
+<item><title>Good story</title>
+<link>https://publisher.example/news/good</link>
+<guid isPermaLink="false">gn-good</guid>
+<pubDate>Mon, 21 Dec 2026 15:05:33 GMT</pubDate>
+<description>Fine.</description>
+<source url="https://publisher.example/">Publisher Example</source>
+</item>
+</channel></rss>"""
+
+
+class BadLinkTransport(Transport):
+    def get(self, url, headers, timeout):
+        return 200, {}, BAD_LINK_FEED
+
+
+class MalformedLinkTestCase(unittest.TestCase):
+    def test_bad_port_is_terminal_failure_not_run_death(self):
+        report = run_ingest(
+            registry=load_registry(), transport=BadLinkTransport(),
+            store=MockR2(), now=NOW, run_id="badlink-1")
+        self.assertEqual(report["outcome"], "success")
+        source = report["sources"][0]
+        self.assertEqual(source["items_seen"], 2)
+        self.assertEqual(source["records"], 1)
+        self.assertEqual(len(source["failures"]), 1)
+        failure = source["failures"][0]
+        self.assertEqual(failure["reason"], "malformed_link")
+        self.assertTrue(failure["terminal"])
+        self.assertEqual(failure["guid"], "gn-bad-port")
 
 
 class FailureModeTestCase(unittest.TestCase):
