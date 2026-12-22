@@ -41,7 +41,12 @@ from .fetcher import (
     min_interval_seconds,
     update_conditional_state,
 )
-from .normalize import build_normalized_record, build_raw_observation
+from .edgar import parse_atom
+from .normalize import (
+    build_normalized_record,
+    build_raw_observation,
+    require_source_id,
+)
 from .registry import enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
 from .writer import WritePathUnavailable, make_writer
@@ -72,6 +77,10 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
     near_duplicate_hints, failures). Hints are evidence only and never
     suppress records.
     """
+    # Upfront, even for an empty list (Data nit on PR #277): blank
+    # attribution must never pass silently just because there was
+    # nothing to stamp.
+    require_source_id(source_id)
     from .canonical import (
         InvalidUrlError,
         canonicalize_url,
@@ -220,7 +229,17 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 })
                 continue
             try:
-                parsed = parse_rss(result.body, entry["family"])
+                if entry["kind"] == "atom":
+                    parsed = parse_atom(result.body, entry["family"])
+                elif entry["kind"] == "rss":
+                    parsed = parse_rss(result.body, entry["family"])
+                else:
+                    raise _RunFailed(
+                        "unknown_source_kind",
+                        "source %r has kind %r with no parser"
+                        % (entry["id"], entry["kind"]))
+            except _RunFailed:
+                raise
             except FeedParseError as exc:
                 raise _RunFailed("feed_parse_error", str(exc))
             records, duplicates, hints, link_failures = \

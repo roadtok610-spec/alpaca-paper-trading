@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic fixture shaped like SEC EDGAR's latest-filings Atom feed
+     (browse-edgar?action=getcurrent&type=8-K&output=atom). Fictional
+     filers and accession numbers; never captured live. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Latest Filings - 8-K</title>
+  <link rel="alternate" type="text/html" href="https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&amp;type=8-K"/>
+  <updated>2026-12-21T22:04:33-05:00</updated>
+  <entry>
+    <title>8-K - ACME CORP (0000000001) (Filer)</title>
+    <link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/1/000000000126000001/0000000001-26-000001-index.htm"/>
+    <summary type="html">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-21 &lt;b&gt;AccNo:&lt;/b&gt; 0000000001-26-000001 &lt;b&gt;Size:&lt;/b&gt; 42 KB&lt;br&gt;Item 2.02: Results of Operations and Financial Condition&lt;br&gt;Item 9.01: Financial Statements and Exhibits</summary>
+    <updated>2026-12-21T22:01:00-05:00</updated>
+    <category scheme="https://www.sec.gov/" label="form type" term="8-K"/>
+    <id>urn:tag:sec.gov,2008:accession-number=0000000001-26-000001</id>
+  </entry>
+  <entry>
+    <title>8-K - BETA INDUSTRIES INC (0000000002) (Filer)</title>
+    <link rel="alternate" type="text/html" href="https://www.sec.gov/Archives/edgar/data/2/000000000226000002/0000000002-26-000002-index.htm"/>
+    <summary type="html">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-21 &lt;b&gt;AccNo:&lt;/b&gt; 0000000002-26-000002 &lt;b&gt;Size:&lt;/b&gt; 18 KB&lt;br&gt;Item 5.02: Departure of Directors or Certain Officers</summary>
+    <updated>2026-12-21T21:58:00-05:00</updated>
+    <category scheme="https://www.sec.gov/" label="form type" term="8-K"/>
+    <id>urn:tag:sec.gov,2008:accession-number=0000000002-26-000002</id>
+  </entry>
+  <entry>
+    <title>8-K - GAMMA HOLDINGS (0000000003) (Filer)</title>
+    <summary type="html">&lt;b&gt;Filed:&lt;/b&gt; 2026-12-21</summary>
+    <updated>2026-12-21T21:55:00-05:00</updated>
+    <category scheme="https://www.sec.gov/" label="form type" term="8-K"/>
+    <id>urn:tag:sec.gov,2008:accession-number=0000000003-26-000003</id>
+  </entry>
+</feed>

@@ -68,6 +68,14 @@ call, one gated PR at a time (implementation plan, Drive).
   explicit timeout. The only network access in ingest.
 - `rss.py` — RSS 2.0 to raw observations; malformed items are
   terminal failures with a reason, never silently dropped.
+- `edgar.py` — SEC EDGAR latest-filings Atom parser (Phase 5a
+  dormant prep): 8-K/6-K registered **disabled**, accession number
+  is the source-native identity, synthetic fixture only. Nothing
+  polls SEC: registry validation rejects enabling EDGAR without a
+  declared `user_agent_contact` (SEC fair access: name + contact
+  email, ≤10 req/s; registry rate 4/min), and that contact plus
+  enablement are Ben's call. Run dispatch is by registry `kind`
+  (`rss` / `atom`); unknown kinds fail the run closed.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
   hash).

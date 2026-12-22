@@ -14,6 +14,7 @@ REGISTRY_VERSION = "registry/v1"
 DEFAULT_REGISTRY_PATH = os.path.join(os.path.dirname(
     os.path.abspath(__file__)), "registry.json")
 GOOGLE_NEWS_BASE = "https://news.google.com/rss/search"
+EDGAR_BASE = "https://www.sec.gov/cgi-bin/browse-edgar"
 
 RECONCILIATION_CLASSES = (
     "deterministic",
@@ -70,12 +71,22 @@ def validate_registry(data):
             raise RegistryError(
                 "source %r needs a positive rate_limit_per_minute"
                 % entry["id"])
-        if entry["enabled"] and not entry.get("query"):
-            raise RegistryError(
-                "enabled source %r needs a query" % entry["id"])
         if entry["family"] == "google-news" and not entry.get("query"):
             raise RegistryError(
                 "google-news source %r needs a query" % entry["id"])
+        if entry["family"] == "edgar":
+            if not entry.get("form_type"):
+                raise RegistryError(
+                    "edgar source %r needs a form_type" % entry["id"])
+            # SEC fair access needs a declared User-Agent contact.
+            # Enabling EDGAR without one is impossible, not a warning:
+            # the contact is Ben's to supply, never invented in code.
+            if entry["enabled"] and not (
+                    entry.get("user_agent_contact") or "").strip():
+                raise RegistryError(
+                    "enabled edgar source %r needs user_agent_contact "
+                    "(SEC fair access) before it may poll"
+                    % entry["id"])
 
 
 def load_registry(path=None):
@@ -96,7 +107,16 @@ def enabled_sources(registry):
 
 
 def feed_url(entry):
-    """Build the feed URL for a registry entry (Google News RSS)."""
+    """Build the feed URL for a registry entry."""
+    if entry["family"] == "edgar":
+        params = {
+            "action": "getcurrent",
+            "type": entry["form_type"],
+            "owner": "include",
+            "count": entry.get("count", 100),
+            "output": "atom",
+        }
+        return EDGAR_BASE + "?" + urllib.parse.urlencode(params)
     if entry["family"] != "google-news":
         raise RegistryError("no feed URL builder for family %r"
                             % entry["family"])
