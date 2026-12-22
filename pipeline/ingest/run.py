@@ -41,7 +41,12 @@ from .fetcher import (
     min_interval_seconds,
     update_conditional_state,
 )
-from .normalize import build_normalized_record, build_raw_observation
+from .edgar import parse_atom
+from .normalize import (
+    build_normalized_record,
+    build_raw_observation,
+    require_source_id,
+)
 from .registry import enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
 from .writer import WritePathUnavailable, make_writer
@@ -57,7 +62,20 @@ class _RunFailed(Exception):
         self.detail = detail
 
 
+def _require_aware(moment, label):
+    """Reject naive datetimes; never assume UTC (Data nit on PR
+    #277). astimezone() reads a naive value as system-local, so a
+    naive Vancouver `now=` would silently bucket under a different
+    UTC date than intended — exactly what the UTC partition pin
+    exists to prevent. The failure must be loud."""
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(
+            "%s must be timezone-aware, got naive %r" % (label, moment))
+    return moment
+
+
 def _iso_z(moment):
+    _require_aware(moment, "timestamp")
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -72,6 +90,10 @@ def apply_observations(prior_by_id, observations, *, source, feed_url,
     near_duplicate_hints, failures). Hints are evidence only and never
     suppress records.
     """
+    # Upfront, even for an empty list (Data nit on PR #277): blank
+    # attribution must never pass silently just because there was
+    # nothing to stamp.
+    require_source_id(source_id)
     from .canonical import (
         InvalidUrlError,
         canonicalize_url,
@@ -143,7 +165,18 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     real finish time so finished_at is when the run actually ended,
     never a copy of started_at.
     """
-    clock = clock or (lambda: datetime.now(timezone.utc))
+    raw_clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def clock():
+        return _require_aware(raw_clock(), "clock()")
+
+    # Validate both time inputs before any fetch or write: `now`
+    # directly, and `clock` with one probe call (a clock is a pure
+    # time source), so a naive finish time cannot surface only at
+    # manifest time, after work is done.
+    if now is not None:
+        _require_aware(now, "now")
+    clock()
     # Date partitions bucket by UTC day, intentionally (Data pin on
     # the Phase 1 exit gate): a Dec 21 evening run in Vancouver
     # lands under raw/<Dec 22 UTC>/. Convert before deriving the
@@ -220,7 +253,17 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 })
                 continue
             try:
-                parsed = parse_rss(result.body, entry["family"])
+                if entry["kind"] == "atom":
+                    parsed = parse_atom(result.body, entry["family"])
+                elif entry["kind"] == "rss":
+                    parsed = parse_rss(result.body, entry["family"])
+                else:
+                    raise _RunFailed(
+                        "unknown_source_kind",
+                        "source %r has kind %r with no parser"
+                        % (entry["id"], entry["kind"]))
+            except _RunFailed:
+                raise
             except FeedParseError as exc:
                 raise _RunFailed("feed_parse_error", str(exc))
             records, duplicates, hints, link_failures = \

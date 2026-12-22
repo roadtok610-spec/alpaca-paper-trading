@@ -118,6 +118,36 @@
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
       "terms_status": "pending-verification"
+    },
+    {
+      "count": 100,
+      "enabled": false,
+      "family": "edgar",
+      "form_type": "8-K",
+      "host": "www.sec.gov",
+      "id": "edgar-8k",
+      "kind": "atom",
+      "max_concurrent": 1,
+      "notes": "Registered disabled (plan Phase 5a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND a declared User-Agent contact is set (SEC fair access: name + contact email, <=10 req/s; registry rate is far below). Accession number is the identity; the latest-100 window can overflow between polls, so reconciliation is enumerable, not deterministic.",
+      "poll_interval_minutes": 15,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "enumerable",
+      "terms_status": "pending-user-agent-contact"
+    },
+    {
+      "count": 100,
+      "enabled": false,
+      "family": "edgar",
+      "form_type": "6-K",
+      "host": "www.sec.gov",
+      "id": "edgar-6k",
+      "kind": "atom",
+      "max_concurrent": 1,
+      "notes": "Registered disabled (plan Phase 5a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND a declared User-Agent contact is set (SEC fair access: name + contact email, <=10 req/s; registry rate is far below). Accession number is the identity; the latest-100 window can overflow between polls, so reconciliation is enumerable, not deterministic.",
+      "poll_interval_minutes": 15,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "enumerable",
+      "terms_status": "pending-user-agent-contact"
     }
   ],
   "version": "registry/v1"

@@ -27,7 +27,7 @@ SCHEMA_VERSION = "normalized/v1"
 CODE_VERSION = "ingest/v1"
 
 
-def _require_source_id(source_id):
+def require_source_id(source_id):
     if not source_id or not source_id.strip():
         raise ValueError(
             "source_id is required: registry attribution must never "
@@ -45,7 +45,7 @@ def build_raw_observation(observation, *, source, feed_url, fetched_at,
     item instead of it existing only inside a failure detail string.
     The normalized layer still excludes it as a terminal failure.
     """
-    _require_source_id(source_id)
+    require_source_id(source_id)
     try:
         canonical_url = canonicalize_url(observation.link)
     except InvalidUrlError:
@@ -76,7 +76,7 @@ def build_normalized_record(observation, *, source, feed_url, fetched_at,
                             registry_version, source_id, version=1,
                             previous_version=None):
     """Build one normalized record (schema normalized/v1)."""
-    _require_source_id(source_id)
+    require_source_id(source_id)
     canonical_url = canonicalize_url(observation.link)
     digest = content_hash(observation.title, observation.description)
     return {

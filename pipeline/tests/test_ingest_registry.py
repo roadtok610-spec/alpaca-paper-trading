@@ -31,7 +31,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_default_registry_loads(self):
         registry = load_registry()
         self.assertEqual(registry["version"], REGISTRY_VERSION)
-        self.assertEqual(len(registry["sources"]), 7)
+        self.assertEqual(len(registry["sources"]), 9)
 
     def test_default_registry_path_exists(self):
         self.assertTrue(os.path.exists(DEFAULT_REGISTRY_PATH))
@@ -44,16 +44,18 @@ class LoadRegistryTestCase(unittest.TestCase):
         self.assertEqual(enabled[0]["family"], "google-news")
         self.assertEqual(enabled[0]["query"], "earnings guidance")
 
-    def test_all_sources_are_google_news(self):
-        for source in load_registry()["sources"]:
-            self.assertEqual(source["family"], "google-news")
+    def test_google_news_sources_unchanged(self):
+        google = [s for s in load_registry()["sources"]
+                  if s["family"] == "google-news"]
+        self.assertEqual(len(google), 7)
+        for source in google:
             self.assertEqual(source["kind"], "rss")
             self.assertEqual(source["host"], "news.google.com")
 
     def test_disabled_sources_stay_disabled(self):
         disabled = [s for s in load_registry()["sources"]
                     if not s["enabled"]]
-        self.assertEqual(len(disabled), 6)
+        self.assertEqual(len(disabled), 8)
         self.assertEqual(
             sorted(s["id"] for s in disabled),
             sorted([
@@ -63,6 +65,8 @@ class LoadRegistryTestCase(unittest.TestCase):
                 "google-news-macro-fed",
                 "google-news-crypto",
                 "google-news-offerings-legal",
+                "edgar-8k",
+                "edgar-6k",
             ]))
 
     def test_missing_file_raises(self):

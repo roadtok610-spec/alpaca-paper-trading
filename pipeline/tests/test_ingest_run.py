@@ -287,6 +287,31 @@ class MalformedLinkTestCase(unittest.TestCase):
         self.assertEqual(keys[2],
                          "manifests/20261222T040433Z-utc-1.json")
 
+    def test_naive_now_rejected_before_fetch(self):
+        # Data nit on PR #277, Primary call in #prs: a naive `now=`
+        # would be read as system-local by astimezone, silently
+        # bucketing under the wrong UTC date. Reject (raise, never
+        # assume UTC) before any fetch.
+        transport = FixtureTransport("google-news-basic.xml")
+        with self.assertRaises(ValueError):
+            run_ingest(
+                registry=load_registry(), transport=transport,
+                store=MockR2(),
+                now=datetime(2026, 12, 21, 20, 4, 33),
+                run_id="naive-now-1")
+        self.assertEqual(transport.calls, [])
+
+    def test_naive_clock_rejected_before_fetch(self):
+        # Same contract for `clock=`: validated up front so a naive
+        # finish time fails before fetch/writes, not at manifest time.
+        transport = FixtureTransport("google-news-basic.xml")
+        with self.assertRaises(ValueError):
+            run_ingest(
+                registry=load_registry(), transport=transport,
+                store=MockR2(), now=NOW, run_id="naive-clock-1",
+                clock=lambda: datetime(2026, 12, 21, 16, 4, 40))
+        self.assertEqual(transport.calls, [])
+
 
 class FailureModeTestCase(unittest.TestCase):
     def test_broken_feed_fails_run(self):
