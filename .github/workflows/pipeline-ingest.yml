@@ -1,0 +1,49 @@
+name: Pipeline ingest (manual dry run)
+
+# PR 1 (Phase 1): dormant by construction. Manual dispatch only — no
+# schedule, no push trigger. Dry-run default; the writer is a null
+# writer and nothing is written to Cloudflare. The write path needs
+# two switches that do not exist in PR 1's merged state (a repo
+# variable enabling writes + an explicit write mode), so dispatching
+# with mode=write fails closed. See pipeline/README.md.
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode. Dry-run writes nothing; write is blocked until the write switches exist."
+        required: true
+        default: "dry-run"
+        type: choice
+        options: [dry-run, write]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    name: Ingest dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ingest (dry run)
+        env:
+          PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+        run: |
+          python3 -m pipeline.ingest.main --mode "${{ inputs.mode }}" --report pipeline-ingest-report.json
+          cat pipeline-ingest-report.json
+      - name: Upload dry-run report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-ingest-report
+          path: pipeline-ingest-report.json
+          retention-days: 3

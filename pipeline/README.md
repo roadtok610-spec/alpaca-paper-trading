@@ -45,6 +45,67 @@ mock should keep its R2 access behind a thin interface with the
 same method shapes, so swapping the mock for the real client is a
 constructor change, not a rewrite.
 
+## Ingest (PR 1: Google News RSS, dormant)
+
+`ingest/` is the ingest spine — fetch, parse, dedupe, normalize,
+batch, manifest — with Google News RSS as the only source family and
+one query enabled (earnings/guidance; the other six draft query
+families are registered disabled in `ingest/registry.json`). The
+pipeline is **dormant by construction**: the workflow is
+`workflow_dispatch` only (no schedule, no push trigger), manual runs
+default to dry-run, and the writer is a null writer that records
+would-be objects and writes nothing (`writes_attempted=0`). The real
+R2 writer does not exist yet; it needs two switches (a repo variable
+enabling writes + an explicit write mode) that are both off, and the
+factory fails closed if both were ever set. Activation stays Ben's
+call, one gated PR at a time (implementation plan, Drive).
+
+- `registry.py` / `registry.json` — versioned source registry
+  (`registry/v1`): enabled flag (default off), host, cadence, rate
+  limit, reconciliation class, terms status.
+- `fetcher.py` — HTTPS GET with conditional requests (ETag /
+  If-Modified-Since), per-host concurrency cap, bounded retries,
+  explicit timeout. The only network access in ingest.
+- `rss.py` — RSS 2.0 to raw observations; malformed items are
+  terminal failures with a reason, never silently dropped.
+- `canonical.py` — canonicalizer v1: versioned URL canonicalization,
+  dedupe keys (source item ID, canonical URL, versioned content
+  hash).
+- `normalize.py` — structural normalization only (`normalized/v1`);
+  published-at precision preserved (date-only is never upgraded).
+  `source` is the family and `record_id` is family-level (same story
+  via two queries of one family = one record); the registry
+  `source_id` and the outlet name/url from the feed `<source>`
+  element are stamped in provenance (normalized) and as fields (raw).
+  Malformed links (bad port/host) are terminal per-item failures;
+  canonicalization strips userinfo and brackets IPv6 hosts. The
+  per-run manifest ledger foots: its `cap_usage`/`objects` include
+  the manifest put itself, and `finished_at` is the real finish
+  time.
+- `batcher.py` — batched objects (never per-article) + per-run
+  manifest. Key layout pinned in PR 1:
+  `raw/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json`,
+  `normalized/<YYYY-MM-DD>/<run-id>/batch-<nnnn>.json`,
+  `manifests/<YYYYMMDDTHHMMSSZ>-<run-id>.json`.
+- `caps.py` — settled per-run caps enforced pre-request with
+  reserve-before-request counting (≤100 Class A, ≤80 Put, ≤500
+  Class B, ≤50 MB per run; 120s in-run runtime guard). A counter
+  failure fails closed.
+- `writer.py` — null writer + gated writer factory.
+- `run.py` / `main.py` — one run end to end; CLI entry
+  `python3 -m pipeline.ingest.main` (dry-run default).
+
+Known PR 1 limits: conditional-request state and cross-run version
+linking are in-memory only (a second run re-fetches fresh; a version
+edit across runs surfaces as a record_id/content_hash mismatch in the
+manifests, not a linked version). Both land with scheduled runs.
+
+Run a local dry run (no network, fixture feed):
+
+```bash
+python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-basic.xml
+```
+
 ## Read API + curated write (deployed)
 
 - `read-api/` — REST schema (OpenAPI 3.1) + Cloudflare Worker

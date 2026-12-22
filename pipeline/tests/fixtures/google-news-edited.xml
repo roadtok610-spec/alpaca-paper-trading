@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Google News - earnings guidance</title>
+    <link>https://news.google.com/</link>
+    <description>Same item identity as google-news-basic.xml item 1, but the
+    title was edited: a new linked version, never a silent refresh.</description>
+    <item>
+      <title>Acme Corp raises full-year guidance after strong quarter, shares rise</title>
+      <link>https://publisher.example/news/acme-raises-guidance?utm_source=google&amp;utm_medium=rss&amp;foo=bar</link>
+      <guid isPermaLink="false">gn-0001-acme-guidance</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>Acme Corp lifted its full-year outlook on Monday, citing demand. Shares rose after hours.</description>
+      <source url="https://publisher.example/">Publisher Example</source>
+    </item>
+  </channel>
+</rss>

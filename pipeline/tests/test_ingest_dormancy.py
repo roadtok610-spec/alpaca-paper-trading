@@ -1,0 +1,120 @@
+"""Dormancy tests for PR 1 (plan: "dormant by construction").
+
+Each layer that prevents Cloudflare writes is checked by a test,
+not by reading the code and hoping:
+
+- the ingest workflow is workflow_dispatch only (no schedule, no push);
+- the writer factory returns the null writer for every PR 1 config;
+- no repo secrets are referenced in the ingest workflow or the ingest
+  code; no real R2/S3 client exists anywhere under pipeline/ingest.
+"""
+import os
+import re
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+
+from pipeline.ingest.caps import CapCounter  # noqa: E402
+from pipeline.ingest.writer import (  # noqa: E402
+    NullWriter,
+    WritePathUnavailable,
+    make_writer,
+)
+
+REPO_ROOT = os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))
+WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows",
+                        "pipeline-ingest.yml")
+INGEST_DIR = os.path.join(REPO_ROOT, "pipeline", "ingest")
+
+
+def read_workflow():
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        return fh.read()
+
+
+class WorkflowDormancyTestCase(unittest.TestCase):
+    def test_workflow_exists(self):
+        self.assertTrue(os.path.exists(WORKFLOW))
+
+    def test_no_schedule_trigger(self):
+        text = read_workflow()
+        for line in text.splitlines():
+            self.assertIsNone(
+                re.match(r"\s*schedule\s*:", line),
+                "schedule trigger found: %r" % line)
+
+    def test_no_push_trigger(self):
+        text = read_workflow()
+        for line in text.splitlines():
+            self.assertIsNone(
+                re.match(r"\s*push\s*:", line),
+                "push trigger found: %r" % line)
+
+    def test_workflow_dispatch_only(self):
+        text = read_workflow()
+        self.assertIn("workflow_dispatch:", text)
+        self.assertIn('default: "dry-run"', text)
+
+    def test_least_privilege_contents_read(self):
+        text = read_workflow()
+        self.assertIn("contents: read", text)
+
+    def test_no_secrets_referenced(self):
+        text = read_workflow()
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("R2_ACCESS_KEY_ID", text)
+        self.assertNotIn("R2_SECRET_ACCESS_KEY", text)
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
+
+    def test_concurrency_group_prevents_overlap(self):
+        self.assertIn("concurrency:", read_workflow())
+        self.assertIn("pipeline-ingest", read_workflow())
+
+
+class WriterFactoryDormancyTestCase(unittest.TestCase):
+    def test_every_pr1_config_returns_null_writer(self):
+        for mode in ("dry-run", "write"):
+            writer = make_writer(mode, writes_enabled=False,
+                                 caps=CapCounter())
+            self.assertIsInstance(writer, NullWriter)
+            self.assertEqual(writer.writes_attempted, 0)
+
+    def test_both_switches_fail_closed(self):
+        with self.assertRaises(WritePathUnavailable):
+            make_writer("write", writes_enabled=True, caps=CapCounter())
+
+
+class NoRealWriterTestCase(unittest.TestCase):
+    def test_no_r2_client_or_secrets_in_ingest_code(self):
+        forbidden = ("boto3", "R2_ACCESS_KEY", "R2_SECRET_ACCESS_KEY",
+                     "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+        for name in sorted(os.listdir(INGEST_DIR)):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(INGEST_DIR, name),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            for token in forbidden:
+                self.assertNotIn(token, text, "%s in %s" % (token, name))
+
+    def test_network_access_only_in_fetcher(self):
+        for name in sorted(os.listdir(INGEST_DIR)):
+            if not name.endswith(".py") or name == "fetcher.py":
+                continue
+            with open(os.path.join(INGEST_DIR, name),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            # urllib.parse (URL parsing) is fine anywhere; the network
+            # half (urllib.request / urlopen) lives only in fetcher.py.
+            self.assertNotIn("urllib.request", text,
+                             "urllib.request in %s" % name)
+            self.assertNotIn("urlopen", text, "urlopen in %s" % name)
+            self.assertNotIn("http.client", text, "http.client in %s"
+                             % name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Google News - earnings guidance</title>
+    <link>https://news.google.com/</link>
+    <description>Google News RSS search: earnings guidance</description>
+    <item>
+      <title>Acme Corp raises full-year guidance after strong quarter</title>
+      <link>https://publisher.example/news/acme-raises-guidance?utm_source=google&amp;utm_medium=rss&amp;foo=bar</link>
+      <guid isPermaLink="false">gn-0001-acme-guidance</guid>
+      <pubDate>Mon, 21 Dec 2026 15:04:33 GMT</pubDate>
+      <description>Acme Corp lifted its full-year outlook on Monday, citing demand.</description>
+      <source url="https://publisher.example/">Publisher Example</source>
+    </item>
+    <item>
+      <title>Beta Industries guides lower for next quarter</title>
+      <link>https://publisher.example/news/beta-guides-lower</link>
+      <guid isPermaLink="false">gn-0002-beta-lower</guid>
+      <pubDate>2026-12-21</pubDate>
+      <description>Beta Industries cut its outlook, pointing to softer orders.</description>
+      <source url="https://publisher.example/">Publisher Example</source>
+    </item>
+    <item>
+      <title>Gamma Holdings reaffirms earnings guidance</title>
+      <link>https://other.example/articles/gamma-reaffirms?b=2&amp;a=1#section</link>
+      <guid isPermaLink="false">gn-0003-gamma-reaffirms</guid>
+      <pubDate>Mon, 21 Dec 2026 14:58:00 GMT</pubDate>
+      <description>Gamma Holdings held its guidance steady at the investor day.</description>
+      <source url="https://other.example/">Other Example</source>
+    </item>
+  </channel>
+</rss>
