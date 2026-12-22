@@ -27,12 +27,18 @@ class RawObservation:
     guid: str = ""
     source_name: str = ""
     source_url: str = ""
+    # Tickers/entities when structurally present in the payload
+    # (Alpaca News symbols); empty for feeds that carry none.
+    tickers: tuple = ()
 
 
 @dataclass
 class ParseResult:
     records: list = field(default_factory=list)
     failures: list = field(default_factory=list)
+    # A paginated API had more pages than this poll fetched. The
+    # truncation is surfaced, never silent; the token is not kept.
+    next_page_token_present: bool = False
 
 
 def _localname(tag):

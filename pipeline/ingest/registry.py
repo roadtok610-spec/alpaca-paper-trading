@@ -8,6 +8,7 @@ a reviewed change, not a silent tweak.
 """
 import json
 import os
+import re
 import urllib.parse
 
 REGISTRY_VERSION = "registry/v1"
@@ -15,6 +16,10 @@ DEFAULT_REGISTRY_PATH = os.path.join(os.path.dirname(
     os.path.abspath(__file__)), "registry.json")
 GOOGLE_NEWS_BASE = "https://news.google.com/rss/search"
 EDGAR_BASE = "https://www.sec.gov/cgi-bin/browse-edgar"
+ALPACA_NEWS_BASE = "https://data.alpaca.markets/v1beta1/news"
+# Secret NAMES are env-var shaped; a pasted credential value
+# (mixed case, punctuation) must never validate as a name.
+SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 RECONCILIATION_CLASSES = (
     "deterministic",
@@ -87,6 +92,26 @@ def validate_registry(data):
                     "enabled edgar source %r needs user_agent_contact "
                     "(SEC fair access) before it may poll"
                     % entry["id"])
+        if entry["family"] == "alpaca-news":
+            limit = entry.get("limit", 50)
+            if not isinstance(limit, int) or isinstance(limit, bool) \
+                    or not 1 <= limit <= 50:
+                raise RegistryError(
+                    "alpaca-news source %r limit must be 1..50 "
+                    "(API page size), got %r" % (entry["id"], limit))
+            # Auth is by repo-secret NAME only. Enabling without both
+            # names is impossible; the values are Ben's to set as repo
+            # secrets and are read from the environment at run time,
+            # never stored in the registry or code.
+            if entry["enabled"]:
+                for field in ("api_key_secret_name",
+                              "api_secret_secret_name"):
+                    name = entry.get(field) or ""
+                    if not SECRET_NAME_RE.match(name):
+                        raise RegistryError(
+                            "enabled alpaca-news source %r needs %s "
+                            "as an env-var-shaped secret name before "
+                            "it may poll" % (entry["id"], field))
 
 
 def load_registry(path=None):
@@ -117,6 +142,12 @@ def feed_url(entry):
             "output": "atom",
         }
         return EDGAR_BASE + "?" + urllib.parse.urlencode(params)
+    if entry["family"] == "alpaca-news":
+        params = {"limit": entry.get("limit", 50), "sort": "desc"}
+        symbols = entry.get("symbols") or []
+        if symbols:
+            params["symbols"] = ",".join(symbols)
+        return ALPACA_NEWS_BASE + "?" + urllib.parse.urlencode(params)
     if entry["family"] != "google-news":
         raise RegistryError("no feed URL builder for family %r"
                             % entry["family"])

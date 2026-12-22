@@ -69,6 +69,7 @@ def build_raw_observation(observation, *, source, feed_url, fetched_at,
         "description": observation.description,
         "pub_date_raw": observation.pub_date_raw,
         "guid": observation.guid,
+        "tickers": list(observation.tickers),
     }
 
 
@@ -99,7 +100,7 @@ def build_normalized_record(observation, *, source, feed_url, fetched_at,
         "previous_version": previous_version,
         "registry_version": registry_version,
         "code_version": CODE_VERSION,
-        "tickers": [],
+        "tickers": list(observation.tickers),
         "provenance": {
             "source_id": source_id,
             "outlet_name": observation.source_name,

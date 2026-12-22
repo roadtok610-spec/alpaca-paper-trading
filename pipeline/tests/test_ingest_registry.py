@@ -31,7 +31,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_default_registry_loads(self):
         registry = load_registry()
         self.assertEqual(registry["version"], REGISTRY_VERSION)
-        self.assertEqual(len(registry["sources"]), 9)
+        self.assertEqual(len(registry["sources"]), 10)
 
     def test_default_registry_path_exists(self):
         self.assertTrue(os.path.exists(DEFAULT_REGISTRY_PATH))
@@ -55,7 +55,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_disabled_sources_stay_disabled(self):
         disabled = [s for s in load_registry()["sources"]
                     if not s["enabled"]]
-        self.assertEqual(len(disabled), 8)
+        self.assertEqual(len(disabled), 9)
         self.assertEqual(
             sorted(s["id"] for s in disabled),
             sorted([
@@ -67,6 +67,7 @@ class LoadRegistryTestCase(unittest.TestCase):
                 "google-news-offerings-legal",
                 "edgar-8k",
                 "edgar-6k",
+                "alpaca-news",
             ]))
 
     def test_missing_file_raises(self):

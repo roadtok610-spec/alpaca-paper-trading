@@ -75,7 +75,20 @@ call, one gated PR at a time (implementation plan, Drive).
   declared `user_agent_contact` (SEC fair access: name + contact
   email, ≤10 req/s; registry rate 4/min), and that contact plus
   enablement are Ben's call. Run dispatch is by registry `kind`
-  (`rss` / `atom`); unknown kinds fail the run closed.
+  (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
+- `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b dormant
+  prep): registered **disabled**, article id is the source-native
+  identity, symbols carried as tickers, synthetic fixture only.
+  Nothing polls `data.alpaca.markets`: enabling requires Ben's
+  go-ahead plus repo-secret **names** in the registry
+  (`api_key_secret_name` / `api_secret_secret_name`, env-var-shaped —
+  a pasted value does not validate); values are read from the
+  environment at run time, missing env fails the run closed before
+  any fetch, and values never enter the report/manifest. One
+  50-item page per poll; a returned `next_page_token` is surfaced as
+  `next_page_token_present` in the source report, never silent.
+  Parallel ingest only — the live trading path is untouched. Known
+  gaps: no crypto coverage, partial analyst-action coverage.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
   hash).
