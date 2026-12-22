@@ -177,13 +177,15 @@ class DedupeTestCase(unittest.TestCase):
             {}, basic, source="google-news",
             feed_url="https://news.google.com/rss/search?q=x",
             fetched_at="2026-12-21T16:04:33Z",
-            registry_version="registry/v1")
+            registry_version="registry/v1",
+            source_id="google-news-earnings-guidance")
         prior = {r["record_id"]: r for r in records}
         again, duplicates2, _h, _f = apply_observations(
             prior, edited, source="google-news",
             feed_url="https://news.google.com/rss/search?q=x",
             fetched_at="2026-12-21T16:19:33Z",
-            registry_version="registry/v1")
+            registry_version="registry/v1",
+            source_id="google-news-earnings-guidance")
         self.assertEqual(duplicates, 0)
         self.assertEqual(duplicates2, 0)
         self.assertEqual(len(again), 1)
@@ -243,6 +245,47 @@ class MalformedLinkTestCase(unittest.TestCase):
         self.assertEqual(failure["reason"], "malformed_link")
         self.assertTrue(failure["terminal"])
         self.assertEqual(failure["guid"], "gn-bad-port")
+        # PR 2: the raw link text is retained structurally, and the
+        # raw layer keeps the item (2 raw records: bad + good) while
+        # normalized keeps only the good one.
+        self.assertEqual(
+            failure["raw_link"],
+            "https://publisher.example:99999/news/bad")
+        self.assertEqual(failure["source_id"],
+                         "google-news-earnings-guidance")
+        layers = {o["layer"]: o["records"]
+                  for o in report["objects"]}
+        self.assertEqual(layers["raw"], 2)
+        self.assertEqual(layers["normalized"], 1)
+
+    def test_apply_observations_requires_source_id(self):
+        with self.assertRaises(TypeError):
+            apply_observations(
+                {}, [], source="google-news",
+                feed_url="https://news.google.com/rss/search?q=x",
+                fetched_at="2026-12-21T16:04:33Z",
+                registry_version="registry/v1")
+
+    def test_date_partition_is_utc(self):
+        # Data pin (Phase 1 exit gate): partitions bucket by UTC day,
+        # so a Dec 21 evening run in Vancouver (UTC-8) lands under
+        # raw/2026-12-22/. Intentional; shadow counts bucket the
+        # same way.
+        vancouver_evening = datetime(
+            2026, 12, 21, 20, 4, 33,
+            tzinfo=timezone(timedelta(hours=-8)))
+        report = run_ingest(
+            registry=load_registry(),
+            transport=FixtureTransport("google-news-basic.xml"),
+            store=MockR2(), now=vancouver_evening, run_id="utc-1",
+            clock=lambda: vancouver_evening)
+        self.assertEqual(report["started_at"], "2026-12-22T04:04:33Z")
+        keys = [o["key"] for o in report["objects"]]
+        self.assertTrue(keys[0].startswith("raw/2026-12-22/utc-1/"))
+        self.assertTrue(keys[1].startswith(
+            "normalized/2026-12-22/utc-1/"))
+        self.assertEqual(keys[2],
+                         "manifests/20261222T040433Z-utc-1.json")
 
 
 class FailureModeTestCase(unittest.TestCase):
