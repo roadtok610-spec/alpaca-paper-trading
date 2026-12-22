@@ -81,6 +81,28 @@ def _iso_z(moment):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def stamp_outlet_provenance(observations, entry):
+    """Fill outlet name/url from the registry when items lack them.
+
+    Outlet RSS items carry no <source> element (unlike Google News,
+    where the item names its publisher), so without this the
+    normalized provenance outlet_name would be blank for exactly the
+    sources whose publisher identity is known by construction. An
+    item-level <source> is never overwritten, and entries without
+    registry outlet identity stamp nothing.
+    """
+    name = (entry.get("outlet_name") or "").strip()
+    if not name:
+        return observations
+    url = (entry.get("outlet_url") or "").strip()
+    for observation in observations:
+        if not observation.source_name:
+            observation.source_name = name
+        if not observation.source_url:
+            observation.source_url = url
+    return observations
+
+
 def apply_observations(prior_by_id, observations, *, source, feed_url,
                        fetched_at, registry_version, source_id):
     """Dedupe + version-link observations against prior records.
@@ -295,6 +317,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 raise
             except FeedParseError as exc:
                 raise _RunFailed("feed_parse_error", str(exc))
+            stamp_outlet_provenance(parsed.records, entry)
             records, duplicates, hints, link_failures = \
                 apply_observations(
                     prior_by_id, parsed.records, source=entry["family"],

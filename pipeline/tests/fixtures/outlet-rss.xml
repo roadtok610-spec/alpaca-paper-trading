@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic outlet RSS fixture (plan Phase 6a dormant prep).
+     Shape mirrors a broad market outlet feed: guid identity, RFC 2822
+     pubDate, category tags, no per-item <source> element. Never
+     captured live; titles/links are invented. -->
+<rss version="2.0">
+  <channel>
+    <title>Outlet Example - Finance</title>
+    <link>https://outlet.example/finance</link>
+    <description>Synthetic finance headlines</description>
+    <item>
+      <title>Acme shares climb after guidance raise</title>
+      <link>https://outlet.example/2026/12/22/acme-guidance.html</link>
+      <guid isPermaLink="false">outlet-0001-acme</guid>
+      <pubDate>Tue, 22 Dec 2026 14:20:00 GMT</pubDate>
+      <description>Acme lifted its outlook before the open.</description>
+      <category>Markets</category>
+      <category>ACME</category>
+    </item>
+    <item>
+      <title>Beta Industries slips on downgrade</title>
+      <link>https://outlet.example/2026/12/22/beta-downgrade.html</link>
+      <guid isPermaLink="true">https://outlet.example/2026/12/22/beta-downgrade.html</guid>
+      <pubDate>Tue, 22 Dec 2026 14:25:00 GMT</pubDate>
+      <description>An analyst cut Beta to neutral.</description>
+      <category>Analyst Actions</category>
+    </item>
+    <item>
+      <title>Gamma headline with no link is a terminal failure</title>
+      <guid isPermaLink="false">outlet-0003-gamma</guid>
+      <pubDate>Tue, 22 Dec 2026 14:30:00 GMT</pubDate>
+      <description>Missing link must be recorded, never dropped.</description>
+    </item>
+  </channel>
+</rss>

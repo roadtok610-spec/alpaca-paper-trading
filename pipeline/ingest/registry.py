@@ -21,6 +21,13 @@ ALPACA_NEWS_BASE = "https://data.alpaca.markets/v1beta1/news"
 # (mixed case, punctuation) must never validate as a name.
 SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
+# Outlet RSS families (plan Phase 6a). Each outlet is its own family
+# so record_id is outlet-level: guid collisions across outlets cannot
+# merge distinct records. Their feed URL is explicit in the registry
+# (no builder to guess from), and enabling one requires recorded
+# terms verification, below.
+OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga")
+
 RECONCILIATION_CLASSES = (
     "deterministic",
     "enumerable",
@@ -92,6 +99,42 @@ def validate_registry(data):
                     "enabled edgar source %r needs user_agent_contact "
                     "(SEC fair access) before it may poll"
                     % entry["id"])
+        if entry["family"] in OUTLET_FAMILIES:
+            if entry["kind"] != "rss":
+                raise RegistryError(
+                    "outlet source %r kind must be 'rss', got %r"
+                    % (entry["id"], entry["kind"]))
+            for field in ("feed_url", "outlet_name", "outlet_url"):
+                if not (entry.get(field) or "").strip():
+                    raise RegistryError(
+                        "outlet source %r needs %s"
+                        % (entry["id"], field))
+            parsed = urllib.parse.urlparse(entry["feed_url"])
+            # The declared host is the rate-limit/concurrency key, so
+            # it must be the host actually fetched; credentials or a
+            # fragment in a feed URL are never legitimate here.
+            if parsed.scheme != "https" or parsed.hostname != entry["host"] \
+                    or parsed.username or parsed.password \
+                    or parsed.fragment:
+                raise RegistryError(
+                    "outlet source %r feed_url must be https on its "
+                    "declared host %r with no credentials/fragment, "
+                    "got %r" % (entry["id"], entry["host"],
+                                entry["feed_url"]))
+            if not entry["outlet_url"].startswith("https://"):
+                raise RegistryError(
+                    "outlet source %r outlet_url must be https"
+                    % entry["id"])
+            # Source protocol step 2 is a gate, not a note: feed
+            # existence, terms, and host tolerance at the planned
+            # poll rate must be verified and recorded before an
+            # outlet may poll. Enablement itself stays Ben's call.
+            if entry["enabled"] and entry["terms_status"] != "verified":
+                raise RegistryError(
+                    "enabled outlet source %r needs terms_status "
+                    "'verified' (feed/terms/host tolerance checked) "
+                    "before it may poll, got %r"
+                    % (entry["id"], entry["terms_status"]))
         if entry["family"] == "alpaca-news":
             limit = entry.get("limit", 50)
             if not isinstance(limit, int) or isinstance(limit, bool) \
@@ -148,6 +191,12 @@ def feed_url(entry):
         if symbols:
             params["symbols"] = ",".join(symbols)
         return ALPACA_NEWS_BASE + "?" + urllib.parse.urlencode(params)
+    if entry["family"] in OUTLET_FAMILIES:
+        url = entry.get("feed_url") or ""
+        if not url:
+            raise RegistryError(
+                "outlet source %r needs a feed_url" % entry["id"])
+        return url
     if entry["family"] != "google-news":
         raise RegistryError("no feed URL builder for family %r"
                             % entry["family"])
