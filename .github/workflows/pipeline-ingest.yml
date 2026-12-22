@@ -1,12 +1,28 @@
-name: Pipeline ingest (manual dry run)
+name: Pipeline ingest (Phase 2 shadow dry runs)
 
-# PR 1 (Phase 1): dormant by construction. Manual dispatch only — no
-# schedule, no push trigger. Dry-run default; the writer is a null
-# writer and nothing is written to Cloudflare. The write path needs
-# two switches that do not exist in PR 1's merged state (a repo
-# variable enabling writes + an explicit write mode), so dispatching
-# with mode=write fails closed. See pipeline/README.md.
+# Phase 2 (PR S): Ben's go-ahead Dec 21 23:30 MST (via Primary) --
+# scheduled dry runs / shadow mode for ONE market day, null writer
+# only, no R2 writes, EDGAR and Alpaca News stay disabled. The
+# schedule below fetches only inside the pinned UTC window
+# (PHASE2_SHADOW_DATE / PHASE2_NOT_BEFORE_UTC, enforced by
+# pipeline/ingest/shadow.py before any fetch); every other tick
+# exits with an outside_shadow_date evidence report. Pipeline
+# removes this schedule trigger by 17:00 UTC the day after the
+# shadow date and verifies the guard-exit runs. Manual dispatch
+# stays dry-run by default; mode=write still fails closed (the
+# write switches do not exist). See pipeline/README.md.
+#
+# Denominator ruling (Primary, pending at PR open): the pin below
+# is Dec 22 from 14:15 UTC = 39 ticks covering the full session
+# (14:30 UTC open), readout normalized per tick and bucketed by
+# regime. If Primary rules for the clean 96-tick day instead, flip
+# the two PHASE2_* lines to 2026-12-23 / 00:00 before merge --
+# no code change. If this PR has not merged in time for the
+# 14:15 UTC Dec 22 tick, do not merge the Dec 22 pin late (that
+# measures a partial session); flip to Dec 23 first.
 "on":
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -22,6 +38,10 @@ permissions:
 concurrency:
   group: pipeline-ingest
   cancel-in-progress: false
+
+env:
+  PHASE2_SHADOW_DATE: "2026-12-22"
+  PHASE2_NOT_BEFORE_UTC: "14:15"
 
 jobs:
   ingest:
@@ -39,11 +59,11 @@ jobs:
         env:
           PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
         run: |
-          python3 -m pipeline.ingest.main --mode "${{ inputs.mode }}" --report pipeline-ingest-report.json
+          python3 -m pipeline.ingest.main --mode "${{ inputs.mode || 'dry-run' }}" --event-name "${{ github.event_name }}" --shadow-date "$PHASE2_SHADOW_DATE" --shadow-not-before-utc "$PHASE2_NOT_BEFORE_UTC" --report pipeline-ingest-report.json
           cat pipeline-ingest-report.json
       - name: Upload dry-run report
         uses: actions/upload-artifact@v4
         with:
           name: pipeline-ingest-report
           path: pipeline-ingest-report.json
-          retention-days: 3
+          retention-days: 7

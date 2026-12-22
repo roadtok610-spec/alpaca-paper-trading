@@ -1,9 +1,12 @@
-"""Dormancy tests for PR 1 (plan: "dormant by construction").
+"""Dormancy tests (plan: "dormant by construction"; Phase 2 / PR S
+adds the one Ben-approved exception, a single shadow day).
 
 Each layer that prevents Cloudflare writes is checked by a test,
 not by reading the code and hoping:
 
-- the ingest workflow is workflow_dispatch only (no schedule, no push);
+- the ingest workflow triggers are exactly the Phase 2 schedule
+  (*/15, guard-pinned to one UTC date) plus workflow_dispatch,
+  never push;
 - the writer factory returns the null writer for every PR 1 config;
 - no repo secrets are referenced in the ingest workflow or the ingest
   code; no real R2/S3 client exists anywhere under pipeline/ingest.
@@ -39,12 +42,17 @@ class WorkflowDormancyTestCase(unittest.TestCase):
     def test_workflow_exists(self):
         self.assertTrue(os.path.exists(WORKFLOW))
 
-    def test_no_schedule_trigger(self):
+    def test_phase2_schedule_is_the_only_schedule(self):
+        # Ben's Dec 21 23:30 MST go-ahead: one shadow day at the
+        # planned 15-min cadence, guard-pinned. Any other cron, or
+        # a schedule without the pinned window, is drift.
         text = read_workflow()
-        for line in text.splitlines():
-            self.assertIsNone(
-                re.match(r"\s*schedule\s*:", line),
-                "schedule trigger found: %r" % line)
+        crons = re.findall(r'cron:\s*"([^"]+)"', text)
+        self.assertEqual(crons, ["*/15 * * * *"])
+        self.assertIn("PHASE2_SHADOW_DATE:", text)
+        self.assertIn("PHASE2_NOT_BEFORE_UTC:", text)
+        self.assertIn("--event-name", text)
+        self.assertIn("--shadow-date", text)
 
     def test_no_push_trigger(self):
         text = read_workflow()
@@ -53,7 +61,7 @@ class WorkflowDormancyTestCase(unittest.TestCase):
                 re.match(r"\s*push\s*:", line),
                 "push trigger found: %r" % line)
 
-    def test_workflow_dispatch_only(self):
+    def test_workflow_dispatch_still_available(self):
         text = read_workflow()
         self.assertIn("workflow_dispatch:", text)
         self.assertIn('default: "dry-run"', text)

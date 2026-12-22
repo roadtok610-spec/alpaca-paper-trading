@@ -51,8 +51,7 @@ constructor change, not a rewrite.
 batch, manifest — with Google News RSS as the only source family and
 one query enabled (earnings/guidance; the other six draft query
 families are registered disabled in `ingest/registry.json`). The
-pipeline is **dormant by construction**: the workflow is
-`workflow_dispatch` only (no schedule, no push trigger), manual runs
+pipeline is **dormant by construction**: manual runs
 default to dry-run, and the writer is a null writer that records
 would-be objects and writes nothing (`writes_attempted=0`). The real
 R2 writer does not exist yet; it needs two switches (a repo variable
@@ -124,6 +123,21 @@ call, one gated PR at a time (implementation plan, Drive).
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
+- `shadow.py` — Phase 2 shadow-day guard (PR S; Ben's go-ahead
+  Dec 21 23:30 MST via Primary): the workflow's `*/15` schedule
+  fetches only inside the pinned UTC window
+  (`PHASE2_SHADOW_DATE` / `PHASE2_NOT_BEFORE_UTC` in
+  `.github/workflows/pipeline-ingest.yml`); every other scheduled
+  tick exits before any fetch with an `outside_shadow_date`
+  evidence report (`fetch_attempted: false`, `writes_attempted:
+  0`, derived scheduled tick vs actual start, market-regime
+  bucket for the readout). Scheduled ticks force dry-run with
+  writes disabled whatever the inputs/repo variable say; manual
+  dispatch never consults the guard. Pipeline removes the
+  schedule trigger by 17:00 UTC the day after the shadow date —
+  the guard means a forgotten trigger fetches nothing meanwhile.
+  Only `google-news-earnings-guidance` is enabled; EDGAR and
+  Alpaca News stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version
