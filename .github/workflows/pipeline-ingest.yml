@@ -1,4 +1,5 @@
 name: Pipeline ingest (Phase 2 shadow dry runs)
+# Test re-registration 2026-12-22 18:12 UTC: comment-only change after GitHub 2FA was enabled on the account, to re-register the schedule trigger. No behaviour change.
 
 # Phase 2 (PR S): Ben's go-ahead Dec 21 23:30 MST (via Primary) --
 # scheduled dry runs / shadow mode for ONE market day, null writer
