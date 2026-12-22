@@ -22,7 +22,7 @@ name: Pipeline ingest (Phase 2 shadow dry runs)
 # measures a partial session); flip to Dec 23 first.
 "on":
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "2,17,32,47 * * * *"
   workflow_dispatch:
     inputs:
       mode:
