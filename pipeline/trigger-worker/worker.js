@@ -167,6 +167,15 @@ export async function dispatchIngest(env, fetchFn = fetch) {
         Authorization: `Bearer ${env.GITHUB_TOKEN}`,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
+        // GitHub requires a User-Agent header: without one it
+        // returns 403 "Request forbidden by administrative rules.
+        // Please make sure your request has a User-Agent header"
+        // (Health Bot #agent-status post 00:00 MST Dec 23, 2026 —
+        // the token permissions were never the problem). The
+        // Workers runtime sends no User-Agent by default, so set
+        // it explicitly. Slack posting fetches need none; leave
+        // them alone.
+        "User-Agent": "alpaca-paper-trading-cloudflare-trigger",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),

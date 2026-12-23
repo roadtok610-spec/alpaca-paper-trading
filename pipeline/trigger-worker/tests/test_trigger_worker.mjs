@@ -86,6 +86,21 @@ test("dispatch posts workflow_dispatch, dry-run, ref main", async () => {
   });
 });
 
+// GitHub returns 403 "Request forbidden by administrative rules.
+// Please make sure your request has a User-Agent header" when the
+// dispatch fetch carries no User-Agent (Health Bot #agent-status
+// post 00:00 MST Dec 23, 2026 — the token permissions were never
+// the problem). Pin the header here.
+test("dispatch fetch sends a User-Agent header (GitHub requires one)", async () => {
+  const fetchFn = mockFetch(204);
+  await dispatchIngest(env, fetchFn);
+  assert.equal(fetchFn.calls.length, 1);
+  assert.equal(
+    fetchFn.calls[0].init.headers["User-Agent"],
+    "alpaca-paper-trading-cloudflare-trigger",
+  );
+});
+
 test("non-2xx dispatch throws without echoing the token", async () => {
   const fetchFn = mockFetch(403);
   await assert.rejects(
