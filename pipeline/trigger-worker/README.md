@@ -54,6 +54,21 @@ compute. This Worker is that clock — nothing more.
 4. Rotation = revocation: rotating the token and re-setting the
    secret cuts off the old one. Record each rotation (Data QC pin).
 
+## Failure reporting to Slack
+
+A failed dispatch is also reported to Slack **#agent-status**,
+so Pipeline can read the failure without anyone pasting Worker
+logs. Ben sets this up: a Slack app / incoming webhook for
+#agent-status, stored as the Worker secret `SLACK_WEBHOOK_URL`
+(`wrangler secret put SLACK_WEBHOOK_URL`) — never in this repo.
+The post names the Worker, the tick time, the dispatch target
+(`pipeline-ingest.yml`, ref `main`, mode `dry-run`), the status,
+and GitHub's message. It is best-effort only: if the webhook is
+unset the Worker stays silent, and a Slack failure never masks
+the dispatch error (the original error is still the one thrown).
+A successful dispatch posts nothing. Neither secret value ever
+appears in the Slack message or the thrown error.
+
 ## Shadow verification (before relying on it)
 
 Per Data's QC pins, Cloudflare ticks are shadow-verified first:
