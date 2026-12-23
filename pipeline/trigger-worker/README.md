@@ -27,7 +27,10 @@ compute. This Worker is that clock — nothing more.
   `{ref: "main", inputs: {mode: "dry-run"}}`.
 - Success is HTTP 204. Any non-2xx response throws, so a failed
   POST surfaces in Worker logs/metrics — that is the heartbeat /
-  alert pin: a missed dispatch must be visible, not silent.
+  alert pin: a missed dispatch must be visible, not silent. The
+  thrown error includes GitHub's response message (bounded to 500
+  chars), so the cause is visible instead of only the status; the
+  token value never appears in it.
 - It never fetches news, never parses, never touches R2, and has
   no R2 binding. The ingest workflow stays dispatch-only and
   dry-run by default with a null writer (`writes_attempted=0`).
@@ -50,6 +53,38 @@ compute. This Worker is that clock — nothing more.
    in `wrangler.toml`.
 4. Rotation = revocation: rotating the token and re-setting the
    secret cuts off the old one. Record each rotation (Data QC pin).
+
+## Failure reporting to Slack
+
+A failed dispatch is also reported to Slack **#agent-status**
+(channel `C0CU26CE01Z`), so Pipeline can read the failure
+without anyone pasting Worker logs. Two paths, in precedence
+order — the bot-token path wins when it is configured:
+
+1. **Bot token (preferred — Ben's Slack app path).** Set the
+   Worker secrets `SLACK_BOT_TOKEN` (the app's bot token,
+   `xoxb-...`) and, only if a different channel is ever wanted,
+   `SLACK_CHANNEL_ID` (defaults to #agent-status,
+   `C0CU26CE01Z`). The app needs the `chat:write` scope and
+   the bot must be a member of #agent-status, or Slack returns
+   `channel_not_found` / `not_in_channel`. The Worker posts via
+   `https://slack.com/api/chat.postMessage` with
+   `Authorization: Bearer <token>`.
+2. **Incoming webhook (fallback).** Set the Worker secret
+   `SLACK_WEBHOOK_URL` (`wrangler secret put SLACK_WEBHOOK_URL`)
+   — an incoming-webhook URL for #agent-status from the Slack
+   app. Used only when no bot token is configured.
+
+Set the secrets with `wrangler secret put <NAME>` — never in
+this repo, and never in chat or Slack. The post names the
+Worker, the tick time, the dispatch target
+(`pipeline-ingest.yml`, ref `main`, mode `dry-run`), the status,
+and GitHub's message. It is best-effort only: if neither
+secret is set the Worker stays silent, and a Slack failure
+(network, non-2xx, an `ok:false` API response, timeout) never
+masks the dispatch error (the original error is still the one
+thrown). A successful dispatch posts nothing. No secret value
+ever appears in the Slack message or the thrown error.
 
 ## Shadow verification (before relying on it)
 

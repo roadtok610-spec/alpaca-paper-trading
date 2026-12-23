@@ -4,16 +4,115 @@
 // dedupe, normalize, manifest) stays in GitHub Actions; this Worker
 // never fetches news, never parses, never touches R2.
 // Binding: env.GITHUB_TOKEN (Worker secret, fine-grained token with
-// actions:write scoped to this repo only). No other bindings.
+// actions:write scoped to this repo only). Optional failure-reporting
+// secrets, set by Ben: env.SLACK_BOT_TOKEN (Slack app bot token with
+// chat:write; the bot must be a member of #agent-status) and
+// env.SLACK_CHANNEL_ID (defaults to #agent-status below), or
+// env.SLACK_WEBHOOK_URL (Slack incoming-webhook URL for #agent-status).
+// When none of these is set, failure reporting is skipped silently.
+// No other bindings.
 
 const DISPATCH_URL =
   "https://api.github.com/repos/roadtok610-spec/alpaca-paper-trading/actions/workflows/pipeline-ingest.yml/dispatches";
+
+const MAX_ERROR_BODY_CHARS = 500;
+
+// Read GitHub's error detail out of a failed dispatch response, so
+// the thrown error names the cause (e.g. "Resource not accessible
+// by personal access token") instead of only the status. GitHub's
+// error body is JSON with a `message` field; anything else surfaces
+// as bounded raw text. An unreadable or empty body falls back to
+// the status-only message. The detail comes from the response body
+// only — never from the request headers — so the token value can
+// never appear in it.
+async function errorDetail(res) {
+  try {
+    if (typeof res.text !== "function") return "";
+    const text = await res.text();
+    if (!text) return "";
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed.message === "string" && parsed.message) {
+        return `: ${parsed.message.slice(0, MAX_ERROR_BODY_CHARS)}`;
+      }
+    } catch {
+      // Not JSON; fall through to the raw text below.
+    }
+    return `: ${text.slice(0, MAX_ERROR_BODY_CHARS)}`;
+  } catch {
+    return "";
+  }
+}
+
+const WORKER_NAME = "alpaca-paper-trading-cloudflare-trigger";
+
+// Default Slack channel for failure reports: #agent-status.
+const DEFAULT_SLACK_CHANNEL_ID = "C0CU26CE01Z";
+const SLACK_CHAT_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage";
+
+// Best-effort failure report to Slack #agent-status, so a failed
+// dispatch is readable without anyone pasting Worker logs. Two
+// paths, in precedence order — the bot-token path wins when it is
+// configured (Ben's Slack app path), otherwise the incoming-webhook
+// path is used:
+//   1. Bot token: env.SLACK_BOT_TOKEN (Worker secret; the app needs
+//      the chat:write scope and the bot must be a member of
+//      #agent-status) posts via chat.postMessage to
+//      env.SLACK_CHANNEL_ID (default #agent-status, above).
+//   2. Webhook: env.SLACK_WEBHOOK_URL (Worker secret) posts to the
+//      incoming-webhook URL.
+// When neither is set or both are empty this is a silent no-op.
+// This never throws: a Slack failure (network, non-2xx, an
+// ok:false Slack API response, timeout) is swallowed, so it can
+// never mask or replace the dispatch error. The message names the
+// Worker, the tick time, the dispatch target, and the GitHub
+// failure — never the GITHUB_TOKEN, SLACK_BOT_TOKEN, or webhook
+// URL values.
+export async function notifySlackFailure(env, message, fetchFn = fetch) {
+  const text =
+    `${WORKER_NAME}: dispatch failed at ${new Date().toISOString()} — ` +
+    `pipeline-ingest.yml, ref main, mode dry-run — ${message}`;
+  const initFor = (headers, body) => {
+    const init = { method: "POST", headers, body: JSON.stringify(body) };
+    if (typeof AbortSignal?.timeout === "function") {
+      init.signal = AbortSignal.timeout(10000);
+    }
+    return init;
+  };
+  try {
+    if (typeof env.SLACK_BOT_TOKEN === "string" && env.SLACK_BOT_TOKEN.length > 0) {
+      const channel =
+        typeof env.SLACK_CHANNEL_ID === "string" && env.SLACK_CHANNEL_ID.length > 0
+          ? env.SLACK_CHANNEL_ID
+          : DEFAULT_SLACK_CHANNEL_ID;
+      await fetchFn(
+        SLACK_CHAT_POST_MESSAGE_URL,
+        initFor(
+          {
+            Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          { channel, text },
+        ),
+      );
+      return true;
+    }
+    const url = env.SLACK_WEBHOOK_URL;
+    if (typeof url !== "string" || url.length === 0) return false;
+    await fetchFn(url, initFor({ "Content-Type": "application/json" }, { text }));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Dispatch one dry-run ingest tick. Success is HTTP 204 (GitHub's
 // dispatch endpoint returns no body). Any non-2xx response throws,
 // so a failed POST surfaces in Worker logs/metrics for the
 // heartbeat/alert pin. The token value is never logged and never
-// appears in a thrown error.
+// appears in a thrown error. Before throwing, a failed dispatch is
+// also reported to Slack when SLACK_BOT_TOKEN or SLACK_WEBHOOK_URL
+// is configured (bot token wins when both are set).
 export async function dispatchIngest(env, fetchFn = fetch) {
   if (typeof env.GITHUB_TOKEN !== "string" || env.GITHUB_TOKEN.length === 0) {
     throw new Error("dispatch failed: GITHUB_TOKEN is not configured");
@@ -29,7 +128,9 @@ export async function dispatchIngest(env, fetchFn = fetch) {
     body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),
   });
   if (res.status < 200 || res.status >= 300) {
-    throw new Error(`dispatch failed: GitHub API returned ${res.status}`);
+    const message = `dispatch failed: GitHub API returned ${res.status}${await errorDetail(res)}`;
+    await notifySlackFailure(env, message, fetchFn);
+    throw new Error(message);
   }
   return res;
 }
