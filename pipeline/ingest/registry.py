@@ -21,12 +21,13 @@ ALPACA_NEWS_BASE = "https://data.alpaca.markets/v1beta1/news"
 # (mixed case, punctuation) must never validate as a name.
 SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
-# Outlet RSS families (plan Phase 6a). Each outlet is its own family
+# Outlet RSS families (plan Phases 6a/6b). Each outlet is its own family
 # so record_id is outlet-level: guid collisions across outlets cannot
 # merge distinct records. Their feed URL is explicit in the registry
 # (no builder to guess from), and enabling one requires recorded
 # terms verification, below.
-OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga")
+OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
+                   "nasdaq", "investing", "seeking-alpha")
 
 RECONCILIATION_CLASSES = (
     "deterministic",

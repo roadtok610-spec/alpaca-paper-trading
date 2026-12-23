@@ -1,6 +1,11 @@
-"""Tests for outlet RSS dormant prep (plan Phase 6a, protocol 1-3).
+"""Tests for outlet RSS dormant prep (plan Phases 6a/6b, protocol 1-3).
 
-CNBC / MarketWatch / Benzinga are registered DISABLED. Nothing polls
+CNBC / MarketWatch / Benzinga (6a) and Nasdaq / Investing.com /
+Seeking Alpha (6b) are registered DISABLED. Yahoo Finance and Zacks
+(also 6b in the plan) are deliberately NOT registered: Yahoo's feed
+is per-ticker and reported retired (404, Nov 2026), and no clear
+public Zacks feed URL was found -- a guessed URL would be fake
+coverage. Both wait for the verification wave. Nothing polls
 them: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
@@ -42,6 +47,15 @@ EXPECTED = {
     "benzinga-top-stories": (
         "benzinga", "www.benzinga.com",
         "https://www.benzinga.com/feed"),
+    "nasdaq-original": (
+        "nasdaq", "www.nasdaq.com",
+        "https://www.nasdaq.com/feed/nasdaq-original/rss.xml"),
+    "investing-stock-market": (
+        "investing", "www.investing.com",
+        "https://www.investing.com/rss/news_25.rss"),
+    "seeking-alpha-market-currents": (
+        "seeking-alpha", "seekingalpha.com",
+        "https://seekingalpha.com/market_currents.xml"),
 }
 
 
@@ -78,12 +92,27 @@ class OutletRegistryTestCase(unittest.TestCase):
                          ["google-news-earnings-guidance"])
 
     def test_enabling_without_terms_verification_rejected(self):
-        bad = copy.deepcopy(self.registry)
-        for source in bad["sources"]:
-            if source["id"] == "cnbc-finance":
-                source["enabled"] = True
-        with self.assertRaises(RegistryError):
-            validate_registry(bad)
+        # Every outlet, 6a and 6b alike: no terms verification,
+        # no polling. Checked per-outlet so a family accidentally
+        # left out of OUTLET_FAMILIES cannot slip through.
+        for outlet_id in EXPECTED:
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == outlet_id:
+                    source["enabled"] = True
+            with self.assertRaises(RegistryError, msg=outlet_id):
+                validate_registry(bad)
+
+    def test_yahoo_and_zacks_not_registered(self):
+        # Plan 6b names them, but neither has a registrable feed
+        # yet (see module docstring). Pinning their absence keeps
+        # a guessed/dead URL from being added silently; adding
+        # either needs verified feed evidence in review.
+        ids = [s["id"] for s in self.registry["sources"]]
+        families = [s["family"] for s in self.registry["sources"]]
+        for absent in ("yahoo", "yahoo-finance", "zacks"):
+            self.assertNotIn(absent, families)
+            self.assertFalse(any(absent in i for i in ids), absent)
 
     def test_enabling_with_terms_verified_passes(self):
         ok = copy.deepcopy(self.registry)

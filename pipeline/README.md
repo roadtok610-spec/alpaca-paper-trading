@@ -88,8 +88,9 @@ call, one gated PR at a time (implementation plan, Drive).
   `next_page_token_present` in the source report, never silent.
   Parallel ingest only — the live trading path is untouched. Known
   gaps: no crypto coverage, partial analyst-action coverage.
-- Outlet RSS (Phase 6a dormant prep): CNBC Finance, MarketWatch Top
-  Stories, and Benzinga registered **disabled**, each its own family
+- Outlet RSS (Phase 6a/6b dormant prep): CNBC Finance, MarketWatch Top
+  Stories, Benzinga, Nasdaq Original, Investing.com Stock Market
+  News, and Seeking Alpha Market Currents registered **disabled**, each its own family
   (record_id is outlet-level) with an explicit registry `feed_url`
   (https, host must match the declared rate-limit host, no
   credentials/fragment). Nothing polls them: registry validation
@@ -102,7 +103,13 @@ call, one gated PR at a time (implementation plan, Drive).
   overwritten). Benzinga category tags are not mapped to tickers at
   ingest — that is an enablement-review decision. MarketWatch
   MarketPulse/real-time-headlines are reported stale since mid-2025
-  and are deliberately not registered.
+  and are deliberately not registered. Yahoo Finance and Zacks
+  (also plan 6b) are not registered either: Yahoo's feed is
+  per-ticker and reported retired (404, Nov 2026), and no clear
+  public Zacks feed URL was found -- both wait for verified feed
+  evidence rather than a guessed URL. Seeking Alpha's feed notice
+  limits use to personal, non-commercial use; verification may
+  honestly end in skipping it.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
   hash).
