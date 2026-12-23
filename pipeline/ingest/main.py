@@ -8,12 +8,17 @@
 write AND the PIPELINE_WRITES_ENABLED repo variable is set (it is not
 set in PR 1, so every real run is a dry run).
 
-Phase 2 (PR S): with --event-name schedule the run is a shadow tick.
-It forces dry-run with writes disabled regardless of --mode or the
+The workflow is dispatch-only (the Phase 2 shadow schedule was
+removed after the Dec 22, 2026 shadow day), but the CLI keeps the
+guard: with --event-name schedule the run is a shadow tick. It
+forces dry-run with writes disabled regardless of --mode or the
 repo variable, and consults the shadow guard first: outside the
 pinned UTC window (--shadow-date / --shadow-not-before-utc) it exits
 0 before any fetch with an outside_shadow_date evidence report.
-Manual dispatch never consults the guard. --fixture feeds a local
+Manual dispatch never consults the guard. Every report carries
+fetch_attempted unconditionally (True once a run reaches the fetch
+path, False on a guard exit) so coverage denominators never depend
+on event type. --fixture feeds a local
 RSS file instead of the network; it is a local-dev aid only and the
 workflow never passes it. Exit 0 on a successful run, 1 on failure.
 The JSON report goes to stdout and, with --report, to a file.
@@ -111,9 +116,9 @@ def main(argv=None):
         writes_enabled=(False if scheduled
                         else _writes_enabled_from_env()),
         run_id=args.run_id)
+    report["fetch_attempted"] = True
     if shadow is not None:
         report["shadow"] = shadow
-        report["fetch_attempted"] = True
     text = json.dumps(report, indent=2, sort_keys=True)
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
