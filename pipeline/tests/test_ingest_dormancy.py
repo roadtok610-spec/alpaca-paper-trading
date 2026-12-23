@@ -1,12 +1,13 @@
-"""Dormancy tests (plan: "dormant by construction"; Phase 2 / PR S
-adds the one Ben-approved exception, a single shadow day).
+"""Dormancy tests (plan: "dormant by construction").
 
 Each layer that prevents Cloudflare writes is checked by a test,
 not by reading the code and hoping:
 
-- the ingest workflow triggers are exactly the Phase 2 schedule
-  (*/15, guard-pinned to one UTC date) plus workflow_dispatch,
-  never push;
+- the ingest workflow is workflow_dispatch only: the Phase 2
+  single-day shadow schedule was removed after the Dec 22, 2026
+  shadow day (Pipeline backstop, by 17:00 UTC Dec 23), and no
+  schedule or push trigger may reappear without a new Ben
+  go-ahead;
 - the writer factory returns the null writer for every PR 1 config;
 - no repo secrets are referenced in the ingest workflow or the ingest
   code; no real R2/S3 client exists anywhere under pipeline/ingest.
@@ -42,17 +43,21 @@ class WorkflowDormancyTestCase(unittest.TestCase):
     def test_workflow_exists(self):
         self.assertTrue(os.path.exists(WORKFLOW))
 
-    def test_phase2_schedule_is_the_only_schedule(self):
-        # Ben's Dec 21 23:30 MST go-ahead: one shadow day at the
-        # planned 15-min cadence, guard-pinned. Any other cron, or
-        # a schedule without the pinned window, is drift.
+    def test_no_schedule_trigger_after_phase2_shadow(self):
+        # Ben's Dec 21 23:30 MST go-ahead covered ONE shadow day
+        # (Dec 22, 2026). The trigger-removal backstop (by 17:00
+        # UTC Dec 23) takes the workflow back to dispatch-only;
+        # any cron, schedule block, or leftover Phase 2 window pin
+        # is drift and needs a new Ben go-ahead.
         text = read_workflow()
         crons = re.findall(r'cron:\s*"([^"]+)"', text)
-        self.assertEqual(crons, ["*/15 * * * *"])
-        self.assertIn("PHASE2_SHADOW_DATE:", text)
-        self.assertIn("PHASE2_NOT_BEFORE_UTC:", text)
-        self.assertIn("--event-name", text)
-        self.assertIn("--shadow-date", text)
+        self.assertEqual(crons, [])
+        for line in text.splitlines():
+            self.assertIsNone(
+                re.match(r"\s*schedule\s*:", line),
+                "schedule trigger found: %r" % line)
+        self.assertNotIn("PHASE2_SHADOW_DATE", text)
+        self.assertNotIn("PHASE2_NOT_BEFORE_UTC", text)
 
     def test_no_push_trigger(self):
         text = read_workflow()

@@ -146,20 +146,22 @@ call, one gated PR at a time (implementation plan, Drive).
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
 - `shadow.py` — Phase 2 shadow-day guard (PR S; Ben's go-ahead
-  Dec 21 23:30 MST via Primary): the workflow's `*/15` schedule
-  fetches only inside the pinned UTC window
-  (`PHASE2_SHADOW_DATE` / `PHASE2_NOT_BEFORE_UTC` in
-  `.github/workflows/pipeline-ingest.yml`); every other scheduled
-  tick exits before any fetch with an `outside_shadow_date`
-  evidence report (`fetch_attempted: false`, `writes_attempted:
-  0`, derived scheduled tick vs actual start, market-regime
-  bucket for the readout). Scheduled ticks force dry-run with
-  writes disabled whatever the inputs/repo variable say; manual
-  dispatch never consults the guard. Pipeline removes the
-  schedule trigger by 17:00 UTC the day after the shadow date —
-  the guard means a forgotten trigger fetches nothing meanwhile.
-  Only `google-news-earnings-guidance` is enabled; EDGAR and
-  Alpaca News stay registered-disabled.
+  Dec 21 23:30 MST via Primary). The shadow day ran Dec 22, 2026
+  as a partial day (8 of 39 intended quarters fetched; the GitHub
+  schedule trigger fired once, late) and the schedule trigger was
+  then removed — the workflow is dispatch-only again, and no
+  cadence returns without a new Ben go-ahead (trigger mechanism
+  is his switch-plan decision). The guard stays as defence in
+  depth: a scheduled tick (`--event-name schedule`) fetches only
+  inside an explicitly pinned UTC window, exits before any fetch
+  outside it with an `outside_shadow_date` evidence report
+  (`fetch_attempted: false`, `writes_attempted: 0`, derived
+  scheduled tick vs actual start, market-regime bucket), and
+  forces dry-run with writes disabled whatever the inputs/repo
+  variable say; manual dispatch never consults the guard. Every
+  run report carries `fetch_attempted` unconditionally. Only
+  `google-news-earnings-guidance` is enabled; EDGAR, Alpaca News,
+  and the six outlet feeds stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version

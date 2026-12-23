@@ -82,6 +82,18 @@ class ShadowGuardTestCase(unittest.TestCase):
                 at("2026-12-22T15:00:00Z"), shadow_date=SHADOW_DATE,
                 not_before="2:15pm")
 
+    def test_trailing_newline_rejected(self):
+        # fullmatch, not match-with-$: $ also matches before a
+        # trailing newline, so "14:15\n" used to parse as valid.
+        with self.assertRaises(ValueError):
+            evaluate_shadow_guard(
+                at("2026-12-22T15:00:00Z"), shadow_date=SHADOW_DATE,
+                not_before="14:15\n")
+        with self.assertRaises(ValueError):
+            evaluate_shadow_guard(
+                at("2026-12-22T15:00:00Z"),
+                shadow_date="2026-12-22\n", not_before=NOT_BEFORE)
+
     def test_evidence_fields_present(self):
         result = self.guard(at("2026-12-23T00:00:42Z"))
         self.assertEqual(result["shadow_date"], SHADOW_DATE)
@@ -173,6 +185,20 @@ class ScheduledCliTestCase(unittest.TestCase):
         self.assertEqual(report["writes_attempted"], 0)
         self.assertTrue(report["fetch_attempted"])
         self.assertIn("regime", report["shadow"])
+
+
+    def test_manual_dispatch_report_has_fetch_attempted(self):
+        # fetch_attempted is unconditional evidence (Phase 2
+        # readout pin): a fetched tick says so whether it was a
+        # scheduled shadow tick or a staffed manual dispatch, so
+        # coverage denominators never depend on event type.
+        fixture = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "fixtures",
+            "google-news-basic.xml")
+        code, report = self._run_cli(["--fixture", fixture])
+        self.assertEqual(code, 0)
+        self.assertTrue(report["fetch_attempted"])
+        self.assertEqual(report["writes_attempted"], 0)
 
 
 if __name__ == "__main__":

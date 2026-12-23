@@ -11,20 +11,20 @@ is never indistinguishable from a dead schedule (Data QC pin,
 #pipeline Dec 22). Manual workflow_dispatch runs do not consult
 this guard.
 
-The window is pinned in the workflow env (PHASE2_SHADOW_DATE /
-PHASE2_NOT_BEFORE_UTC), not here, so Primary's denominator ruling
--- Dec 22 from 14:15 UTC (39 ticks, full session) vs Dec 23 from
-00:00 UTC (clean 96) -- is a two-line workflow change in review,
-never a code change. Removing the schedule trigger after the
-shadow day remains Pipeline's manual backstop (by 17:00 UTC the
-following day); this guard means a forgotten trigger fetches
-nothing in the meantime.
+The shadow day ran Dec 22, 2026 (14:15-23:45 UTC pin, 39 intended
+quarters; partial-day readout: 8 fetched, 31 missed -- the GitHub
+schedule trigger fired once, late). The schedule trigger was then
+removed from the workflow (dispatch-only again); this guard stays
+as defence in depth: if a schedule trigger is ever re-added under
+a new Ben go-ahead, a scheduled tick still fetches only inside an
+explicitly pinned window passed on the command line, and fails
+closed without one.
 """
 import re
 from datetime import datetime, time, timezone
 
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_TIME_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 # Market-regime buckets for the Phase 2 readout (Data QC pin):
 # per-tick normalization alone mixes regimes, so every scheduled
@@ -47,14 +47,14 @@ def _require_aware(moment):
 
 
 def _parse_shadow_date(shadow_date):
-    if not _DATE_RE.match(shadow_date or ""):
+    if not _DATE_RE.fullmatch(shadow_date or ""):
         raise ValueError(
             "shadow_date must be YYYY-MM-DD, got %r" % (shadow_date,))
     return datetime.strptime(shadow_date, "%Y-%m-%d").date()
 
 
 def _parse_not_before(not_before):
-    if not _TIME_RE.match(not_before or ""):
+    if not _TIME_RE.fullmatch(not_before or ""):
         raise ValueError(
             "not_before must be HH:MM (UTC), got %r" % (not_before,))
     hour, minute = not_before.split(":")
