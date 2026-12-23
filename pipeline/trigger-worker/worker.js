@@ -51,7 +51,7 @@ const DEFAULT_SLACK_CHANNEL_ID = "C0CU26CE01Z";
 const SLACK_CHAT_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage";
 
 // Best-effort failure report to Slack #agent-status, so a failed
-// dispatch is readable without anyone pasting Worker logs. Two
+// tick is readable without anyone pasting Worker logs. Two
 // paths, in precedence order — the bot-token path wins when it is
 // configured (Ben's Slack app path), otherwise the incoming-webhook
 // path is used:
@@ -64,10 +64,16 @@ const SLACK_CHAT_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage";
 // When neither is set or both are empty this is a silent no-op.
 // This never throws: a Slack failure (network, non-2xx, an
 // ok:false Slack API response, timeout) is swallowed, so it can
-// never mask or replace the dispatch error. The message names the
-// Worker, the tick time, the dispatch target, and the GitHub
-// failure — never the GITHUB_TOKEN, SLACK_BOT_TOKEN, or webhook
-// URL values.
+// never mask or replace the tick error. The message names the
+// Worker, the tick time, the dispatch target, and the failure —
+// never the GITHUB_TOKEN, SLACK_BOT_TOKEN, or webhook URL values.
+// It is called for ANY failure that stops a tick (missing secret,
+// network failure, non-2xx dispatch, …), not only for a failed
+// dispatch response — see reportFailureOnce below. It cannot
+// report a failure that stops the Worker deploying at all (a
+// build/deploy error): no Worker code runs in that case, and
+// those surface as Workers Builds check failures / in the
+// Cloudflare dashboard instead.
 export async function notifySlackFailure(env, message, fetchFn = fetch) {
   const text =
     `${WORKER_NAME}: dispatch failed at ${new Date().toISOString()} — ` +
@@ -106,38 +112,98 @@ export async function notifySlackFailure(env, message, fetchFn = fetch) {
   }
 }
 
+// Build the Slack message for a failed tick from the error that
+// stopped it, labelled by the stage that failed. The message is
+// bounded and built from error text only — never from a secret
+// value, which no error in this Worker ever carries.
+function notifyMessageFor(err) {
+  const detail = String(err?.message ?? err ?? "unknown error").slice(
+    0,
+    MAX_ERROR_BODY_CHARS,
+  );
+  if (detail.includes("GITHUB_TOKEN is not configured")) {
+    return "dispatch failed: missing GITHUB_TOKEN secret — GitHub dispatch was not attempted";
+  }
+  if (detail.startsWith("dispatch failed: GitHub API returned")) {
+    return detail;
+  }
+  return `dispatch failed: GitHub dispatch request failed: ${detail}`;
+}
+
+// Errors already reported to Slack. Both dispatchIngest (which
+// knows the stage that failed) and the scheduled handler (the
+// single funnel for anything else that stops the tick) report
+// through reportFailureOnce, and this set makes one failed tick
+// report exactly once, never twice.
+const reportedErrors = new WeakSet();
+
+async function reportFailureOnce(env, err, fetchFn = fetch) {
+  if (err && typeof err === "object") {
+    if (reportedErrors.has(err)) return;
+    reportedErrors.add(err);
+  }
+  await notifySlackFailure(env, notifyMessageFor(err), fetchFn);
+}
+
 // Dispatch one dry-run ingest tick. Success is HTTP 204 (GitHub's
-// dispatch endpoint returns no body). Any non-2xx response throws,
-// so a failed POST surfaces in Worker logs/metrics for the
-// heartbeat/alert pin. The token value is never logged and never
-// appears in a thrown error. Before throwing, a failed dispatch is
-// also reported to Slack when SLACK_BOT_TOKEN or SLACK_WEBHOOK_URL
-// is configured (bot token wins when both are set).
+// dispatch endpoint returns no body). Any failure that stops the
+// tick — missing GITHUB_TOKEN, a fetch/network throw talking to
+// GitHub, a non-2xx response (thrown error carries GitHub's
+// message, bounded, via errorDetail), or anything else — is
+// reported to Slack exactly once via reportFailureOnce (when
+// SLACK_BOT_TOKEN or SLACK_WEBHOOK_URL is configured; bot token
+// wins when both are set) and then rethrown, so a failed tick
+// still surfaces in Worker logs/metrics for the heartbeat/alert
+// pin. The token value is never logged and never appears in a
+// thrown error or a Slack message.
 export async function dispatchIngest(env, fetchFn = fetch) {
-  if (typeof env.GITHUB_TOKEN !== "string" || env.GITHUB_TOKEN.length === 0) {
-    throw new Error("dispatch failed: GITHUB_TOKEN is not configured");
+  try {
+    if (typeof env.GITHUB_TOKEN !== "string" || env.GITHUB_TOKEN.length === 0) {
+      throw new Error("dispatch failed: GITHUB_TOKEN is not configured");
+    }
+    const res = await fetchFn(DISPATCH_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        // GitHub requires a User-Agent header: without one it
+        // returns 403 "Request forbidden by administrative rules.
+        // Please make sure your request has a User-Agent header"
+        // (Health Bot #agent-status post 00:00 MST Dec 23, 2026 —
+        // the token permissions were never the problem). The
+        // Workers runtime sends no User-Agent by default, so set
+        // it explicitly. Slack posting fetches need none; leave
+        // them alone.
+        "User-Agent": "alpaca-paper-trading-cloudflare-trigger",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        `dispatch failed: GitHub API returned ${res.status}${await errorDetail(res)}`,
+      );
+    }
+    return res;
+  } catch (err) {
+    await reportFailureOnce(env, err, fetchFn);
+    throw err;
   }
-  const res = await fetchFn(DISPATCH_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),
-  });
-  if (res.status < 200 || res.status >= 300) {
-    const message = `dispatch failed: GitHub API returned ${res.status}${await errorDetail(res)}`;
-    await notifySlackFailure(env, message, fetchFn);
-    throw new Error(message);
-  }
-  return res;
 }
 
 export default {
   async scheduled(_event, env, _ctx) {
-    await dispatchIngest(env);
+    try {
+      await dispatchIngest(env);
+    } catch (err) {
+      // dispatchIngest already reported its own failures; this is
+      // the single funnel for anything else that stops the tick,
+      // and reportFailureOnce dedupes, so one failed tick still
+      // notifies exactly once. The original error is rethrown.
+      await reportFailureOnce(env, err);
+      throw err;
+    }
   },
   fetch() {
     // No HTTP dispatch path: a web request must never trigger a run.

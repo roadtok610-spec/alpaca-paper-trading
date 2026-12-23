@@ -86,6 +86,21 @@ test("dispatch posts workflow_dispatch, dry-run, ref main", async () => {
   });
 });
 
+// GitHub returns 403 "Request forbidden by administrative rules.
+// Please make sure your request has a User-Agent header" when the
+// dispatch fetch carries no User-Agent (Health Bot #agent-status
+// post 00:00 MST Dec 23, 2026 — the token permissions were never
+// the problem). Pin the header here.
+test("dispatch fetch sends a User-Agent header (GitHub requires one)", async () => {
+  const fetchFn = mockFetch(204);
+  await dispatchIngest(env, fetchFn);
+  assert.equal(fetchFn.calls.length, 1);
+  assert.equal(
+    fetchFn.calls[0].init.headers["User-Agent"],
+    "alpaca-paper-trading-cloudflare-trigger",
+  );
+});
+
 test("non-2xx dispatch throws without echoing the token", async () => {
   const fetchFn = mockFetch(403);
   await assert.rejects(
@@ -320,4 +335,92 @@ test("scheduled handler dispatches once via the cron trigger", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// Run the scheduled handler with a controlled global fetch.
+async function runScheduled(scheduledEnv, fetchFn) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchFn;
+  try {
+    await worker.scheduled({}, scheduledEnv, {});
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+// Mock fetch that throws on the dispatch URL (a network/DNS
+// failure talking to GitHub) and answers any other URL (Slack)
+// with slackStatus, or throws when slackThrows is set.
+function mockFetchThrowingDispatch({ slackStatus = 200, slackThrows = false } = {}) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url, init });
+    if (url === DISPATCH_URL) throw new Error("network down");
+    if (slackThrows) throw new Error("slack unreachable");
+    return {
+      status: slackStatus,
+      ok: slackStatus >= 200 && slackStatus < 300,
+      text: async () => "",
+    };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test("scheduled: missing GITHUB_TOKEN notifies Slack once, naming the secret", async () => {
+  const fetchFn = mockFetchWithSlack(204, "");
+  await assert.rejects(
+    () => runScheduled({ SLACK_BOT_TOKEN: BOT_TOKEN }, fetchFn),
+    /GITHUB_TOKEN is not configured/,
+  );
+  // No dispatch was attempted, so the only call is the Slack post.
+  assert.equal(fetchFn.calls.length, 1);
+  assert.equal(fetchFn.calls[0].url, SLACK_API_URL);
+  const text = JSON.parse(fetchFn.calls[0].init.body).text;
+  assert.match(text, /missing GITHUB_TOKEN/);
+  assert.equal(text.includes(TOKEN), false);
+  assert.equal(text.includes(BOT_TOKEN), false);
+  assert.equal(text.includes(WEBHOOK), false);
+});
+
+test("scheduled: fetch throwing on dispatch notifies once with the fetch error", async () => {
+  const fetchFn = mockFetchThrowingDispatch();
+  await assert.rejects(() => runScheduled(envWithBot, fetchFn), /network down/);
+  // Dispatch attempt (threw) + exactly one Slack post.
+  assert.equal(fetchFn.calls.length, 2);
+  const slackCall = fetchFn.calls[1];
+  assert.equal(slackCall.url, SLACK_API_URL);
+  const text = JSON.parse(slackCall.init.body).text;
+  assert.match(text, /GitHub dispatch request failed/);
+  assert.match(text, /network down/);
+  assert.equal(text.includes(TOKEN), false);
+  assert.equal(text.includes(BOT_TOKEN), false);
+  assert.equal(text.includes(WEBHOOK), false);
+});
+
+test("scheduled: non-2xx dispatch notifies exactly once (no double post)", async () => {
+  const fetchFn = mockFetchWithSlack(403, GITHUB_403_BODY);
+  await assert.rejects(() => runScheduled(envWithBot, fetchFn), /GitHub API returned 403/);
+  assert.equal(fetchFn.calls.length, 2);
+  assert.equal(fetchFn.calls.filter((c) => c.url === SLACK_API_URL).length, 1);
+});
+
+test("scheduled: successful dispatch posts nothing to Slack", async () => {
+  const fetchFn = mockFetchWithSlack(204, "");
+  await runScheduled(envWithBot, fetchFn);
+  assert.equal(fetchFn.calls.length, 1);
+  assert.equal(fetchFn.calls[0].url, DISPATCH_URL);
+});
+
+test("scheduled: throwing Slack post on a fetch failure still throws the original error", async () => {
+  const fetchFn = mockFetchThrowingDispatch({ slackThrows: true });
+  await assert.rejects(() => runScheduled(envWithBot, fetchFn), /network down/);
+  assert.equal(fetchFn.calls.length, 2);
+  assert.equal(fetchFn.calls[1].url, SLACK_API_URL);
+});
+
+test("scheduled: failure with no Slack secret configured makes no Slack call", async () => {
+  const fetchFn = mockFetchWithSlack(204, "");
+  await assert.rejects(() => runScheduled({}, fetchFn), /GITHUB_TOKEN is not configured/);
+  assert.equal(fetchFn.calls.length, 0);
 });
