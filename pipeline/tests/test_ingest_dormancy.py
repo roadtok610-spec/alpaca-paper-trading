@@ -11,6 +11,8 @@ not by reading the code and hoping:
 - the writer factory returns the null writer for every PR 1 config;
 - no repo secrets are referenced in the ingest workflow or the ingest
   code; no real R2/S3 client exists anywhere under pipeline/ingest.
+- the trigger Worker name in wrangler.toml matches the deployed
+  Workers Builds application, so a deploy is never silently renamed.
 """
 import os
 import re
@@ -85,6 +87,31 @@ class WorkflowDormancyTestCase(unittest.TestCase):
     def test_concurrency_group_prevents_overlap(self):
         self.assertIn("concurrency:", read_workflow())
         self.assertIn("pipeline-ingest", read_workflow())
+
+
+TRIGGER_WRANGLER = os.path.join(REPO_ROOT, "pipeline",
+                                "trigger-worker", "wrangler.toml")
+
+
+class TriggerWorkerNameTestCase(unittest.TestCase):
+    def test_worker_name_matches_deployed_application(self):
+        # Ben created the Workers Builds application as
+        # alpaca-paper-trading-cloudflare-trigger (Dec 22, 2026);
+        # the config shipped as alpaca-ingest-trigger, so the first
+        # deploy overrode the name and Workers Builds offered to open
+        # a PR to fix the mismatch. The name in wrangler.toml must
+        # match the application name, or the next deploy overrides
+        # it again.
+        with open(TRIGGER_WRANGLER, encoding="utf-8") as fh:
+            text = fh.read()
+        names = re.findall(r'^name\s*=\s*"([^"]+)"', text, re.M)
+        self.assertEqual(names,
+                         ["alpaca-paper-trading-cloudflare-trigger"])
+
+    def test_trigger_cron_still_every_15_minutes(self):
+        with open(TRIGGER_WRANGLER, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('crons = ["*/15 * * * *"]', text)
 
 
 class WriterFactoryDormancyTestCase(unittest.TestCase):

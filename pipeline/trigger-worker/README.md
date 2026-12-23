@@ -1,9 +1,15 @@
 # pipeline/trigger-worker — Cloudflare Cron Trigger → GitHub Actions
 
-Status: **not yet connected.** Merging this PR only lands the Worker
-code in the repo. The trigger goes live when Ben connects Workers
-Builds to this repo at root `pipeline/trigger-worker` and sets the
-`GITHUB_TOKEN` Worker secret (below). Until then nothing fires.
+Status: **connected and deployed.** Ben connected Workers Builds
+at root `pipeline/trigger-worker` on Dec 22, 2026; the first
+deploy (version `b0776e22`) uploaded as
+`alpaca-paper-trading-cloudflare-trigger` with the `*/15 * * * *`
+schedule attached. The Worker name in `wrangler.toml` did not
+match the application name on that first deploy (it shipped as
+`alpaca-ingest-trigger`, Cloudflare overrode it) — fixed by the
+PR that carries this note. No ticks fire until the `GITHUB_TOKEN`
+Worker secret is set (below); until then each cron tick fails
+closed with a 401 and dispatches nothing.
 
 ## Why this exists
 

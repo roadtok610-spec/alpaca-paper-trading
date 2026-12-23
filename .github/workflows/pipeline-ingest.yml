@@ -9,6 +9,14 @@ name: Pipeline ingest (dormant, manual dry runs)
 # decision (GitHub schedule vs Cloudflare Cron Trigger), not a
 # default. Manual dispatch stays dry-run by default; mode=write
 # still fails closed (the write switches do not exist).
+# GitHub schedule retired (Ben, Dec 22, 2026): the Phase 2 shadow
+# schedule was removed by PR #285 and verified absent on main
+# 81b6bec (this file, pre-edit sha 72eee90b) — all four workflow
+# files were audited and none carries a schedule trigger, so there
+# is no GitHub scheduler left to delete or to fall back to. The
+# clock now lives in the Cloudflare Cron Trigger Worker
+# (pipeline/trigger-worker/), which POSTs workflow_dispatch every
+# 15 minutes. The dormancy test pins this file dispatch-only.
 # See pipeline/README.md.
 "on":
   workflow_dispatch:

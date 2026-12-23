@@ -207,7 +207,11 @@ python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-ba
   15 minutes; GitHub Actions keeps all ingest compute. Added after
   the Dec 22, 2026 Phase 2 shadow day, when GitHub's own scheduler
   fired once in 39 intended quarters: Ben's switch-plan decision
-  moves the clock to Cloudflare. Merging lands the code only — the
-  trigger goes live when Ben connects Workers Builds at root
-  `pipeline/trigger-worker` and sets the `GITHUB_TOKEN` Worker
-  secret. See `trigger-worker/README.md`.
+  moves the clock to Cloudflare. Deployed Dec 22, 2026 via Workers
+  Builds as `alpaca-paper-trading-cloudflare-trigger` (root
+  `pipeline/trigger-worker`, schedule every 15 minutes); ticks start
+  once Ben sets the `GITHUB_TOKEN` Worker secret. The GitHub
+  schedule trigger is retired — removed by PR #285 and verified
+  absent from every workflow file on main — so there is no GitHub
+  scheduler left to delete or fall back to. See
+  `trigger-worker/README.md`.

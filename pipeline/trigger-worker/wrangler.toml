@@ -6,7 +6,12 @@
 # GitHub token with actions:write, scoped to this repo only.
 # No R2 binding, no other bindings: this Worker only triggers
 # GitHub Actions; all ingest compute stays in Actions.
-name = "alpaca-ingest-trigger"
+# Name must match the Workers Builds application Ben created
+# (alpaca-paper-trading-cloudflare-trigger): the first deploy
+# (Dec 22, 2026, version b0776e22) overrode the shipped name
+# alpaca-ingest-trigger and Workers Builds offered to open a PR
+# to fix the mismatch.
+name = "alpaca-paper-trading-cloudflare-trigger"
 main = "worker.js"
 compatibility_date = "2026-12-22"
 workers_dev = true
