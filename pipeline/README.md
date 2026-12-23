@@ -198,6 +198,19 @@ call, one gated PR at a time (implementation plan, Drive).
   (`cadence.py`) landed first per Primary's ruling, and Ben's
   free key plus a further Primary ruling gate registration and
   any live poll.
+- `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
+  and switch runbook, draft for Data review / Primary ruling
+  (item 1 after #294): one manual write run under sub-caps, then
+  dormant; throttle rate per source/host as a precondition with
+  the streak / all-sources-throttled escalation threshold and
+  where that state lives; Data's item-2 packet cited for the
+  proposed enablement order (EDGAR, Alpaca, outlets
+  slowed/shadow-fetched, Google last). Prep only — the canary
+  itself is a later PR and needs Ben's explicit go-ahead. Two
+  facts stated correctly here that the #294 PR body got wrong:
+  the manifest has no top-level `records` count (only the
+  report does; use the per-source sum), and a slow-source 503
+  is `throttled_skip` after one attempt, not bounded retries.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
