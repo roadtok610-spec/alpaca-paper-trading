@@ -56,18 +56,35 @@ compute. This Worker is that clock — nothing more.
 
 ## Failure reporting to Slack
 
-A failed dispatch is also reported to Slack **#agent-status**,
-so Pipeline can read the failure without anyone pasting Worker
-logs. Ben sets this up: a Slack app / incoming webhook for
-#agent-status, stored as the Worker secret `SLACK_WEBHOOK_URL`
-(`wrangler secret put SLACK_WEBHOOK_URL`) — never in this repo.
-The post names the Worker, the tick time, the dispatch target
+A failed dispatch is also reported to Slack **#agent-status**
+(channel `C0CU26CE01Z`), so Pipeline can read the failure
+without anyone pasting Worker logs. Two paths, in precedence
+order — the bot-token path wins when it is configured:
+
+1. **Bot token (preferred — Ben's Slack app path).** Set the
+   Worker secrets `SLACK_BOT_TOKEN` (the app's bot token,
+   `xoxb-...`) and, only if a different channel is ever wanted,
+   `SLACK_CHANNEL_ID` (defaults to #agent-status,
+   `C0CU26CE01Z`). The app needs the `chat:write` scope and
+   the bot must be a member of #agent-status, or Slack returns
+   `channel_not_found` / `not_in_channel`. The Worker posts via
+   `https://slack.com/api/chat.postMessage` with
+   `Authorization: Bearer <token>`.
+2. **Incoming webhook (fallback).** Set the Worker secret
+   `SLACK_WEBHOOK_URL` (`wrangler secret put SLACK_WEBHOOK_URL`)
+   — an incoming-webhook URL for #agent-status from the Slack
+   app. Used only when no bot token is configured.
+
+Set the secrets with `wrangler secret put <NAME>` — never in
+this repo, and never in chat or Slack. The post names the
+Worker, the tick time, the dispatch target
 (`pipeline-ingest.yml`, ref `main`, mode `dry-run`), the status,
-and GitHub's message. It is best-effort only: if the webhook is
-unset the Worker stays silent, and a Slack failure never masks
-the dispatch error (the original error is still the one thrown).
-A successful dispatch posts nothing. Neither secret value ever
-appears in the Slack message or the thrown error.
+and GitHub's message. It is best-effort only: if neither
+secret is set the Worker stays silent, and a Slack failure
+(network, non-2xx, an `ok:false` API response, timeout) never
+masks the dispatch error (the original error is still the one
+thrown). A successful dispatch posts nothing. No secret value
+ever appears in the Slack message or the thrown error.
 
 ## Shadow verification (before relying on it)
 
