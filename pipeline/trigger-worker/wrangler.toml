@@ -1,0 +1,15 @@
+# Deployed via Workers Builds (GitHub connection, root pipeline/trigger-worker).
+# New commits on main redeploy/restart this Worker.
+# GITHUB_TOKEN is a Worker secret set in the dashboard / via
+# `wrangler secret put GITHUB_TOKEN`. Never put the token value in
+# this file or anywhere in this repo. It must be a fine-grained
+# GitHub token with actions:write, scoped to this repo only.
+# No R2 binding, no other bindings: this Worker only triggers
+# GitHub Actions; all ingest compute stays in Actions.
+name = "alpaca-ingest-trigger"
+main = "worker.js"
+compatibility_date = "2026-12-22"
+workers_dev = true
+
+[triggers]
+crons = ["*/15 * * * *"]

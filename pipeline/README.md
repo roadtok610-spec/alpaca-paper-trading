@@ -199,3 +199,15 @@ python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-ba
   DELETE (single exact key, If-Match + key-echo confirmation)
   prunes briefs older than ~2 months / undoes mistakes. Deployed
   Dec 21, 2026 via Workers Builds. See `read-api/README.md`.
+
+## Cron trigger (Cloudflare → GitHub Actions)
+
+- `trigger-worker/` — Cloudflare Cron Trigger Worker that POSTs
+  `workflow_dispatch` (dry-run only) to the ingest workflow every
+  15 minutes; GitHub Actions keeps all ingest compute. Added after
+  the Dec 22, 2026 Phase 2 shadow day, when GitHub's own scheduler
+  fired once in 39 intended quarters: Ben's switch-plan decision
+  moves the clock to Cloudflare. Merging lands the code only — the
+  trigger goes live when Ben connects Workers Builds at root
+  `pipeline/trigger-worker` and sets the `GITHUB_TOKEN` Worker
+  secret. See `trigger-worker/README.md`.

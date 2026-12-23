@@ -28,3 +28,4 @@ jobs:
         with:
           node-version: "22"
       - run: node pipeline/read-api/tests/test_worker.mjs
+      - run: node pipeline/trigger-worker/tests/test_trigger_worker.mjs
