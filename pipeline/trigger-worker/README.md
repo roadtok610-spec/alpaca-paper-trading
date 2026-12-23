@@ -27,7 +27,10 @@ compute. This Worker is that clock — nothing more.
   `{ref: "main", inputs: {mode: "dry-run"}}`.
 - Success is HTTP 204. Any non-2xx response throws, so a failed
   POST surfaces in Worker logs/metrics — that is the heartbeat /
-  alert pin: a missed dispatch must be visible, not silent.
+  alert pin: a missed dispatch must be visible, not silent. The
+  thrown error includes GitHub's response message (bounded to 500
+  chars), so the cause is visible instead of only the status; the
+  token value never appears in it.
 - It never fetches news, never parses, never touches R2, and has
   no R2 binding. The ingest workflow stays dispatch-only and
   dry-run by default with a null writer (`writes_attempted=0`).

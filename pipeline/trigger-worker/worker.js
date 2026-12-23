@@ -9,6 +9,35 @@
 const DISPATCH_URL =
   "https://api.github.com/repos/roadtok610-spec/alpaca-paper-trading/actions/workflows/pipeline-ingest.yml/dispatches";
 
+const MAX_ERROR_BODY_CHARS = 500;
+
+// Read GitHub's error detail out of a failed dispatch response, so
+// the thrown error names the cause (e.g. "Resource not accessible
+// by personal access token") instead of only the status. GitHub's
+// error body is JSON with a `message` field; anything else surfaces
+// as bounded raw text. An unreadable or empty body falls back to
+// the status-only message. The detail comes from the response body
+// only — never from the request headers — so the token value can
+// never appear in it.
+async function errorDetail(res) {
+  try {
+    if (typeof res.text !== "function") return "";
+    const text = await res.text();
+    if (!text) return "";
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed.message === "string" && parsed.message) {
+        return `: ${parsed.message.slice(0, MAX_ERROR_BODY_CHARS)}`;
+      }
+    } catch {
+      // Not JSON; fall through to the raw text below.
+    }
+    return `: ${text.slice(0, MAX_ERROR_BODY_CHARS)}`;
+  } catch {
+    return "";
+  }
+}
+
 // Dispatch one dry-run ingest tick. Success is HTTP 204 (GitHub's
 // dispatch endpoint returns no body). Any non-2xx response throws,
 // so a failed POST surfaces in Worker logs/metrics for the
@@ -29,7 +58,9 @@ export async function dispatchIngest(env, fetchFn = fetch) {
     body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),
   });
   if (res.status < 200 || res.status >= 300) {
-    throw new Error(`dispatch failed: GitHub API returned ${res.status}`);
+    throw new Error(
+      `dispatch failed: GitHub API returned ${res.status}${await errorDetail(res)}`,
+    );
   }
   return res;
 }

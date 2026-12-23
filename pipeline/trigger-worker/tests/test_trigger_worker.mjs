@@ -9,13 +9,14 @@ const DISPATCH_URL =
 const TOKEN = "test-token-xyz";
 const env = { GITHUB_TOKEN: TOKEN };
 
-// Mock fetch that records the request and answers 204, as GitHub's
-// dispatch endpoint does on success (no body).
-function mockFetch(status = 204) {
+// Mock fetch that records the request and answers with the given
+// status and body, as GitHub's dispatch endpoint does on success
+// (204, no body) and on failure (a JSON error body with a message).
+function mockFetch(status = 204, body = "") {
   const calls = [];
   const fn = async (url, init) => {
     calls.push({ url, init });
-    return { status, ok: status >= 200 && status < 300 };
+    return { status, ok: status >= 200 && status < 300, text: async () => body };
   };
   fn.calls = calls;
   return fn;
@@ -44,6 +45,47 @@ test("non-2xx dispatch throws without echoing the token", async () => {
     () => dispatchIngest(env, fetchFn),
     (err) => {
       assert.match(err.message, /dispatch failed/);
+      assert.equal(err.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+});
+
+test("403 surfaces GitHub's error message and never the token", async () => {
+  const body = JSON.stringify({
+    message: "Resource not accessible by personal access token",
+    documentation_url: "https://docs.github.com/rest/actions/workflows#create-a-workflow-dispatch-event",
+  });
+  const fetchFn = mockFetch(403, body);
+  await assert.rejects(
+    () => dispatchIngest(env, fetchFn),
+    (err) => {
+      assert.match(err.message, /GitHub API returned 403/);
+      assert.match(err.message, /Resource not accessible by personal access token/);
+      assert.equal(err.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+});
+
+test("empty-body non-2xx still throws with the status only", async () => {
+  const fetchFn = mockFetch(500, "");
+  await assert.rejects(
+    () => dispatchIngest(env, fetchFn),
+    (err) => {
+      assert.match(err.message, /GitHub API returned 500/);
+      assert.equal(err.message.includes(TOKEN), false);
+      return true;
+    },
+  );
+});
+
+test("non-JSON error body surfaces raw text, bounded", async () => {
+  const fetchFn = mockFetch(502, "Bad Gateway");
+  await assert.rejects(
+    () => dispatchIngest(env, fetchFn),
+    (err) => {
+      assert.match(err.message, /GitHub API returned 502: Bad Gateway/);
       assert.equal(err.message.includes(TOKEN), false);
       return true;
     },
