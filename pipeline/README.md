@@ -211,6 +211,24 @@ call, one gated PR at a time (implementation plan, Drive).
   the manifest has no top-level `records` count (only the
   report does; use the per-source sum), and a slow-source 503
   is `throttled_skip` after one attempt, not bounded retries.
+- `headline_triage.py` — headline-first triage core (design record
+  Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
+  connections before Phase 3; scraper hold released, R2 writes still
+  Ben-gated). Data decides headline rejections and returns reject /
+  survivor ID lists; code generates `rejects-headline.txt`
+  programmatically (template v3, no reason recorded), verifies IDs
+  against the run manifest's per-source `record_ids`, and enforces
+  completeness — headline rejects + survivors = items seen, unknown /
+  duplicate / overlapping / missing IDs fail loudly, no limbo. Also:
+  dispatch ID-list parsing, the
+  `curated/<YYYY-MM-DD>/<run-id>/rejects-headline.txt` key, and a
+  deterministic per-run audit sample of rejects for Data's
+  false-negative audit. Pure functions, no network/R2/writes. Build
+  sequence from here, one PR each: scraper core (robots.txt,
+  extraction, failure reasons, caps arithmetic), then the Actions
+  wiring (workflow_dispatch inputs, manifest/normalized reads,
+  dry-run log/body generation), then delete-on-reject + weekend
+  purge. Enabling any R2 write stays Ben's Phase 3 call.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).

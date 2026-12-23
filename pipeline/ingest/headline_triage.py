@@ -1,0 +1,231 @@
+"""Headline triage: Data decides, code generates the log.
+
+Headline-first design record (Dec 23, 2026, Ben direction via
+Primary; Drive "Headline-First News Operation — Design Record"):
+Data scans a run's headlines and returns reject IDs and survivor
+IDs as workflow_dispatch inputs. Code -- never Data -- generates
+``rejects-headline.txt`` programmatically from the run's records
+(template v3: no reason recorded, the rejection is the record),
+verifies the IDs against the run manifest, and enforces the
+completeness invariant every run:
+
+    headline rejects + survivors = items seen
+
+Unknown, duplicate, overlapping, or missing IDs fail loudly, never
+silently -- a limbo article (in neither list) is impossible by
+construction. Code also samples headline rejects deterministically
+per run for Data's false-negative audit.
+
+This module is pure: no network, no R2, no writes. The GitHub
+Actions wiring that feeds it (dispatch inputs, reading the manifest
+and normalized batches from R2, putting the log under
+``curated/<date>/<run-id>/``) is a later PR in the headline-first
+sequence and stays dry-run until Ben enables writes (Phase 3
+gate). Dormant by construction, like the rest of ingest.
+"""
+import hashlib
+import re
+from datetime import date
+
+# record_id is a hex digest today, but the triage contract only
+# needs IDs that cannot break a log line or a curated key path.
+# Anything else is refused, never sanitised into a different ID.
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SPLIT_RE = re.compile(r"[,\s]+")
+
+
+class TriageError(Exception):
+    """Data's ID lists do not partition the run's items."""
+
+
+def _check_id(value, label="article_id"):
+    if not isinstance(value, str) or not _ID_RE.match(value) \
+            or ".." in value:
+        raise TriageError(
+            "%s %r is not a well-formed ID; refusing rather than "
+            "sanitising it into a different ID" % (label, value))
+    return value
+
+
+def parse_id_list(text):
+    """Parse a workflow_dispatch ID list (comma/whitespace separated).
+
+    Empty input is an empty list (a run where Data rejected or kept
+    everything is legitimate). Duplicates and malformed IDs fail
+    loudly.
+    """
+    if text is None:
+        return []
+    if not isinstance(text, str):
+        raise TriageError("ID list must be text, got %r" % type(text))
+    ids = [part for part in _SPLIT_RE.split(text.strip()) if part]
+    seen = set()
+    for article_id in ids:
+        _check_id(article_id)
+        if article_id in seen:
+            raise TriageError(
+                "duplicate article_id %r in submitted list"
+                % article_id)
+        seen.add(article_id)
+    return ids
+
+
+def manifest_record_ids(manifest):
+    """The run's item IDs, from the manifest's per-source record_ids.
+
+    Order is manifest order (source by source). A duplicate across
+    sources or a source entry without record_ids fails loudly: the
+    manifest is the authority Data's lists are checked against, so
+    an ambiguous manifest must never be guessed around.
+    """
+    if not isinstance(manifest, dict) \
+            or not isinstance(manifest.get("sources"), list):
+        raise TriageError(
+            "manifest has no sources list; cannot verify triage "
+            "against it")
+    ids = []
+    seen = set()
+    for source in manifest["sources"]:
+        if not isinstance(source, dict) \
+                or not isinstance(source.get("record_ids"), list):
+            raise TriageError(
+                "manifest source %r has no record_ids list"
+                % (source.get("source") if isinstance(source, dict)
+                   else source,))
+        for article_id in source["record_ids"]:
+            _check_id(article_id)
+            if article_id in seen:
+                raise TriageError(
+                    "article_id %r appears twice in the manifest"
+                    % article_id)
+            seen.add(article_id)
+            ids.append(article_id)
+    return ids
+
+
+def _check_list(ids, label):
+    ids = list(ids)
+    seen = set()
+    for article_id in ids:
+        _check_id(article_id)
+        if article_id in seen:
+            raise TriageError(
+                "duplicate article_id %r in %s" % (article_id, label))
+        seen.add(article_id)
+    return ids
+
+
+def validate_triage(manifest, *, reject_ids, survivor_ids):
+    """Enforce rejects + survivors = items seen, exactly.
+
+    Returns the completeness report. Unknown IDs (not in the
+    manifest), IDs in both lists, duplicates within a list, and
+    missing IDs (limbo) all raise TriageError naming the offenders.
+    """
+    items = manifest_record_ids(manifest)
+    item_set = set(items)
+    rejects = _check_list(reject_ids, "reject list")
+    survivors = _check_list(survivor_ids, "survivor list")
+    unknown = [i for i in rejects + survivors if i not in item_set]
+    if unknown:
+        raise TriageError(
+            "submitted IDs not in the run manifest: %s"
+            % ", ".join(sorted(set(unknown))))
+    overlap = sorted(set(rejects) & set(survivors))
+    if overlap:
+        raise TriageError(
+            "article_ids in both reject and survivor lists: %s"
+            % ", ".join(overlap))
+    missing = [i for i in items
+               if i not in set(rejects) and i not in set(survivors)]
+    if missing:
+        raise TriageError(
+            "completeness broken: %d item(s) in neither list "
+            "(limbo): %s" % (len(missing), ", ".join(missing)))
+    return {
+        "items_seen": len(items),
+        "headline_rejects": len(rejects),
+        "survivors": len(survivors),
+        "complete": True,
+    }
+
+
+def _log_field(value):
+    """One log field: pipes/newlines cannot forge extra lines."""
+    text = "" if value is None else str(value)
+    return " ".join(text.replace("|", "/").split())
+
+
+def build_headline_reject_log(records, reject_ids):
+    """Generate rejects-headline.txt (template v3) from records.
+
+    One line per reject, in Data's submitted order:
+    ``<article_id> | <headline> | <outlet> | <published> |
+    REJECT-HEADLINE``. No reason is recorded. A reject ID with no
+    matching normalized record, or duplicate records, fails loudly
+    -- the log must never invent a headline.
+    """
+    rejects = _check_list(reject_ids, "reject list")
+    by_id = {}
+    for record in records:
+        article_id = record.get("record_id")
+        _check_id(article_id)
+        if article_id in by_id:
+            raise TriageError(
+                "duplicate record for article_id %r" % article_id)
+        by_id[article_id] = record
+    lines = []
+    for article_id in rejects:
+        record = by_id.get(article_id)
+        if record is None:
+            raise TriageError(
+                "reject article_id %r has no normalized record; "
+                "refusing to invent a log line" % article_id)
+        provenance = record.get("provenance") or {}
+        lines.append("%s | %s | %s | %s | REJECT-HEADLINE" % (
+            article_id,
+            _log_field(record.get("title")),
+            _log_field(provenance.get("outlet_name")),
+            _log_field(record.get("published_at_raw"))))
+    return "".join(line + "\n" for line in lines)
+
+
+def curated_rejects_key(date_str, run_id):
+    """curated/<YYYY-MM-DD>/<run-id>/rejects-headline.txt.
+
+    Date and run_id are validated, never sanitised: a traversal
+    attempt is a loud refusal, not a rewritten key.
+    """
+    if not isinstance(date_str, str) or not _DATE_RE.match(date_str):
+        raise TriageError("date %r is not YYYY-MM-DD" % (date_str,))
+    try:
+        date.fromisoformat(date_str)
+    except ValueError:
+        raise TriageError("date %r is not a real date" % (date_str,))
+    if not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id) \
+            or ".." in run_id:
+        raise TriageError("run_id %r is not well-formed" % (run_id,))
+    return "curated/%s/%s/rejects-headline.txt" % (date_str, run_id)
+
+
+def audit_sample(reject_ids, sample_size, *, run_id):
+    """Deterministic per-run sample of headline rejects for audit.
+
+    Seeded by run_id + article_id hash, so the same run always
+    samples the same rejects (reproducible audit) and different
+    runs sample differently (no fixed favourites). Data full-reads
+    the sample and reports how many should have survived.
+    """
+    ids = _check_list(reject_ids, "reject list")
+    if sample_size <= 0:
+        return []
+    if sample_size >= len(ids):
+        return list(ids)
+    ranked = sorted(
+        ids,
+        key=lambda article_id: hashlib.sha256(
+            ("%s:%s" % (run_id, article_id)).encode("utf-8")
+        ).hexdigest())
+    return ranked[:sample_size]
