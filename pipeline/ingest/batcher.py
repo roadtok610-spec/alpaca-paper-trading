@@ -52,7 +52,8 @@ def manifest_key(compact_timestamp, run_id):
 
 def build_manifest(*, run_id, started_at, finished_at, outcome,
                    reason, sources, objects, cap_usage, writes_attempted,
-                   near_duplicate_hints, failures, registry_version):
+                   near_duplicate_hints, failures, registry_version,
+                   cadence_state=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -71,4 +72,9 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         "writes_attempted": writes_attempted,
         "near_duplicate_hints": near_duplicate_hints,
         "failures": failures,
+        # Last-attempt cadence state after this run (cadence.py), so
+        # a later run can reconstruct it from the latest manifest
+        # once writes are Ben-enabled. None = no state was supplied
+        # and slow sources failed closed this run.
+        "cadence_state": cadence_state,
     }

@@ -72,9 +72,9 @@ week; polling them every 15 minutes would burn the free quota for
 nothing. The arithmetic that forces a cadence rule:
 
 - Free plan: 250 calls/day total, across **all** FMP use.
-- At q15 cadence one symbol costs 96 calls/day; two symbols would
-  nearly exhaust the free plan. **FMP must never poll on the q15
-  ingest cadence.**
+- At q15 cadence one symbol costs 96 calls/day; two symbols cost
+  192/250 calls/day (77% of the free plan) and three (288) exceed
+  it outright. **FMP must never poll on the q15 ingest cadence.**
 - Proposed: each roster symbol polls **at most once per UTC day**
   (poll_interval_minutes 1440), so a 20-symbol roster costs
   20 calls/day — 8% of the free cap — leaving headroom for bounded
@@ -82,22 +82,48 @@ nothing. The arithmetic that forces a cadence rule:
   ever shares the key. Even a 50-symbol roster would be 50/day
   (20%); the 20 cap is a starting bound, raisable by ruling.
 
-Honest gap: `poll_interval_minutes` is registry metadata today —
-the run loop does not enforce it (every enabled source fetches
-every run). So FMP registration is blocked on one of: (a) cadence
-enforcement in the run loop (skip an entry whose last successful
-fetch is inside its interval, recorded in the source report as
-skipped-cadence, never silent), which needs cross-run state the
-pipeline does not persist yet; or (b) a separate daily dispatch
-for FMP entries. Pipeline's proposal is (a) as its own small PR
-before FMP registration, since EDGAR/outlet cadences will want the
-same mechanism; Primary to rule. Until then FMP entries, if
-registered disabled, are inert either way.
+Cadence enforcement (Primary's ruling on this note, Data nits
+1-3) is implemented in `pipeline/ingest/cadence.py` + the run
+loop, before any registration: enforcement keys off the
+last *attempt*, not the last success (attempts-counting, same
+philosophy as the R2 caps), so a failing entry cannot retry every
+q15 tick. Failure backoff distinguishes the cause: HTTP 401/403
+(bad key / free-plan ineligible) backs off a week — retrying
+tomorrow fixes neither, an operator resets state explicitly after
+fixing key or roster; HTTP 429 (quota) backs off a full day;
+other failures wait one interval, doubling per consecutive
+failure, capped at a week. Slow sources get a single transport
+attempt per poll, since each in-run retry counts against quota
+too. A dry-run/shadow attempt counts against cadence exactly
+like a write-mode attempt, because it counts against FMP's 250
+either way. Skips are recorded in the source report
+(`skipped_cadence` + reason + next eligible time), never silent.
 
-R2 caps are unaffected in kind: at most 10 records/symbol/day,
-batched with everything else under the settled per-run caps
-(100 Class A / 80 Put / 500 Class B / 120s guard). FMP adds no new
-writer path.
+Where cross-run state persists while R2 writes stay
+dormant/Ben-gated: it does not, durably — no store is wired into
+the workflow. Enforcement is therefore fail-closed: a source
+slower than the 15-minute tick is skipped unless the caller
+supplies cadence state explicitly (CLI `--cadence-state` file for
+manual runs; the scheduled workflow does not pass one, so a slow
+source cannot poll there at all yet). Every report and manifest
+carries the updated state, so once Ben enables writes a later PR
+can reconstruct it from the latest manifest (one Class B read)
+instead of inventing a second store. Registration is still
+gated on Ben's free key plus Primary's ruling after the cadence
+PR; firm-name identity normalization and redaction zero-hits over
+stdout/logs/Slack bind the registration PR (Data nits 4-5).
+
+R2 arithmetic, shown (Data nit 2): records batch across sources
+at 500 records / 1 MiB per batch (`batcher.py`), so the
+records-per-Put figure is up to 500, not one record per Put. A
+20-symbol roster returning the 10-record maximum each is 200
+records, which lands in at most one extra raw batch + one extra
+normalized batch + the manifest — 3 Put attempts worst case on
+its own, against the ≤80 Put attempts/run cap on
+attempts-counting. No symbol staggering is needed at this roster
+size; the byte bound (1 MiB/batch) is the only way grade records
+could split further, and 200 small grade records are nowhere near
+it. FMP adds no new writer path.
 
 ## 3. Redacted-URL rule (mandatory before registration)
 

@@ -79,6 +79,15 @@ def validate_registry(data):
             raise RegistryError(
                 "source %r has unknown reconciliation class %r"
                 % (entry["id"], entry["reconciliation"]))
+        # Cadence is enforced from this field (cadence.py), so a
+        # non-positive or non-numeric interval must never validate:
+        # it would silently mean "poll every tick".
+        if not isinstance(entry["poll_interval_minutes"], (int, float)) \
+                or isinstance(entry["poll_interval_minutes"], bool) \
+                or entry["poll_interval_minutes"] <= 0:
+            raise RegistryError(
+                "source %r needs a positive poll_interval_minutes"
+                % entry["id"])
         if not isinstance(entry["rate_limit_per_minute"], (int, float)) \
                 or entry["rate_limit_per_minute"] <= 0:
             raise RegistryError(

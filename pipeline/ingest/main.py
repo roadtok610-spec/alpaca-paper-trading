@@ -2,7 +2,7 @@
 
     python3 -m pipeline.ingest.main [--mode dry-run|write]
         [--registry PATH] [--report PATH] [--fixture PATH]
-        [--run-id ID]
+        [--run-id ID] [--cadence-state PATH]
 
 --mode defaults to dry-run. Writes are enabled only when the mode is
 write AND the PIPELINE_WRITES_ENABLED repo variable is set (it is not
@@ -15,7 +15,15 @@ forces dry-run with writes disabled regardless of --mode or the
 repo variable, and consults the shadow guard first: outside the
 pinned UTC window (--shadow-date / --shadow-not-before-utc) it exits
 0 before any fetch with an outside_shadow_date evidence report.
-Manual dispatch never consults the guard. Every report carries
+Manual dispatch never consults the guard. --cadence-state PATH
+supplies the caller-held last-attempt cadence state (cadence.py):
+a missing file seeds empty state explicitly, the updated state is
+written back after the run even on failure (attempts count), and
+an unreadable/malformed file fails closed before any fetch. The
+workflow does not pass it — while R2 writes stay dormant there is
+no durable cross-run store, so sources slower than the 15-minute
+tick fail closed (skipped, recorded) in scheduled runs. Every
+report carries
 fetch_attempted unconditionally (True once a run reaches the fetch
 path, False on a guard exit) so coverage denominators never depend
 on event type. --fixture feeds a local
@@ -66,6 +74,10 @@ def main(argv=None):
                         help="Local RSS file to fetch instead of the "
                              "network (local dev only).")
     parser.add_argument("--run-id", default=None)
+    parser.add_argument("--cadence-state", default=None,
+                        help="JSON file holding last-attempt cadence "
+                             "state; seeded empty if missing, "
+                             "written back after the run.")
     parser.add_argument("--event-name", default="workflow_dispatch",
                         help="GitHub event name; 'schedule' makes "
                              "this a Phase 2 shadow tick.")
@@ -104,6 +116,24 @@ def main(argv=None):
             print(text)
             return 0
 
+    cadence_state = None
+    if args.cadence_state:
+        if os.path.exists(args.cadence_state):
+            try:
+                with open(args.cadence_state, encoding="utf-8") as fh:
+                    cadence_state = json.load(fh)
+            except (OSError, ValueError) as exc:
+                # Fail closed: guessing cadence state burns quota.
+                print(json.dumps({
+                    "outcome": "failed",
+                    "reason": "cadence_state_unreadable",
+                    "detail": str(exc),
+                    "fetch_attempted": False,
+                    "writes_attempted": 0,
+                }, indent=2, sort_keys=True))
+                return 1
+        else:
+            cadence_state = {}
     registry = load_registry(args.registry)
     transport = (_FixtureTransport(args.fixture) if args.fixture
                  else UrllibTransport())
@@ -115,7 +145,13 @@ def main(argv=None):
         mode="dry-run" if scheduled else args.mode,
         writes_enabled=(False if scheduled
                         else _writes_enabled_from_env()),
-        run_id=args.run_id)
+        run_id=args.run_id, cadence_state=cadence_state)
+    if args.cadence_state and cadence_state is not None:
+        # Written back even when the run failed: the attempt counts
+        # against cadence either way (attempts-counting).
+        with open(args.cadence_state, "w", encoding="utf-8") as fh:
+            json.dump(cadence_state, fh, indent=2, sort_keys=True)
+            fh.write("\n")
     report["fetch_attempted"] = True
     if shadow is not None:
         report["shadow"] = shadow
