@@ -28,11 +28,20 @@ So enforcement is fail-closed by construction: a source slower
 than the 15-minute tick is skipped (recorded in the source report,
 never silent) unless the caller supplies cadence state explicitly
 (the CLI --cadence-state file for manual runs, tests, replay).
-Every run report and manifest carries the updated state, so once
-Ben enables writes a later PR can reconstruct it from the latest
-manifest (one Class B read) instead of inventing a second store.
-Until that wiring exists and is ruled on, a slow source cannot
-poll in the scheduled workflow at all — which is the safe side.
+Missing state is never read as "never attempted": a missing file
+or a missing entry for an enabled slow source fails closed, and
+legitimate first seeding is an explicit operator action
+(--seed-cadence-state) recorded as an operator-seeded entry, so a
+lost state file cannot silently re-seed and poll. Every run
+report and manifest carries the updated state labelled
+non-authoritative-across-runs, so a shadow/manual report is never
+proof cadence held across runs; once Ben enables writes a later
+PR can reconstruct it from the latest manifest (one Class B read)
+instead of inventing a second store. Until that wiring exists
+and is ruled on, a slow source cannot poll in the scheduled
+workflow at all — which is the safe side. An unexpected exception
+after a fetch starts records an outcome_unknown attempt (run.py),
+so a crash loop cannot reset eligibility either.
 """
 from datetime import datetime, timedelta, timezone
 
@@ -43,6 +52,10 @@ TICK_INTERVAL_MINUTES = 15
 AUTH_BACKOFF = timedelta(days=7)
 QUOTA_BACKOFF = timedelta(days=1)
 MAX_BACKOFF = timedelta(days=7)
+# Report/manifest label: caller-held state is evidence of what this
+# run enforced, not proof cadence held across runs (no durable
+# cross-run store is wired while R2 writes stay dormant).
+CADENCE_STATE_AUTHORITY = "non-authoritative-across-runs"
 
 
 class CadenceStateError(Exception):
@@ -91,14 +104,35 @@ def validate_cadence_state(state, source_ids):
             raise CadenceStateError(
                 "cadence state for %r must be an object, got %r"
                 % (source_id, entry))
-        last = _parse_iso_z(entry.get("last_attempt_at"),
-                            "%s.last_attempt_at" % source_id)
-        nxt = _parse_iso_z(entry.get("next_eligible_at"),
-                           "%s.next_eligible_at" % source_id)
-        if nxt < last:
+        seeded = entry.get("operator_seeded", False)
+        if not isinstance(seeded, bool):
             raise CadenceStateError(
-                "cadence state for %r has next_eligible_at before "
-                "last_attempt_at" % source_id)
+                "cadence state for %r has invalid operator_seeded "
+                "%r" % (source_id, seeded))
+        if seeded:
+            _parse_iso_z(entry.get("seeded_at"),
+                         "%s.seeded_at" % source_id)
+        if entry.get("last_attempt_at") is None:
+            # A seed-only entry (explicit operator seeding, no
+            # attempt yet) is the one legitimate no-attempt record.
+            # Anything else without a last attempt is malformed,
+            # never "never attempted, poll now".
+            if not seeded:
+                raise CadenceStateError(
+                    "cadence state for %r has no last_attempt_at "
+                    "and is not an operator-seeded entry"
+                    % source_id)
+            _parse_iso_z(entry.get("next_eligible_at"),
+                         "%s.next_eligible_at" % source_id)
+        else:
+            last = _parse_iso_z(entry.get("last_attempt_at"),
+                                "%s.last_attempt_at" % source_id)
+            nxt = _parse_iso_z(entry.get("next_eligible_at"),
+                               "%s.next_eligible_at" % source_id)
+            if nxt < last:
+                raise CadenceStateError(
+                    "cadence state for %r has next_eligible_at "
+                    "before last_attempt_at" % source_id)
         failures = entry.get("consecutive_failures", 0)
         if not isinstance(failures, int) \
                 or isinstance(failures, bool) or failures < 0:
@@ -107,20 +141,36 @@ def validate_cadence_state(state, source_ids):
                 "consecutive_failures %r" % (source_id, failures))
 
 
+def seed_entry(now):
+    """An explicit operator seed: first poll due, distinguishable
+    in the record from an attempt and from a lost state file."""
+    return {
+        "operator_seeded": True,
+        "seeded_at": _iso_z(now),
+        "last_attempt_at": None,
+        "last_outcome": "operator_seed",
+        "next_eligible_at": _iso_z(now),
+        "consecutive_failures": 0,
+    }
+
+
 def skip_reason(entry, state, now):
     """None if the source may poll now, else the skip reason.
 
     `state` is None when the caller supplied no cadence state at
     all (the scheduled workflow today): fast sources poll as
     before, slow sources fail closed. A supplied state with no
-    entry for the source means no attempt is on record, so the
-    first poll is due.
+    entry for an enabled slow source also fails closed — missing
+    state is never "never attempted, first poll due", or a lost
+    state file would silently re-seed and poll. The legitimate
+    first poll needs an explicit operator-seeded entry
+    (seed_entry), which is due at its next_eligible_at.
     """
     if state is None:
         return "cadence_state_unavailable" if is_slow(entry) else None
     recorded = state.get(entry["id"])
     if recorded is None:
-        return None
+        return "cadence_state_unavailable" if is_slow(entry) else None
     next_eligible = _parse_iso_z(recorded["next_eligible_at"],
                                  "next_eligible_at")
     return "not_due" if now < next_eligible else None
@@ -156,5 +206,10 @@ def record_attempt(state, entry, now, outcome):
         "next_eligible_at": _iso_z(now + wait),
         "consecutive_failures": failures,
     }
+    # Keep the seeding provenance distinguishable after the first
+    # attempt overwrites the seed-only entry.
+    if prior.get("operator_seeded"):
+        recorded["operator_seeded"] = True
+        recorded["seeded_at"] = prior.get("seeded_at")
     state[entry["id"]] = recorded
     return recorded

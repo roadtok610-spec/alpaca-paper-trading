@@ -12,6 +12,7 @@ and Data):
 """
 import json
 
+from .cadence import CADENCE_STATE_AUTHORITY
 from .canonical import CANONICALIZER_VERSION
 from .normalize import CODE_VERSION, SCHEMA_VERSION
 
@@ -75,6 +76,10 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # Last-attempt cadence state after this run (cadence.py), so
         # a later run can reconstruct it from the latest manifest
         # once writes are Ben-enabled. None = no state was supplied
-        # and slow sources failed closed this run.
+        # and slow sources failed closed this run. The authority
+        # label is explicit: caller-held state is
+        # non-authoritative-across-runs, never proof cadence held
+        # across runs while no durable store is wired.
         "cadence_state": cadence_state,
+        "cadence_state_authority": CADENCE_STATE_AUTHORITY,
     }

@@ -9,22 +9,33 @@ against the source's quota either way.
 Persistence while R2 writes stay dormant/Ben-gated: there is no
 durable cross-run store wired into the workflow, so a source slower
 than the 15-minute tick fails closed (skipped, never silent) unless
-the caller supplies cadence state explicitly. State is carried in
-the run report and manifest so a later, Ben-gated wiring can
-reconstruct it from the latest manifest.
+the caller supplies cadence state explicitly. Missing state (no
+file, no entry) is never "never attempted": first seeding is an
+explicit operator action recorded as an operator-seeded entry.
+State is carried in the run report and manifest labelled
+non-authoritative-across-runs so a later, Ben-gated wiring can
+reconstruct it from the latest manifest without mistaking a
+shadow/manual report for proof cadence held across runs. An
+unexpected exception after a fetch starts records
+outcome_unknown, and the CLI writes state back in a finally.
 """
 import copy
 import json
 import os
 import sys
+import math
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
+from pipeline.ingest import main as cli_module  # noqa: E402
+from pipeline.ingest import run as run_module  # noqa: E402
 from pipeline.ingest.batcher import batch_records  # noqa: E402
+from pipeline.ingest.cadence import seed_entry  # noqa: E402
 from pipeline.ingest.fetcher import Transport  # noqa: E402
 from pipeline.ingest.main import main as cli_main  # noqa: E402
 from pipeline.ingest.registry import (  # noqa: E402
@@ -67,6 +78,12 @@ def slow_registry(interval_minutes=1440):
     return registry
 
 
+def seeded_state(now=NOW):
+    # Explicit operator seeding: the only legitimate first-poll
+    # record for a slow source (missing entry fails closed).
+    return {SOURCE_ID: seed_entry(now)}
+
+
 def run(registry=None, transport=None, now=NOW, **kwargs):
     kwargs.setdefault("store", MockR2())
     kwargs.setdefault("run_id", "cadence-test")
@@ -93,9 +110,22 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         self.assertEqual(source["items_seen"], 0)
         self.assertIsNone(report["cadence_state"])
 
-    def test_slow_source_with_empty_state_fetches_and_records_attempt(self):
+    def test_slow_source_missing_entry_fails_closed(self):
+        # Supplied state with no entry for an enabled slow source:
+        # missing is never "never attempted, first poll due" — a
+        # lost/deleted entry must not silently re-seed and poll.
         transport = StatusTransport()
-        state = {}
+        report = run(transport=transport, cadence_state={})
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(transport.calls, [])
+        source = report["sources"][0]
+        self.assertTrue(source["skipped_cadence"])
+        self.assertEqual(source["cadence_skip_reason"],
+                         "cadence_state_unavailable")
+
+    def test_slow_source_with_seeded_state_fetches_and_records(self):
+        transport = StatusTransport()
+        state = seeded_state()
         report = run(transport=transport, cadence_state=state)
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(len(transport.calls), 1)
@@ -111,6 +141,18 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         self.assertEqual(state[SOURCE_ID], entry)
         self.assertEqual(report["manifest"]["cadence_state"],
                          report["cadence_state"])
+        # Seeding provenance stays distinguishable after the first
+        # attempt overwrites the seed-only entry.
+        self.assertTrue(entry["operator_seeded"])
+        self.assertEqual(entry["seeded_at"], "2026-12-23T12:00:00Z")
+        # Report and manifest label the state
+        # non-authoritative-across-runs: a shadow/manual report is
+        # not proof cadence held across runs.
+        self.assertEqual(report["cadence_state_authority"],
+                         "non-authoritative-across-runs")
+        self.assertEqual(
+            report["manifest"]["cadence_state_authority"],
+            "non-authoritative-across-runs")
 
     def test_not_due_source_skips_without_fetching(self):
         state = {SOURCE_ID: {
@@ -144,7 +186,7 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
 
     def test_dry_run_attempt_counts_against_cadence(self):
-        state = {}
+        state = seeded_state()
         report = run(cadence_state=state, mode="dry-run")
         self.assertEqual(report["mode"], "dry-run")
         self.assertEqual(report["writes_attempted"], 0)
@@ -160,7 +202,7 @@ class CadenceEnforcementTestCase(unittest.TestCase):
     def test_auth_failure_backs_off_a_week_and_stops_burning(self):
         for status in (401, 403):
             with self.subTest(status=status):
-                state = {}
+                state = seeded_state()
                 transport = StatusTransport(status=status)
                 report = run(transport=transport, cadence_state=state)
                 self.assertEqual(report["outcome"], "failed")
@@ -185,7 +227,7 @@ class CadenceEnforcementTestCase(unittest.TestCase):
     def test_quota_failure_backs_off_a_day(self):
         # Interval is hourly here so the 429 rule (a full day, quota
         # resets daily) is distinguishable from plain interval.
-        state = {}
+        state = seeded_state()
         report = run(registry=slow_registry(60),
                      transport=StatusTransport(status=429),
                      cadence_state=state)
@@ -199,7 +241,7 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         # Slow sources get exactly one transport attempt per poll:
         # in-run retries would each count against the source quota,
         # so cadence itself is the retry mechanism.
-        state = {}
+        state = seeded_state()
         transport = StatusTransport(status=500)
         report = run(transport=transport, cadence_state=state)
         self.assertEqual(report["outcome"], "failed")
@@ -228,7 +270,17 @@ class CadenceEnforcementTestCase(unittest.TestCase):
                                  "next_eligible_at": "later"}},
                     {SOURCE_ID: {
                         "last_attempt_at": "2026-12-23T12:00:00Z",
-                        "next_eligible_at": "2026-12-22T12:00:00Z"}}):
+                        "next_eligible_at": "2026-12-22T12:00:00Z"}},
+                    # No attempt and not operator-seeded: malformed,
+                    # never "never attempted, poll now".
+                    {SOURCE_ID: {
+                        "last_attempt_at": None,
+                        "next_eligible_at": "2026-12-23T12:00:00Z"}},
+                    # Operator-seeded without a seeded_at record.
+                    {SOURCE_ID: {
+                        "operator_seeded": True,
+                        "last_attempt_at": None,
+                        "next_eligible_at": "2026-12-23T12:00:00Z"}}):
             with self.subTest(bad=repr(bad)[:40]):
                 transport = StatusTransport()
                 report = run(transport=transport, cadence_state=bad)
@@ -246,10 +298,39 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
         self.assertNotIn("skipped_cadence", report["sources"][0])
 
+    def test_unexpected_exception_records_outcome_unknown(self):
+        # A parser bug (unexpected exception after the fetch
+        # starts) must still record the attempt: otherwise a crash
+        # loop re-polls every q15 tick and resets eligibility.
+        state = seeded_state()
+        transport = StatusTransport()
+        with mock.patch.object(run_module, "parse_rss",
+                               side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                run(transport=transport, cadence_state=state)
+        self.assertEqual(len(transport.calls), 1)
+        entry = state[SOURCE_ID]
+        self.assertEqual(entry["last_outcome"], "outcome_unknown")
+        self.assertEqual(entry["last_attempt_at"],
+                         "2026-12-23T12:00:00Z")
+        self.assertEqual(entry["consecutive_failures"], 1)
+        self.assertEqual(entry["next_eligible_at"],
+                         "2026-12-24T12:00:00Z")
+        # Next q15 tick with that state: skipped, no quota burn.
+        transport2 = StatusTransport()
+        followup = run(transport=transport2,
+                       now=NOW + timedelta(minutes=15),
+                       cadence_state=state)
+        self.assertEqual(followup["outcome"], "success")
+        self.assertEqual(transport2.calls, [])
+
 
 class RegistryCadenceValidationTestCase(unittest.TestCase):
     def test_poll_interval_must_be_positive_number(self):
-        for bad in (0, -15, "15", True, None):
+        # NaN/inf included: NaN > 15 is False, so a NaN daily
+        # source would read as fast and poll every tick.
+        for bad in (0, -15, "15", True, None,
+                    math.nan, math.inf, -math.inf):
             with self.subTest(bad=bad):
                 registry = copy.deepcopy(load_registry())
                 registry["sources"][0]["poll_interval_minutes"] = bad
@@ -280,30 +361,101 @@ class BatchingArithmeticTestCase(unittest.TestCase):
 
 
 class CliCadenceStateTestCase(unittest.TestCase):
-    def test_state_file_seeds_then_skips(self):
+    def _argv(self, tmp, *extra):
+        registry_path = os.path.join(tmp, "registry.json")
+        with open(registry_path, "w", encoding="utf-8") as fh:
+            json.dump(slow_registry(), fh)
+        return (["--registry", registry_path,
+                 "--fixture",
+                 os.path.join(FIXTURES, "google-news-basic.xml"),
+                 "--cadence-state",
+                 os.path.join(tmp, "cadence-state.json"),
+                 "--report", os.path.join(tmp, "report.json")]
+                + list(extra))
+
+    def test_missing_state_file_fails_closed_without_seeding(self):
+        # Missing file is never auto-seeded to {}: no fetch, no
+        # file created, explicit seeding is the operator action.
         with tempfile.TemporaryDirectory() as tmp:
-            registry_path = os.path.join(tmp, "registry.json")
-            with open(registry_path, "w", encoding="utf-8") as fh:
-                json.dump(slow_registry(), fh)
+            argv = self._argv(tmp)
+            self.assertEqual(cli_main(argv), 1)
+            self.assertFalse(os.path.exists(
+                os.path.join(tmp, "cadence-state.json")))
+
+    def test_explicit_seeding_then_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self._argv(tmp)
             state_path = os.path.join(tmp, "cadence-state.json")
             report_path = os.path.join(tmp, "report.json")
-            fixture = os.path.join(FIXTURES, "google-news-basic.xml")
-            argv = ["--registry", registry_path,
-                    "--fixture", fixture,
-                    "--cadence-state", state_path,
-                    "--report", report_path]
-            self.assertEqual(cli_main(argv), 0)
+            self.assertEqual(
+                cli_main(argv + ["--seed-cadence-state"]), 0)
             with open(state_path, encoding="utf-8") as fh:
                 state = json.load(fh)
             self.assertIn(SOURCE_ID, state)
-            # Second invocation inside the interval: skipped, and
-            # the state file still records the first attempt.
+            # Seeding is distinguishable in the record.
+            self.assertTrue(state[SOURCE_ID]["operator_seeded"])
+            self.assertIn("seeded_at", state[SOURCE_ID])
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            self.assertEqual(report["cadence_state_authority"],
+                             "non-authoritative-across-runs")
+            self.assertEqual(
+                report["manifest"]["cadence_state_authority"],
+                "non-authoritative-across-runs")
+            # Second invocation inside the interval, no seed flag:
+            # skipped, state file still records the first attempt.
             self.assertEqual(cli_main(argv), 0)
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
             self.assertTrue(report["sources"][0]["skipped_cadence"])
             with open(state_path, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh), state)
+
+    def test_existing_empty_state_file_skips_slow_source(self):
+        # An existing {} file with no entry for the enabled slow
+        # source fails closed (skipped, recorded), never polls.
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self._argv(tmp)
+            with open(os.path.join(tmp, "cadence-state.json"),
+                      "w", encoding="utf-8") as fh:
+                json.dump({}, fh)
+            self.assertEqual(cli_main(argv), 0)
+            with open(os.path.join(tmp, "report.json"),
+                      encoding="utf-8") as fh:
+                report = json.load(fh)
+            source = report["sources"][0]
+            self.assertTrue(source["skipped_cadence"])
+            self.assertEqual(source["cadence_skip_reason"],
+                             "cadence_state_unavailable")
+
+    def test_state_written_back_when_run_raises(self):
+        # Write-back is in a finally: an unexpected exception out
+        # of run_ingest still persists recorded attempts (incl.
+        # outcome_unknown), so a crash loop cannot reset
+        # eligibility by losing the state file update.
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = self._argv(tmp)
+            state_path = os.path.join(tmp, "cadence-state.json")
+            with open(state_path, "w", encoding="utf-8") as fh:
+                json.dump(seeded_state(), fh)
+
+            def crashing_run(**kwargs):
+                kwargs["cadence_state"][SOURCE_ID] = {
+                    "last_attempt_at": "2026-12-23T12:00:00Z",
+                    "last_outcome": "outcome_unknown",
+                    "next_eligible_at": "2026-12-24T12:00:00Z",
+                    "consecutive_failures": 1,
+                }
+                raise RuntimeError("boom")
+
+            with mock.patch.object(cli_module, "run_ingest",
+                                   side_effect=crashing_run):
+                with self.assertRaises(RuntimeError):
+                    cli_main(argv)
+            with open(state_path, encoding="utf-8") as fh:
+                state = json.load(fh)
+            self.assertEqual(state[SOURCE_ID]["last_outcome"],
+                             "outcome_unknown")
 
 
 if __name__ == "__main__":

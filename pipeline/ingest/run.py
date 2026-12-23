@@ -44,6 +44,7 @@ from .fetcher import (
 )
 from .alpaca_news import parse_alpaca_news
 from .cadence import (
+    CADENCE_STATE_AUTHORITY,
     CadenceStateError,
     is_slow,
     record_attempt,
@@ -324,102 +325,125 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 elapsed = time.monotonic() - last_fetch_at
                 if elapsed < interval:
                     sleep(interval - elapsed)
-            fetched_at = started_at
-            limiter = HostLimiter(entry["max_concurrent"])
+            # Outcome-unknown guard: an unexpected exception after
+            # the fetch starts (parser bug, limiter, downstream
+            # apply) must still record the attempt, or a crash loop
+            # re-polls every q15 tick and burns quota. Known
+            # failures record their specific outcome inside and set
+            # attempt_recorded; anything else records
+            # outcome_unknown here and propagates (main.py writes
+            # the state back in a finally either way).
+            fetch_started = False
+            attempt_recorded = False
             try:
-                with limiter.acquire(entry["host"]):
-                    # Slow sources get one transport attempt: each
-                    # in-run retry counts against the source quota,
-                    # so cadence backoff is the retry mechanism.
-                    result = fetch_feed(
-                        url, transport,
-                        conditional_state=conditional_state,
-                        sleep=sleep, extra_headers=extra_headers,
-                        max_attempts=1 if is_slow(entry) else 3)
-            except FetchError as exc:
+                fetched_at = started_at
+                limiter = HostLimiter(entry["max_concurrent"])
+                try:
+                    with limiter.acquire(entry["host"]):
+                        # Slow sources get one transport attempt: each
+                        # in-run retry counts against the source quota,
+                        # so cadence backoff is the retry mechanism.
+                        fetch_started = True
+                        result = fetch_feed(
+                            url, transport,
+                            conditional_state=conditional_state,
+                            sleep=sleep, extra_headers=extra_headers,
+                            max_attempts=1 if is_slow(entry) else 3)
+                except FetchError as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       exc.reason)
+                        attempt_recorded = True
+                    raise
+                last_fetch_at = time.monotonic()
+                update_conditional_state(conditional_state, url, result)
+                if result.not_modified:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       "not_modified")
+                        attempt_recorded = True
+                    sources_report.append({
+                        "source": entry["id"],
+                        "family": entry["family"],
+                        "feed_url": url,
+                        "fetched_at": fetched_at,
+                        "items_seen": 0,
+                        "records": 0,
+                        "duplicates": 0,
+                        "failures": [],
+                        "record_ids": [],
+                        "content_hashes": [],
+                        "not_modified": True,
+                    })
+                    continue
+                try:
+                    if entry["kind"] == "alpaca-json":
+                        parsed = parse_alpaca_news(result.body)
+                    elif entry["kind"] == "atom":
+                        parsed = parse_atom(result.body, entry["family"])
+                    elif entry["kind"] == "rss":
+                        parsed = parse_rss(result.body, entry["family"])
+                    else:
+                        raise _RunFailed(
+                            "unknown_source_kind",
+                            "source %r has kind %r with no parser"
+                            % (entry["id"], entry["kind"]))
+                except _RunFailed as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       exc.reason)
+                        attempt_recorded = True
+                    raise
+                except FeedParseError as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       "feed_parse_error")
+                        attempt_recorded = True
+                    raise _RunFailed("feed_parse_error", str(exc))
+                stamp_outlet_provenance(parsed.records, entry)
+                records, duplicates, hints, link_failures = \
+                    apply_observations(
+                        prior_by_id, parsed.records, source=entry["family"],
+                        feed_url=url, fetched_at=fetched_at,
+                        registry_version=registry["version"],
+                        source_id=entry["id"])
+                # Raw keeps every parsed observation verbatim (duplicates
+                # and malformed-link items included, the latter flagged
+                # malformed_link with record_id=None); normalized above
+                # excludes malformed links as terminal failures.
+                raw_obs = [
+                    build_raw_observation(
+                        obs, source=entry["family"], feed_url=url,
+                        fetched_at=fetched_at, source_id=entry["id"])
+                    for obs in parsed.records]
+                all_raw.extend(raw_obs)
+                all_normalized.extend(records)
+                hints_all.extend(hints)
+                source_failures = parsed.failures + link_failures
+                failures.extend(source_failures)
                 if cadence_state is not None:
-                    record_attempt(cadence_state, entry, now,
-                                   exc.reason)
-                raise
-            last_fetch_at = time.monotonic()
-            update_conditional_state(conditional_state, url, result)
-            if result.not_modified:
-                if cadence_state is not None:
-                    record_attempt(cadence_state, entry, now,
-                                   "not_modified")
+                    record_attempt(cadence_state, entry, now, "success")
+                    attempt_recorded = True
                 sources_report.append({
                     "source": entry["id"],
                     "family": entry["family"],
                     "feed_url": url,
                     "fetched_at": fetched_at,
-                    "items_seen": 0,
-                    "records": 0,
-                    "duplicates": 0,
-                    "failures": [],
-                    "record_ids": [],
-                    "content_hashes": [],
-                    "not_modified": True,
+                    "items_seen": len(parsed.records) + len(parsed.failures),
+                    "records": len(records),
+                    "duplicates": duplicates,
+                    "failures": source_failures,
+                    "record_ids": [r["record_id"] for r in records],
+                    "content_hashes": [r["content_hash"] for r in records],
+                    "next_page_token_present":
+                        parsed.next_page_token_present,
                 })
-                continue
-            try:
-                if entry["kind"] == "alpaca-json":
-                    parsed = parse_alpaca_news(result.body)
-                elif entry["kind"] == "atom":
-                    parsed = parse_atom(result.body, entry["family"])
-                elif entry["kind"] == "rss":
-                    parsed = parse_rss(result.body, entry["family"])
-                else:
-                    raise _RunFailed(
-                        "unknown_source_kind",
-                        "source %r has kind %r with no parser"
-                        % (entry["id"], entry["kind"]))
-            except _RunFailed as exc:
-                if cadence_state is not None:
+            except BaseException:
+                if fetch_started and not attempt_recorded \
+                        and cadence_state is not None:
                     record_attempt(cadence_state, entry, now,
-                                   exc.reason)
+                                   "outcome_unknown")
                 raise
-            except FeedParseError as exc:
-                if cadence_state is not None:
-                    record_attempt(cadence_state, entry, now,
-                                   "feed_parse_error")
-                raise _RunFailed("feed_parse_error", str(exc))
-            if cadence_state is not None:
-                record_attempt(cadence_state, entry, now, "success")
-            stamp_outlet_provenance(parsed.records, entry)
-            records, duplicates, hints, link_failures = \
-                apply_observations(
-                    prior_by_id, parsed.records, source=entry["family"],
-                    feed_url=url, fetched_at=fetched_at,
-                    registry_version=registry["version"],
-                    source_id=entry["id"])
-            # Raw keeps every parsed observation verbatim (duplicates
-            # and malformed-link items included, the latter flagged
-            # malformed_link with record_id=None); normalized above
-            # excludes malformed links as terminal failures.
-            raw_obs = [
-                build_raw_observation(
-                    obs, source=entry["family"], feed_url=url,
-                    fetched_at=fetched_at, source_id=entry["id"])
-                for obs in parsed.records]
-            all_raw.extend(raw_obs)
-            all_normalized.extend(records)
-            hints_all.extend(hints)
-            source_failures = parsed.failures + link_failures
-            failures.extend(source_failures)
-            sources_report.append({
-                "source": entry["id"],
-                "family": entry["family"],
-                "feed_url": url,
-                "fetched_at": fetched_at,
-                "items_seen": len(parsed.records) + len(parsed.failures),
-                "records": len(records),
-                "duplicates": duplicates,
-                "failures": source_failures,
-                "record_ids": [r["record_id"] for r in records],
-                "content_hashes": [r["content_hash"] for r in records],
-                "next_page_token_present":
-                    parsed.next_page_token_present,
-            })
         guard.check()
         for layer, recs in (("raw", all_raw),
                             ("normalized", all_normalized)):
@@ -519,4 +543,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "near_duplicate_hints": hints_all,
         "failures": failures,
         "cadence_state": cadence_state,
+        # Explicit label: caller-held state is not proof cadence
+        # held across runs (no durable store wired yet).
+        "cadence_state_authority": CADENCE_STATE_AUTHORITY,
     }

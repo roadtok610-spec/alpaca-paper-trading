@@ -105,10 +105,20 @@ the workflow. Enforcement is therefore fail-closed: a source
 slower than the 15-minute tick is skipped unless the caller
 supplies cadence state explicitly (CLI `--cadence-state` file for
 manual runs; the scheduled workflow does not pass one, so a slow
-source cannot poll there at all yet). Every report and manifest
-carries the updated state, so once Ben enables writes a later PR
-can reconstruct it from the latest manifest (one Class B read)
-instead of inventing a second store. Registration is still
+source cannot poll there at all yet). Missing state — no file, or
+no entry for an enabled slow source — is never read as "never
+attempted, first poll due": legitimate first seeding is the
+explicit operator action `--seed-cadence-state`, recorded as
+operator-seeded entries distinguishable from a lost state file,
+which fails closed instead of silently re-seeding. An unexpected
+exception after a fetch starts records an `outcome_unknown`
+attempt and the CLI writes state back in a `finally`, so a crash
+loop cannot reset eligibility. Every report and manifest carries
+the updated state labelled `non-authoritative-across-runs` — a
+shadow/manual report is not proof cadence held across runs — so
+once Ben enables writes a later PR can reconstruct it from the
+latest manifest (one Class B read) instead of inventing a second
+store. Registration is still
 gated on Ben's free key plus Primary's ruling after the cadence
 PR; firm-name identity normalization and redaction zero-hits over
 stdout/logs/Slack bind the registration PR (Data nits 4-5).

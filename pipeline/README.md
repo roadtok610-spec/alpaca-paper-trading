@@ -72,8 +72,16 @@ call, one gated PR at a time (implementation plan, Drive).
   cross-run state store, so a source slower than the 15-minute
   tick fails closed — skipped and recorded in the source report,
   never silent — unless the caller supplies state explicitly
-  (CLI `--cadence-state` file; the workflow does not). Report and
-  manifest carry the updated state for later reconstruction from
+  (CLI `--cadence-state` file; the workflow does not). Missing
+  state (no file, no entry for an enabled slow source) is never
+  "never attempted": first seeding is the explicit operator
+  action `--seed-cadence-state`, recorded as operator-seeded
+  entries distinguishable from a lost file. An unexpected
+  exception after a fetch starts records an `outcome_unknown`
+  attempt and the CLI writes state back in a `finally`, so a
+  crash loop cannot reset eligibility. Report and manifest carry
+  the updated state labelled `non-authoritative-across-runs` (not
+  proof cadence held across runs) for later reconstruction from
   the latest manifest once writes are Ben-enabled.
 - `fetcher.py` — HTTPS GET with conditional requests (ETag /
   If-Modified-Since), per-host concurrency cap, bounded retries,
