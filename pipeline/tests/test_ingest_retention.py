@@ -37,8 +37,13 @@ class RawExpiryTestCase(unittest.TestCase):
         self.assertEqual(action["action"], "expire_candidate")
         self.assertEqual(action["reason"], "raw_retention_expired")
         self.assertEqual(action["age_days"], 22)
-        self.assertTrue(action["tombstone_key"].startswith(
-            "tombstones/raw/2026-12-01/"))
+        # Primary ruling on #286: tombstones live under manifests/
+        # (inside the read-Worker allowlist, kept_long), not at a
+        # top-level tombstones/ prefix.
+        self.assertEqual(
+            action["tombstone_key"],
+            "manifests/tombstones/raw/2026-12-01/run-a/"
+            "batch-0001.json.json")
         self.assertEqual(plan["summary"]["expire_candidates"], 1)
         self.assertEqual(plan["summary"]["reclaimable_bytes"], 500)
 
@@ -179,8 +184,100 @@ class TombstoneTestCase(unittest.TestCase):
         self.assertEqual(record["raw_retention_days"], 14)
         self.assertTrue(record["dry_run"])
         self.assertEqual(record["planned_at"], "2026-12-23T04:00:00Z")
-        self.assertTrue(record["tombstone_key"].startswith(
-            "tombstones/"))
+        self.assertEqual(
+            record["tombstone_key"],
+            "manifests/tombstones/raw/2026-12-01/run-a/"
+            "batch-0001.json.json")
+
+    def test_tombstone_itself_is_kept_long(self):
+        # A tombstone under manifests/ must never be flagged by a
+        # later plan (the old top-level layout self-flagged as
+        # unknown_prefix).
+        plan = plan_retention([obj(
+            "manifests/tombstones/raw/2020-01-01/run-a/"
+            "batch-0001.json.json")], now=NOW)
+        self.assertEqual(plan["actions"][0]["action"], "keep")
+        self.assertEqual(plan["actions"][0]["reason"], "kept_long")
+
+    def test_build_tombstone_rejects_bad_object(self):
+        # Data nit 3 on #286: unguarded obj["key"] raised KeyError;
+        # bad input is a ValueError like the rest of the planner.
+        for bad in ({}, {"key": ""}, {"key": None}, {"key": 7},
+                    None, "raw/2026-12-01/x.json"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                build_tombstone(bad, planned_at=NOW)
+
+    def test_build_tombstone_rejects_bad_size(self):
+        for bad_size in (-1, "500", 1.5, True):
+            with self.assertRaises(ValueError, msg=repr(bad_size)):
+                build_tombstone(
+                    {"key": "raw/2026-12-01/run-a/batch-0001.json",
+                     "size": bad_size},
+                    planned_at=NOW)
+
+
+class HoldBoundaryTestCase(unittest.TestCase):
+    """Data nit 2 on #286: hold prefix bleed + bare-string holds."""
+
+    def test_hold_prefix_does_not_bleed_to_sibling(self):
+        # A hold on run-a must not hold run-abc just because the
+        # strings share a prefix; the boundary is a path segment.
+        plan = plan_retention([
+            obj("raw/2026-12-01/run-a/batch-0001.json"),
+            obj("raw/2026-12-01/run-abc/batch-0001.json"),
+        ], now=NOW, holds={"raw/2026-12-01/run-a"})
+        actions = by_key(plan)
+        self.assertEqual(
+            actions["raw/2026-12-01/run-a/batch-0001.json"]["reason"],
+            "held")
+        self.assertEqual(
+            actions["raw/2026-12-01/run-abc/batch-0001.json"]
+            ["action"],
+            "expire_candidate")
+
+    def test_bare_string_holds_rejected(self):
+        # holds="raw/..." would iterate characters, and a one-char
+        # hold prefix-matches nearly everything. Fail loudly.
+        with self.assertRaises(ValueError):
+            plan_retention(
+                [obj("raw/2026-12-01/run-a/batch-0001.json")],
+                now=NOW,
+                holds="raw/2026-12-01/run-a/batch-0001.json")
+
+    def test_bad_hold_entries_rejected(self):
+        for bad in ({"", }, {None}, {7}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                plan_retention([], now=NOW, holds=bad)
+
+
+class FutureAndSizeTestCase(unittest.TestCase):
+    """Data nit 4 on #286: future partitions + unvalidated size."""
+
+    def test_future_dated_partition_kept_and_flagged(self):
+        plan = plan_retention(
+            [obj("raw/2026-12-24/run-a/batch-0001.json")], now=NOW)
+        action = plan["actions"][0]
+        self.assertEqual(action["action"], "keep")
+        self.assertEqual(action["reason"], "future_dated_partition")
+        self.assertEqual(action["age_days"], -1)
+        self.assertIsNone(action["tombstone_key"])
+
+    def test_invalid_size_rejected(self):
+        # reclaimable_bytes sums candidate sizes; a negative,
+        # string, float, or bool size must not distort or crash it.
+        for bad_size in (-1, "500", 1.5, True):
+            with self.assertRaises(ValueError, msg=repr(bad_size)):
+                plan_retention(
+                    [obj("raw/2026-12-01/run-a/batch-0001.json",
+                         bad_size)],
+                    now=NOW)
+
+    def test_missing_size_counts_zero_reclaimable(self):
+        plan = plan_retention(
+            [{"key": "raw/2026-12-01/run-a/batch-0001.json"}],
+            now=NOW)
+        self.assertEqual(plan["summary"]["expire_candidates"], 1)
+        self.assertEqual(plan["summary"]["reclaimable_bytes"], 0)
 
 
 if __name__ == "__main__":

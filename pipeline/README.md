@@ -144,10 +144,12 @@ call, one gated PR at a time (implementation plan, Drive).
   failure fails closed.
 - `retention.py` — retention/decay dry-run planner (Phase 8
   dormant prep): raw/ partitions older than 14 days (UTC) are
-  expire candidates with a proposed tombstone
-  (`tombstones/<original key>.json`, layout proposed for review);
+  expire candidates with a tombstone
+  (`manifests/tombstones/<original key>.json`, Primary's layout
+  ruling on #286 — inside the read-Worker allowlist, kept long);
   normalized/manifests/curated are kept long, holds (exact key or
-  prefix) and unparseable/unknown keys are kept and flagged.
+  path-segment-boundary prefix) and unparseable/unknown/
+  future-dated keys are kept and flagged.
   Pure planner over a listing — `dry_run: true`,
   `deletes_attempted: 0`, and no delete path in the module.
   Wiring a real expiry job to a reviewed plan is a later,
