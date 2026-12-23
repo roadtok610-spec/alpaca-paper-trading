@@ -231,7 +231,10 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         report = run(registry=slow_registry(60),
                      transport=StatusTransport(status=429),
                      cadence_state=state)
-        self.assertEqual(report["outcome"], "failed")
+        # Throttled = counted non-failure tick (Dec 23 ruling);
+        # the cadence backoff below is unchanged.
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["reason"], "throttled")
         entry = report["cadence_state"][SOURCE_ID]
         self.assertEqual(entry["last_outcome"], "http_429")
         self.assertEqual(entry["next_eligible_at"],

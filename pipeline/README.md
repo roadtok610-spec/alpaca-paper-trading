@@ -83,6 +83,20 @@ call, one gated PR at a time (implementation plan, Drive).
   the updated state labelled `non-authoritative-across-runs` (not
   proof cadence held across runs) for later reconstruction from
   the latest manifest once writes are Ben-enabled.
+- Throttled sources are a counted non-failure (Primary ruling,
+  Dec 23, 2026, after Google News 503/429s reddened healthy
+  ticks): `http_429` (never retried in-run; the next q15 tick is
+  the retry) or `http_503` after the fetcher's bounded retries
+  records a `throttled_skip` source entry with the reason
+  preserved, the tick exits green, and other sources continue.
+  Report and manifest carry `throttled_sources` so throttle rate
+  per source/host stays measurable; a tick where every fetched
+  source throttled reports `records=0`, `reason="throttled"`,
+  never a bare success. Genuine failures (non-throttle HTTP with
+  its reason preserved, parse, write, caps) still fail the run.
+  No streak escalation yet — no durable cross-run state exists
+  while R2 writes are dormant; the Phase 3 runbook owns the
+  threshold proposal.
 - `fetcher.py` — HTTPS GET with conditional requests (ETag /
   If-Modified-Since), per-host concurrency cap, bounded retries,
   explicit timeout. The only network access in ingest.

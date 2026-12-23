@@ -54,7 +54,8 @@ def manifest_key(compact_timestamp, run_id):
 def build_manifest(*, run_id, started_at, finished_at, outcome,
                    reason, sources, objects, cap_usage, writes_attempted,
                    near_duplicate_hints, failures, registry_version,
-                   cadence_state=None):
+                   cadence_state=None,
+                   throttled_sources=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -82,4 +83,9 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # across runs while no durable store is wired.
         "cadence_state": cadence_state,
         "cadence_state_authority": CADENCE_STATE_AUTHORITY,
+        # Sources the host throttled this tick (throttled_skip in
+        # their source entries): a counted non-failure, so throttle
+        # rate per source/host stays measurable from manifests
+        # alone (Phase 3 precondition input). Empty = none.
+        "throttled_sources": list(throttled_sources or []),
     }

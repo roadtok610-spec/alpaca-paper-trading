@@ -13,6 +13,17 @@ and cross-run version linking are in-memory only, so a second run
 re-fetches fresh and a version edit across runs is detected by a
 record_id/content_hash mismatch in the manifests, not linked here.
 Both land with scheduled runs (Phase 4).
+
+One deliberate exception to fail-closed (Primary ruling, Dec 23
+2026, after Google News throttled the single enabled feed with
+HTTP 503/429 and reddened otherwise-healthy ticks): a throttled
+source (http_429, or http_503 after the fetcher's bounded retries)
+is a named, counted non-failure outcome -- throttled_skip in the
+source report, throttled_sources in report and manifest -- the
+tick exits green and other sources continue. It is never silent:
+with the one enabled source throttled the report says records=0,
+reason="throttled". 429 is never retried in-run (the next q15 tick
+is the retry); every other failure still fails the run.
 """
 import json
 import os
@@ -61,6 +72,10 @@ from .registry import RegistryError, enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
 from .writer import WritePathUnavailable, make_writer
 from pipeline.mock_r2 import MockR2
+
+# Fetch reasons that mean "the host is throttling us", not "the
+# feed is broken": a counted non-failure (see module docstring).
+THROTTLED_REASONS = ("http_429", "http_503")
 
 
 class _RunFailed(Exception):
@@ -232,6 +247,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     transport = transport or UrllibTransport()
 
     sources_report = []
+    throttled_sources = []
     failures = []
     hints_all = []
     objects = []
@@ -354,7 +370,30 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         record_attempt(cadence_state, entry, now,
                                        exc.reason)
                         attempt_recorded = True
-                    raise
+                    if exc.reason not in THROTTLED_REASONS:
+                        raise
+                    # Throttled host, healthy pipeline: counted
+                    # non-failure, other sources continue. The
+                    # cadence attempt above still counts (429
+                    # backoff for slow sources); for the q15
+                    # source the next tick is the retry.
+                    last_fetch_at = time.monotonic()
+                    throttled_sources.append(entry["id"])
+                    sources_report.append({
+                        "source": entry["id"],
+                        "family": entry["family"],
+                        "feed_url": url,
+                        "fetched_at": fetched_at,
+                        "items_seen": 0,
+                        "records": 0,
+                        "duplicates": 0,
+                        "failures": [],
+                        "record_ids": [],
+                        "content_hashes": [],
+                        "throttled_skip": True,
+                        "throttle_reason": exc.reason,
+                    })
+                    continue
                 last_fetch_at = time.monotonic()
                 update_conditional_state(conditional_state, url, result)
                 if result.not_modified:
@@ -456,6 +495,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 objects.append({"key": key, "size": len(body),
                                 "records": len(batch), "layer": layer})
         finished_at = _iso_z(clock())
+        # A tick where every fetched source throttled (cadence
+        # skips aside) produced zero records for a named reason;
+        # say so instead of a bare success. Mixed ticks keep
+        # reason=None and carry the count in throttled_sources.
+        fetched = [src for src in sources_report
+                   if not src.get("skipped_cadence")]
+        manifest_reason = (
+            "throttled" if throttled_sources and fetched and all(
+                src.get("throttled_skip") for src in fetched)
+            else None)
         manifest_key_value = manifest_key(compact, run_id)
         # The manifest ledger must foot: its cap_usage and objects
         # include the manifest put itself. The manifest's own size is
@@ -474,7 +523,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             projected["bytes_written"] += manifest_size
             manifest = build_manifest(
                 run_id=run_id, started_at=started_at,
-                finished_at=finished_at, outcome="success", reason=None,
+                finished_at=finished_at, outcome="success",
+                reason=manifest_reason,
                 sources=sources_report,
                 objects=list(objects) + [{
                     "key": manifest_key_value, "size": manifest_size,
@@ -485,7 +535,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 registry_version=registry["version"],
                 cadence_state=(dict(cadence_state)
                                if cadence_state is not None
-                               else None))
+                               else None),
+                throttled_sources=list(throttled_sources))
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
             if len(body) == manifest_size:
                 break
@@ -495,6 +546,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                              "manifest size did not converge")
         writer.put(manifest_key_value, body,
                    content_type="application/json")
+        reason = manifest_reason
         objects.append({"key": manifest_key_value, "size": len(body),
                         "records": 0, "layer": "manifest"})
     except _RunFailed as exc:
@@ -502,9 +554,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         reason = exc.reason
         failures.append({"reason": exc.reason, "detail": exc.detail})
     except FetchError as exc:
+        # Preserve the specific reason (http_404, transport_error,
+        # ...): collapsing to fetch_failed hid the Dec 23 throttle
+        # diagnosis. Throttles never reach here (throttled_skip).
         outcome = "failed"
-        reason = "fetch_failed"
-        failures.append({"reason": "fetch_failed",
+        reason = exc.reason
+        failures.append({"reason": exc.reason,
                          "detail": str(exc)})
     except CapExceeded as exc:
         outcome = "failed"
@@ -535,6 +590,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "mode": mode,
         "writes_enabled": writes_enabled,
         "writes_attempted": 0,
+        "records": sum(src.get("records", 0)
+                       for src in sources_report),
+        "throttled_sources": throttled_sources,
         "sources": sources_report,
         "objects": objects,
         "manifest_key": manifest_key_value,
