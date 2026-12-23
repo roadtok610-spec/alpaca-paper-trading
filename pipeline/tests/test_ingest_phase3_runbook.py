@@ -97,6 +97,11 @@ class Phase3RunbookTestCase(unittest.TestCase):
         # Throttle rate per source/host as a precondition.
         self.assertIn("Throttle rate per source/host", self.runbook)
         self.assertIn("throttled_sources", self.runbook)
+        # Data's denominator (adopted by Primary Dec 23): cadence
+        # skips excluded from numerator and denominator.
+        self.assertIn("throttled fetched ticks", self.runbook)
+        self.assertIn("Cadence skips are excluded from both "
+                      "numerator and denominator", self.runbook)
         # Streak / all-sources-throttled escalation threshold +
         # where that state lives.
         self.assertIn("Streak", self.runbook)

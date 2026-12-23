@@ -53,8 +53,15 @@ Throttle rate is measurable from manifests alone, which is the
 point of #294: every manifest carries `throttled_sources` and
 every source entry carries `throttled_skip` / `throttle_reason`
 / `records`. The throttle rate for a source over a window is
-throttled ticks for that source divided by fetched ticks for
-that source, read from the manifests in the window.
+throttled fetched ticks for that source divided by all fetched
+ticks for that source, read from the manifests in the window
+(Data's denominator, adopted by Primary Dec 23 #pipeline).
+Cadence skips are excluded from both numerator and denominator:
+a tick that did not fetch the source is not evidence about its
+throttle behaviour either way. Quote the rate only with its
+named window and per source/host; e.g. the Dec 23 11:15 MST
+tick is 1 throttled fetched tick for
+`google-news-earnings-guidance`, not a rate on its own.
 
 Two facts from Data's #294 review, stated correctly here
 because the #294 PR body got one of them wrong:
