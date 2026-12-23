@@ -1,0 +1,70 @@
+# pipeline/trigger-worker — Cloudflare Cron Trigger → GitHub Actions
+
+Status: **not yet connected.** Merging this PR only lands the Worker
+code in the repo. The trigger goes live when Ben connects Workers
+Builds to this repo at root `pipeline/trigger-worker` and sets the
+`GITHUB_TOKEN` Worker secret (below). Until then nothing fires.
+
+## Why this exists
+
+GitHub's own scheduler never fired during the Dec 22, 2026 Phase 2
+shadow day (one late fire in 39 intended quarters; cause unknown),
+so Ben decided Dec 22 the trigger moves to Cloudflare Cron
+Triggers: a Worker clock fires every 15 minutes and POSTs
+`workflow_dispatch` to GitHub Actions, which keeps all ingest
+compute. This Worker is that clock — nothing more.
+
+## What it does (and does not do)
+
+- On each cron tick it makes exactly one `POST` to GitHub's
+  dispatch endpoint for `.github/workflows/pipeline-ingest.yml`,
+  `{ref: "main", inputs: {mode: "dry-run"}}`.
+- Success is HTTP 204. Any non-2xx response throws, so a failed
+  POST surfaces in Worker logs/metrics — that is the heartbeat /
+  alert pin: a missed dispatch must be visible, not silent.
+- It never fetches news, never parses, never touches R2, and has
+  no R2 binding. The ingest workflow stays dispatch-only and
+  dry-run by default with a null writer (`writes_attempted=0`).
+  Writes to R2 remain Ben-gated (Phase 3 canary and beyond).
+- A plain web request to the Worker returns 405 and dispatches
+  nothing: only the cron trigger can start a run.
+- Intended-quarter dedupe lives in the ingest run itself
+  (unchanged): a late or duplicate dispatch cannot double-count
+  a quarter.
+
+## Setup (Ben's steps)
+
+1. Create a fine-grained GitHub token with `actions:write`,
+   scoped to `roadtok610-spec/alpaca-paper-trading` only.
+2. Store it as a Worker secret — never in this repo:
+   `wrangler secret put GITHUB_TOKEN`
+3. In Cloudflare, connect Workers Builds to this repo with root
+   `pipeline/trigger-worker`, so new commits redeploy/restart the
+   Worker. The schedule is `[triggers] crons = ["*/15 * * * *"]`
+   in `wrangler.toml`.
+4. Rotation = revocation: rotating the token and re-setting the
+   secret cuts off the old one. Record each rotation (Data QC pin).
+
+## Shadow verification (before relying on it)
+
+Per Data's QC pins, Cloudflare ticks are shadow-verified first:
+dry-run only, a pre-registered pass bar, dedupe kept, and a
+heartbeat/alert on Worker POST failure. The GitHub schedule
+trigger is already removed (PR #285), so there is nothing to race
+with. If verification fails, disconnecting the Worker (or
+reverting this directory) stops all ticks — Actions itself has
+no schedule to fall back to.
+
+## Tests
+
+Offline, no network, no credentials:
+
+```bash
+node pipeline/trigger-worker/tests/test_trigger_worker.mjs
+```
+
+The mock fetch pins the dispatch URL, `POST`, `ref: main`,
+`inputs: {mode: "dry-run"}`, the Bearer header, 204 success,
+non-2xx throwing without echoing the token, missing-token
+failing closed before any request, and the fetch handler
+returning 405 without dispatching.
