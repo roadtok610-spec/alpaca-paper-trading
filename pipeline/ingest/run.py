@@ -43,13 +43,21 @@ from .fetcher import (
     update_conditional_state,
 )
 from .alpaca_news import parse_alpaca_news
+from .cadence import (
+    CADENCE_STATE_AUTHORITY,
+    CadenceStateError,
+    is_slow,
+    record_attempt,
+    skip_reason,
+    validate_cadence_state,
+)
 from .edgar import parse_atom
 from .normalize import (
     build_normalized_record,
     build_raw_observation,
     require_source_id,
 )
-from .registry import enabled_sources, feed_url
+from .registry import RegistryError, enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
 from .writer import WritePathUnavailable, make_writer
 from pipeline.mock_r2 import MockR2
@@ -183,12 +191,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
-               environ=None):
+               environ=None, cadence_state=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
     real finish time so finished_at is when the run actually ended,
-    never a copy of started_at.
+    never a copy of started_at. `cadence_state` is the caller-held
+    last-attempt state (cadence.py): None means no cross-run state
+    is available, so sources slower than the tick fail closed
+    (skipped, recorded); a dict is enforced and updated in place,
+    attempts-counting, dry-run attempts included.
     """
     raw_clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -237,6 +249,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         if not enabled:
             raise _RunFailed("no_enabled_sources",
                              "registry has no enabled source")
+        if cadence_state is not None:
+            try:
+                validate_cadence_state(
+                    cadence_state, [e["id"] for e in enabled])
+            except CadenceStateError as exc:
+                raise _RunFailed("cadence_state_invalid", str(exc))
         writer = make_writer(mode, writes_enabled, caps=caps)
         if store.kill_switch_tripped():
             raise _RunFailed("kill_switch_tripped",
@@ -248,6 +266,36 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         environ = os.environ if environ is None else environ
         for entry in enabled:
             guard.check()
+            reason_skip = skip_reason(entry, cadence_state, now)
+            if reason_skip is not None:
+                # Never silent: a cadence skip is a source report
+                # record with the reason and when it is next due.
+                recorded = (cadence_state or {}).get(entry["id"]) or {}
+                try:
+                    skipped_url = feed_url(entry)
+                except RegistryError:
+                    skipped_url = None
+                sources_report.append({
+                    "source": entry["id"],
+                    "family": entry["family"],
+                    "feed_url": skipped_url,
+                    "fetched_at": None,
+                    "items_seen": 0,
+                    "records": 0,
+                    "duplicates": 0,
+                    "failures": [],
+                    "record_ids": [],
+                    "content_hashes": [],
+                    "skipped_cadence": True,
+                    "cadence_skip_reason": reason_skip,
+                    "poll_interval_minutes":
+                        entry["poll_interval_minutes"],
+                    "last_attempt_at":
+                        recorded.get("last_attempt_at"),
+                    "next_eligible_at":
+                        recorded.get("next_eligible_at"),
+                })
+                continue
             url = feed_url(entry)
             extra_headers = None
             if entry["family"] == "alpaca-news":
@@ -277,81 +325,125 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 elapsed = time.monotonic() - last_fetch_at
                 if elapsed < interval:
                     sleep(interval - elapsed)
-            fetched_at = started_at
-            limiter = HostLimiter(entry["max_concurrent"])
-            with limiter.acquire(entry["host"]):
-                result = fetch_feed(url, transport,
-                                    conditional_state=conditional_state,
-                                    sleep=sleep,
-                                    extra_headers=extra_headers)
-            last_fetch_at = time.monotonic()
-            update_conditional_state(conditional_state, url, result)
-            if result.not_modified:
+            # Outcome-unknown guard: an unexpected exception after
+            # the fetch starts (parser bug, limiter, downstream
+            # apply) must still record the attempt, or a crash loop
+            # re-polls every q15 tick and burns quota. Known
+            # failures record their specific outcome inside and set
+            # attempt_recorded; anything else records
+            # outcome_unknown here and propagates (main.py writes
+            # the state back in a finally either way).
+            fetch_started = False
+            attempt_recorded = False
+            try:
+                fetched_at = started_at
+                limiter = HostLimiter(entry["max_concurrent"])
+                try:
+                    with limiter.acquire(entry["host"]):
+                        # Slow sources get one transport attempt: each
+                        # in-run retry counts against the source quota,
+                        # so cadence backoff is the retry mechanism.
+                        fetch_started = True
+                        result = fetch_feed(
+                            url, transport,
+                            conditional_state=conditional_state,
+                            sleep=sleep, extra_headers=extra_headers,
+                            max_attempts=1 if is_slow(entry) else 3)
+                except FetchError as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       exc.reason)
+                        attempt_recorded = True
+                    raise
+                last_fetch_at = time.monotonic()
+                update_conditional_state(conditional_state, url, result)
+                if result.not_modified:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       "not_modified")
+                        attempt_recorded = True
+                    sources_report.append({
+                        "source": entry["id"],
+                        "family": entry["family"],
+                        "feed_url": url,
+                        "fetched_at": fetched_at,
+                        "items_seen": 0,
+                        "records": 0,
+                        "duplicates": 0,
+                        "failures": [],
+                        "record_ids": [],
+                        "content_hashes": [],
+                        "not_modified": True,
+                    })
+                    continue
+                try:
+                    if entry["kind"] == "alpaca-json":
+                        parsed = parse_alpaca_news(result.body)
+                    elif entry["kind"] == "atom":
+                        parsed = parse_atom(result.body, entry["family"])
+                    elif entry["kind"] == "rss":
+                        parsed = parse_rss(result.body, entry["family"])
+                    else:
+                        raise _RunFailed(
+                            "unknown_source_kind",
+                            "source %r has kind %r with no parser"
+                            % (entry["id"], entry["kind"]))
+                except _RunFailed as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       exc.reason)
+                        attempt_recorded = True
+                    raise
+                except FeedParseError as exc:
+                    if cadence_state is not None:
+                        record_attempt(cadence_state, entry, now,
+                                       "feed_parse_error")
+                        attempt_recorded = True
+                    raise _RunFailed("feed_parse_error", str(exc))
+                stamp_outlet_provenance(parsed.records, entry)
+                records, duplicates, hints, link_failures = \
+                    apply_observations(
+                        prior_by_id, parsed.records, source=entry["family"],
+                        feed_url=url, fetched_at=fetched_at,
+                        registry_version=registry["version"],
+                        source_id=entry["id"])
+                # Raw keeps every parsed observation verbatim (duplicates
+                # and malformed-link items included, the latter flagged
+                # malformed_link with record_id=None); normalized above
+                # excludes malformed links as terminal failures.
+                raw_obs = [
+                    build_raw_observation(
+                        obs, source=entry["family"], feed_url=url,
+                        fetched_at=fetched_at, source_id=entry["id"])
+                    for obs in parsed.records]
+                all_raw.extend(raw_obs)
+                all_normalized.extend(records)
+                hints_all.extend(hints)
+                source_failures = parsed.failures + link_failures
+                failures.extend(source_failures)
+                if cadence_state is not None:
+                    record_attempt(cadence_state, entry, now, "success")
+                    attempt_recorded = True
                 sources_report.append({
                     "source": entry["id"],
                     "family": entry["family"],
                     "feed_url": url,
                     "fetched_at": fetched_at,
-                    "items_seen": 0,
-                    "records": 0,
-                    "duplicates": 0,
-                    "failures": [],
-                    "record_ids": [],
-                    "content_hashes": [],
-                    "not_modified": True,
+                    "items_seen": len(parsed.records) + len(parsed.failures),
+                    "records": len(records),
+                    "duplicates": duplicates,
+                    "failures": source_failures,
+                    "record_ids": [r["record_id"] for r in records],
+                    "content_hashes": [r["content_hash"] for r in records],
+                    "next_page_token_present":
+                        parsed.next_page_token_present,
                 })
-                continue
-            try:
-                if entry["kind"] == "alpaca-json":
-                    parsed = parse_alpaca_news(result.body)
-                elif entry["kind"] == "atom":
-                    parsed = parse_atom(result.body, entry["family"])
-                elif entry["kind"] == "rss":
-                    parsed = parse_rss(result.body, entry["family"])
-                else:
-                    raise _RunFailed(
-                        "unknown_source_kind",
-                        "source %r has kind %r with no parser"
-                        % (entry["id"], entry["kind"]))
-            except _RunFailed:
+            except BaseException:
+                if fetch_started and not attempt_recorded \
+                        and cadence_state is not None:
+                    record_attempt(cadence_state, entry, now,
+                                   "outcome_unknown")
                 raise
-            except FeedParseError as exc:
-                raise _RunFailed("feed_parse_error", str(exc))
-            stamp_outlet_provenance(parsed.records, entry)
-            records, duplicates, hints, link_failures = \
-                apply_observations(
-                    prior_by_id, parsed.records, source=entry["family"],
-                    feed_url=url, fetched_at=fetched_at,
-                    registry_version=registry["version"],
-                    source_id=entry["id"])
-            # Raw keeps every parsed observation verbatim (duplicates
-            # and malformed-link items included, the latter flagged
-            # malformed_link with record_id=None); normalized above
-            # excludes malformed links as terminal failures.
-            raw_obs = [
-                build_raw_observation(
-                    obs, source=entry["family"], feed_url=url,
-                    fetched_at=fetched_at, source_id=entry["id"])
-                for obs in parsed.records]
-            all_raw.extend(raw_obs)
-            all_normalized.extend(records)
-            hints_all.extend(hints)
-            source_failures = parsed.failures + link_failures
-            failures.extend(source_failures)
-            sources_report.append({
-                "source": entry["id"],
-                "family": entry["family"],
-                "feed_url": url,
-                "fetched_at": fetched_at,
-                "items_seen": len(parsed.records) + len(parsed.failures),
-                "records": len(records),
-                "duplicates": duplicates,
-                "failures": source_failures,
-                "record_ids": [r["record_id"] for r in records],
-                "content_hashes": [r["content_hash"] for r in records],
-                "next_page_token_present":
-                    parsed.next_page_token_present,
-            })
         guard.check()
         for layer, recs in (("raw", all_raw),
                             ("normalized", all_normalized)):
@@ -390,7 +482,10 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 cap_usage=projected,
                 writes_attempted=writer.writes_attempted,
                 near_duplicate_hints=hints_all, failures=failures,
-                registry_version=registry["version"])
+                registry_version=registry["version"],
+                cadence_state=(dict(cadence_state)
+                               if cadence_state is not None
+                               else None))
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
             if len(body) == manifest_size:
                 break
@@ -447,4 +542,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "cap_usage": caps.usage(),
         "near_duplicate_hints": hints_all,
         "failures": failures,
+        "cadence_state": cadence_state,
+        # Explicit label: caller-held state is not proof cadence
+        # held across runs (no durable store wired yet).
+        "cadence_state_authority": CADENCE_STATE_AUTHORITY,
     }

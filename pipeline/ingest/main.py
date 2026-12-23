@@ -2,7 +2,7 @@
 
     python3 -m pipeline.ingest.main [--mode dry-run|write]
         [--registry PATH] [--report PATH] [--fixture PATH]
-        [--run-id ID]
+        [--run-id ID] [--cadence-state PATH]
 
 --mode defaults to dry-run. Writes are enabled only when the mode is
 write AND the PIPELINE_WRITES_ENABLED repo variable is set (it is not
@@ -15,7 +15,20 @@ forces dry-run with writes disabled regardless of --mode or the
 repo variable, and consults the shadow guard first: outside the
 pinned UTC window (--shadow-date / --shadow-not-before-utc) it exits
 0 before any fetch with an outside_shadow_date evidence report.
-Manual dispatch never consults the guard. Every report carries
+Manual dispatch never consults the guard. --cadence-state PATH
+supplies the caller-held last-attempt cadence state (cadence.py):
+a missing file fails closed before any fetch (missing state is
+never "never attempted") unless --seed-cadence-state is given —
+the explicit operator seeding action, recorded as
+operator-seeded entries for enabled slow sources so it is
+distinguishable from a lost file. The updated state is written
+back in a finally, even when the run raises (attempts count,
+including outcome_unknown), and an unreadable/malformed file
+fails closed before any fetch. The
+workflow does not pass it — while R2 writes stay dormant there is
+no durable cross-run store, so sources slower than the 15-minute
+tick fail closed (skipped, recorded) in scheduled runs. Every
+report carries
 fetch_attempted unconditionally (True once a run reaches the fetch
 path, False on a guard exit) so coverage denominators never depend
 on event type. --fixture feeds a local
@@ -30,7 +43,12 @@ import sys
 from datetime import datetime, timezone
 
 from .fetcher import Transport, UrllibTransport
-from .registry import DEFAULT_REGISTRY_PATH, load_registry
+from .cadence import is_slow, seed_entry
+from .registry import (
+    DEFAULT_REGISTRY_PATH,
+    enabled_sources,
+    load_registry,
+)
 from .run import run_ingest
 from .shadow import evaluate_shadow_guard
 from pipeline.mock_r2 import MockR2
@@ -66,6 +84,15 @@ def main(argv=None):
                         help="Local RSS file to fetch instead of the "
                              "network (local dev only).")
     parser.add_argument("--run-id", default=None)
+    parser.add_argument("--cadence-state", default=None,
+                        help="JSON file holding last-attempt cadence "
+                             "state; must exist (missing fails "
+                             "closed), written back after the run.")
+    parser.add_argument("--seed-cadence-state", action="store_true",
+                        help="Explicit operator seeding: create the "
+                             "--cadence-state file if missing and "
+                             "add operator-seeded entries for "
+                             "enabled slow sources with no entry.")
     parser.add_argument("--event-name", default="workflow_dispatch",
                         help="GitHub event name; 'schedule' makes "
                              "this a Phase 2 shadow tick.")
@@ -104,18 +131,74 @@ def main(argv=None):
             print(text)
             return 0
 
+    if args.seed_cadence_state and not args.cadence_state:
+        parser.error("--seed-cadence-state requires --cadence-state")
     registry = load_registry(args.registry)
+    cadence_state = None
+    if args.cadence_state:
+        if os.path.exists(args.cadence_state):
+            try:
+                with open(args.cadence_state, encoding="utf-8") as fh:
+                    cadence_state = json.load(fh)
+            except (OSError, ValueError) as exc:
+                # Fail closed: guessing cadence state burns quota.
+                print(json.dumps({
+                    "outcome": "failed",
+                    "reason": "cadence_state_unreadable",
+                    "detail": str(exc),
+                    "fetch_attempted": False,
+                    "writes_attempted": 0,
+                }, indent=2, sort_keys=True))
+                return 1
+        elif args.seed_cadence_state:
+            cadence_state = {}
+        else:
+            # Missing state is never "never attempted": a lost
+            # file must not silently re-seed and poll a slow
+            # source. Seeding is the explicit operator action
+            # above, distinguishable in the record.
+            print(json.dumps({
+                "outcome": "failed",
+                "reason": "cadence_state_missing",
+                "detail": "--cadence-state file %r does not exist; "
+                          "pass --seed-cadence-state for explicit "
+                          "operator seeding" % args.cadence_state,
+                "fetch_attempted": False,
+                "writes_attempted": 0,
+            }, indent=2, sort_keys=True))
+            return 1
+        if args.seed_cadence_state \
+                and isinstance(cadence_state, dict):
+            seeded_at = datetime.now(timezone.utc)
+            for entry in enabled_sources(registry):
+                if is_slow(entry) \
+                        and entry["id"] not in cadence_state:
+                    cadence_state[entry["id"]] = \
+                        seed_entry(seeded_at)
     transport = (_FixtureTransport(args.fixture) if args.fixture
                  else UrllibTransport())
     # A scheduled shadow tick can never write, whatever --mode or
     # the repo variable say (Ben's Phase 2 gate: null writer only).
     scheduled = args.event_name == "schedule"
-    report = run_ingest(
-        registry=registry, transport=transport, store=MockR2(),
-        mode="dry-run" if scheduled else args.mode,
-        writes_enabled=(False if scheduled
-                        else _writes_enabled_from_env()),
-        run_id=args.run_id)
+    try:
+        report = run_ingest(
+            registry=registry, transport=transport, store=MockR2(),
+            mode="dry-run" if scheduled else args.mode,
+            writes_enabled=(False if scheduled
+                            else _writes_enabled_from_env()),
+            run_id=args.run_id, cadence_state=cadence_state)
+    finally:
+        if args.cadence_state and cadence_state is not None:
+            # Written back in a finally, even when the run raised:
+            # attempts count either way (attempts-counting), and an
+            # outcome_unknown attempt or an earlier source's
+            # recorded attempt must reach the file or a crash loop
+            # resets eligibility.
+            with open(args.cadence_state, "w",
+                      encoding="utf-8") as fh:
+                json.dump(cadence_state, fh, indent=2,
+                          sort_keys=True)
+                fh.write("\n")
     report["fetch_attempted"] = True
     if shadow is not None:
         report["shadow"] = shadow

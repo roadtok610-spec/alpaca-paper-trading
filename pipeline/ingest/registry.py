@@ -7,6 +7,7 @@ at a time. The registry file is the versioned config; changing it is
 a reviewed change, not a silent tweak.
 """
 import json
+import math
 import os
 import re
 import urllib.parse
@@ -79,6 +80,18 @@ def validate_registry(data):
             raise RegistryError(
                 "source %r has unknown reconciliation class %r"
                 % (entry["id"], entry["reconciliation"]))
+        # Cadence is enforced from this field (cadence.py), so a
+        # non-positive, non-numeric, or non-finite interval must
+        # never validate: NaN compares False against the tick, so
+        # a NaN daily source would read as fast and poll every
+        # tick — the exact failure this validation exists to stop.
+        if not isinstance(entry["poll_interval_minutes"], (int, float)) \
+                or isinstance(entry["poll_interval_minutes"], bool) \
+                or not math.isfinite(entry["poll_interval_minutes"]) \
+                or entry["poll_interval_minutes"] <= 0:
+            raise RegistryError(
+                "source %r needs a positive poll_interval_minutes"
+                % entry["id"])
         if not isinstance(entry["rate_limit_per_minute"], (int, float)) \
                 or entry["rate_limit_per_minute"] <= 0:
             raise RegistryError(

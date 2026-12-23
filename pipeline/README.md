@@ -62,6 +62,27 @@ call, one gated PR at a time (implementation plan, Drive).
 - `registry.py` / `registry.json` — versioned source registry
   (`registry/v1`): enabled flag (default off), host, cadence, rate
   limit, reconciliation class, terms status.
+- `cadence.py` — `poll_interval_minutes` enforcement
+  (attempts-counting, Primary's ruling on the FMP design note):
+  cadence keys off the last *attempt*, failure backoff treats
+  HTTP 401/403 (a week) differently from 429 (a day) and other
+  failures (one interval, doubling, capped a week), slow sources
+  get a single transport attempt per poll, and dry-run attempts
+  count. While R2 writes stay dormant there is no durable
+  cross-run state store, so a source slower than the 15-minute
+  tick fails closed — skipped and recorded in the source report,
+  never silent — unless the caller supplies state explicitly
+  (CLI `--cadence-state` file; the workflow does not). Missing
+  state (no file, no entry for an enabled slow source) is never
+  "never attempted": first seeding is the explicit operator
+  action `--seed-cadence-state`, recorded as operator-seeded
+  entries distinguishable from a lost file. An unexpected
+  exception after a fetch starts records an `outcome_unknown`
+  attempt and the CLI writes state back in a `finally`, so a
+  crash loop cannot reset eligibility. Report and manifest carry
+  the updated state labelled `non-authoritative-across-runs` (not
+  proof cadence held across runs) for later reconstruction from
+  the latest manifest once writes are Ben-enabled.
 - `fetcher.py` — HTTPS GET with conditional requests (ETag /
   If-Modified-Since), per-host concurrency cap, bounded retries,
   explicit timeout. The only network access in ingest.
@@ -159,8 +180,10 @@ call, one gated PR at a time (implementation plan, Drive).
   symbol, daily cadence with free-plan cap accounting, the
   mandatory redacted-URL rule (apikey never in report/manifest),
   and identity-only records (no synthetic link). Proposal only —
-  nothing FMP is registered or polls; Data reviews, Primary
-  rules, and Ben's free key gates any live poll.
+  nothing FMP is registered or polls; cadence enforcement
+  (`cadence.py`) landed first per Primary's ruling, and Ben's
+  free key plus a further Primary ruling gate registration and
+  any live poll.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
