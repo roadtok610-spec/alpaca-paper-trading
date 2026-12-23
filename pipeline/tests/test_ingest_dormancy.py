@@ -113,6 +113,20 @@ class TriggerWorkerNameTestCase(unittest.TestCase):
             text = fh.read()
         self.assertIn('crons = ["*/15 * * * *"]', text)
 
+    def test_trigger_wrangler_has_previews_block(self):
+        # Workers Builds runs `wrangler preview` for non-production
+        # branches, and it refuses to run without a [previews]
+        # block -- the read-api Worker carries an empty one for
+        # exactly this reason and its preview build on PR #288's
+        # head succeeded, while the trigger Worker's first
+        # non-production build (PR #288 head 29b6e78, build
+        # 8685dd09) failed. The block stays empty: previews get
+        # no bindings and no GITHUB_TOKEN, so a preview can never
+        # dispatch anything; cron triggers run in production only.
+        with open(TRIGGER_WRANGLER, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertRegex(text, r"(?m)^\[previews\]\s*$")
+
 
 class WriterFactoryDormancyTestCase(unittest.TestCase):
     def test_every_pr1_config_returns_null_writer(self):
