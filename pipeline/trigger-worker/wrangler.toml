@@ -6,10 +6,26 @@
 # GitHub token with actions:write, scoped to this repo only.
 # No R2 binding, no other bindings: this Worker only triggers
 # GitHub Actions; all ingest compute stays in Actions.
-name = "alpaca-ingest-trigger"
+# Name must match the Workers Builds application Ben created
+# (alpaca-paper-trading-cloudflare-trigger): the first deploy
+# (Dec 22, 2026, version b0776e22) overrode the shipped name
+# alpaca-ingest-trigger and Workers Builds offered to open a PR
+# to fix the mismatch.
+name = "alpaca-paper-trading-cloudflare-trigger"
 main = "worker.js"
 compatibility_date = "2026-12-22"
 workers_dev = true
+preview_urls = true
 
 [triggers]
 crons = ["*/15 * * * *"]
+
+# Required by `wrangler preview` (Workers Builds preview command
+# for non-production branches) -- without it the first branch
+# build of this Worker failed (PR #288 head 29b6e78, build
+# 8685dd09), while pipeline/read-api, which carries this block,
+# preview-built fine on the same head. Intentionally empty:
+# previews get no bindings and no GITHUB_TOKEN secret, and cron
+# triggers run in production only, so a preview deployment can
+# never dispatch anything.
+[previews]
