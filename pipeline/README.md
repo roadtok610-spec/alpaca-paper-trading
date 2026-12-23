@@ -154,6 +154,13 @@ call, one gated PR at a time (implementation plan, Drive).
   `deletes_attempted: 0`, and no delete path in the module.
   Wiring a real expiry job to a reviewed plan is a later,
   separately gated change (Ben's call).
+- `docs/fmp-grades-design.md` — FMP analyst grades (Phase 5c)
+  design note, pre-registration: one registry entry per roster
+  symbol, daily cadence with free-plan cap accounting, the
+  mandatory redacted-URL rule (apikey never in report/manifest),
+  and identity-only records (no synthetic link). Proposal only —
+  nothing FMP is registered or polls; Data reviews, Primary
+  rules, and Ben's free key gates any live poll.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
