@@ -29,9 +29,11 @@ Fail-closed rules:
 - Naive `now` is rejected (UTC partition pin, PR #277 nit):
   age is computed on UTC dates only.
 
-Tombstone key layout (proposed for Primary/Data review, like the
-PR 1 key layout was): tombstones/<original key>.json, so a
-tombstone is findable from the key it replaces and vice versa.
+Tombstone key layout (Primary ruling on PR #286, adopting Data's
+review nit): manifests/tombstones/<original key>.json, so a
+tombstone is findable from the key it replaces and vice versa,
+sits inside the read-Worker allowlist with no amendment, and is
+kept_long here rather than self-flagging as an unknown prefix.
 """
 import re
 from datetime import date, timezone
@@ -54,9 +56,40 @@ def _iso_z(moment):
         "%Y-%m-%dT%H:%M:%SZ")
 
 
+def _require_key(obj):
+    if not isinstance(obj, dict):
+        raise ValueError(
+            "each object must be a dict, got %r" % (obj,))
+    key = obj.get("key")
+    if not isinstance(key, str) or not key:
+        raise ValueError(
+            "each object needs a non-empty string 'key', got %r"
+            % (obj,))
+    return key
+
+
+def _require_size(obj):
+    """Size is optional, but when present it must be a real byte
+    count: reclaimable_bytes sums candidate sizes, so a negative,
+    string, float, or bool size must fail closed, not distort or
+    crash the total (Data nit 4 on PR #286)."""
+    size = obj.get("size")
+    if size is None:
+        return None
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise ValueError(
+            "object 'size' must be a non-negative int, got %r for "
+            "key %r" % (size, obj.get("key")))
+    return size
+
+
 def tombstone_key(key):
-    """Proposed tombstone key for an expiring object key."""
-    return "tombstones/%s.json" % key
+    """Tombstone key for an expiring object key."""
+    if not isinstance(key, str) or not key:
+        raise ValueError(
+            "tombstone key needs a non-empty string key, got %r"
+            % (key,))
+    return "manifests/tombstones/%s.json" % key
 
 
 def build_tombstone(obj, *, planned_at):
@@ -66,11 +99,14 @@ def build_tombstone(obj, *, planned_at):
     carries it), under which rule, and when the plan was made.
     dry_run is stamped on the record itself so a tombstone from a
     rehearsal can never be mistaken for one from a real expiry.
+    Bad input raises ValueError, like the rest of the planner
+    (Data nit 3 on PR #286: this used to leak a bare KeyError).
     """
+    key = _require_key(obj)
     return {
-        "tombstone_key": tombstone_key(obj["key"]),
-        "key": obj["key"],
-        "size": obj.get("size"),
+        "tombstone_key": tombstone_key(key),
+        "key": key,
+        "size": _require_size(obj),
         "sha256": obj.get("sha256"),
         "reason": "raw_retention_expired",
         "raw_retention_days": RAW_RETENTION_DAYS,
@@ -79,9 +115,34 @@ def build_tombstone(obj, *, planned_at):
     }
 
 
+def _require_holds(holds):
+    # A bare string would iterate characters, and a one-character
+    # hold prefix-matches nearly every key (Data nit 2 on PR
+    # #286). Holds are an iterable of exact keys / prefixes.
+    if isinstance(holds, (str, bytes)):
+        raise ValueError(
+            "holds must be an iterable of keys/prefixes, not a "
+            "bare string %r" % (holds,))
+    checked = tuple(holds)
+    for hold in checked:
+        if not isinstance(hold, str) or not hold:
+            raise ValueError(
+                "each hold must be a non-empty string, got %r"
+                % (hold,))
+    return checked
+
+
 def _is_held(key, holds):
-    return any(key == hold or key.startswith(hold)
-               for hold in holds if hold)
+    # Exact key, or a prefix that ends on a path-segment boundary:
+    # a hold on ".../run-a" covers ".../run-a/batch.json" but must
+    # not bleed onto the sibling ".../run-abc/..." (Data nit 2).
+    for hold in holds:
+        if key == hold:
+            return True
+        if key.startswith(hold) and (
+                hold.endswith("/") or key[len(hold)] == "/"):
+            return True
+    return False
 
 
 def _classify(obj, *, plan_date, holds):
@@ -115,7 +176,12 @@ def _classify(obj, *, plan_date, holds):
         return action
     age_days = (plan_date - partition).days
     action["age_days"] = age_days
-    if age_days > RAW_RETENTION_DAYS:
+    if age_days < 0:
+        # A partition dated after the plan date is an anomaly
+        # (clock skew or a bad writer), not "within retention":
+        # keep it and flag it distinctly (Data nit 4 on PR #286).
+        action["reason"] = "future_dated_partition"
+    elif age_days > RAW_RETENTION_DAYS:
         action["action"] = "expire_candidate"
         action["reason"] = "raw_retention_expired"
         action["tombstone_key"] = tombstone_key(key)
@@ -130,17 +196,18 @@ def plan_retention(objects, *, now, holds=()):
     `objects` is an iterable of {"key": ..., "size": ...} dicts
     (sha256 optional). `holds` is an iterable of exact keys or
     key prefixes under a visible hold (curated-linked or incident
-    items). Returns the plan report; deletes nothing, ever.
+    items); a prefix hold only covers keys below it on a path-
+    segment boundary. Returns the plan report; deletes nothing,
+    ever.
     """
     _require_aware(now, "now")
     plan_date = now.astimezone(timezone.utc).date()
-    holds = tuple(holds)
+    holds = _require_holds(holds)
     actions = []
     seen = set()
     for obj in objects:
-        if not isinstance(obj, dict) or not obj.get("key"):
-            raise ValueError(
-                "each object needs a non-empty 'key', got %r" % (obj,))
+        _require_key(obj)
+        _require_size(obj)
         if obj["key"] in seen:
             raise ValueError(
                 "duplicate object key %r in listing" % obj["key"])
