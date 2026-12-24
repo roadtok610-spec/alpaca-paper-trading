@@ -199,12 +199,14 @@ call, one gated PR at a time (implementation plan, Drive).
   free key plus a further Primary ruling gate registration and
   any live poll.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
-  and switch runbook, draft for Data review / Primary ruling
-  (item 1 after #294): one manual write run under sub-caps, then
+  and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
+  amended Dec 23 with Primary's rulings on Data's §6 answers
+  and Data's five canary/switch nits; §6 records the rulings):
+  one manual write run under sub-caps, then
   dormant; throttle rate per source/host as a precondition with
   the streak / all-sources-throttled escalation threshold and
   where that state lives; Data's item-2 packet cited for the
-  proposed enablement order (EDGAR, Alpaca, outlets
+  ruled enablement order (EDGAR, Alpaca, outlets
   slowed/shadow-fetched, Google last). Prep only — the canary
   itself is a later PR and needs Ben's explicit go-ahead. Two
   facts stated correctly here that the #294 PR body got wrong:
@@ -223,12 +225,15 @@ call, one gated PR at a time (implementation plan, Drive).
   dispatch ID-list parsing, the
   `curated/<YYYY-MM-DD>/<run-id>/rejects-headline.txt` key, and a
   deterministic per-run audit sample of rejects for Data's
-  false-negative audit. Pure functions, no network/R2/writes. Build
-  sequence from here, one PR each: scraper core (robots.txt,
-  extraction, failure reasons, caps arithmetic), then the Actions
-  wiring (workflow_dispatch inputs, manifest/normalized reads,
-  dry-run log/body generation), then delete-on-reject + weekend
-  purge. Enabling any R2 write stays Ben's Phase 3 call.
+  false-negative audit. Pure functions, no network/R2/writes. Build sequence from
+  here, one PR each (confirmed sequencing, Primary/Data
+  Dec 23): the Phase 3 runbook amendment first, then the
+  parser/scraper core (robots.txt, extraction, failure
+  reasons, caps arithmetic), then the Actions wiring
+  (workflow_dispatch inputs, manifest/normalized reads,
+  dry-run log/body generation), then delete-on-reject +
+  weekend purge. Enabling any R2 write stays Ben's Phase 3
+  call.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
