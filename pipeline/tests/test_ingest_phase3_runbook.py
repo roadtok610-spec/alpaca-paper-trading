@@ -1,7 +1,9 @@
 """Guard tests for the Phase 3 canary/switch runbook (item 1,
 amended Dec 23 2026 with Primary's rulings on Data's section-6
 answers and Data's five canary/switch nits, #prs
-ts 1798060023.558409).
+ts 1798060023.558409; second amendment round on Data's #297
+review, #prs ts 1798076989.988399, QA concurring, Primary hold
+ts 1798077935.562609).
 
 Primary's ruling, Dec 23 2026 (#pipeline, ahead of the runbook
 itself): the runbook draft is prep only — no writes, no
@@ -18,6 +20,7 @@ runbook cannot drift from what the code actually does.
 """
 import copy
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timezone
@@ -82,8 +85,9 @@ class Phase3RunbookTestCase(unittest.TestCase):
         with open(RUNBOOK_PATH, encoding="utf-8") as fh:
             cls.runbook = fh.read()
 
-    def test_runbook_is_draft_prep_only(self):
-        self.assertIn("draft for Data review and Primary ruling",
+    def test_runbook_is_ruled_prep_only(self):
+        self.assertIn("ruled Dec 23, 2026", self.runbook)
+        self.assertIn("states them as ruled, not proposed",
                       self.runbook)
         self.assertIn("Prep only", self.runbook)
         self.assertIn("Nothing here enables, schedules, registers, "
@@ -103,13 +107,14 @@ class Phase3RunbookTestCase(unittest.TestCase):
         # Data's denominator (adopted by Primary Dec 23): cadence
         # skips excluded from numerator and denominator.
         self.assertIn("throttled fetched ticks", self.runbook)
-        self.assertIn("skips are excluded from both numerator "
-                      "and denominator", self.runbook)
+        self.assertIn("Cadence\nskips are excluded from both "
+                      "numerator and denominator", self.runbook)
         # Streak / all-sources-throttled escalation threshold +
         # where that state lives.
         self.assertIn("Streak", self.runbook)
         self.assertIn("all-sources-throttled", self.runbook)
-        self.assertIn("no durable cross-run store", self.runbook)
+        self.assertIn("there is no\ndurable cross-run store today",
+                      self.runbook)
         self.assertIn("latest manifest", self.runbook)
 
     def test_runbook_states_data_nits_correctly(self):
@@ -145,11 +150,21 @@ class Phase3RunbookTestCase(unittest.TestCase):
                       self.runbook)
         self.assertIn("GitHub Actions run\nhistory and the run "
                       "reports", self.runbook)
-        self.assertIn("operator", self.runbook)
+        self.assertIn("reconstructed by the operator from the "
+                      "**GitHub Actions run", self.runbook)
+        self.assertIn("recorded in\nthe canary PR", self.runbook)
 
     def test_amendment_throttle_threshold_ruled(self):
-        self.assertIn("at most 4 of 96 attempted fetches",
+        # Both bounds (Data nit 3 on #297, Primary ruling): rate
+        # AND count; at-most-4 is the full-96 illustration only.
+        self.assertIn("**both bounds\napply**", self.runbook)
+        self.assertIn("fewer than\n5% of attempted fetches "
+                      "**and** on at most 4 attempted",
                       self.runbook)
+        self.assertIn("full-96 illustration of the rate\nbound, "
+                      "not a substitute for it", self.runbook)
+        self.assertIn("40-attempted window with 4 throttled is\n"
+                      "10% and fails the rate bound", self.runbook)
         self.assertIn("rising across consecutive windows",
                       self.runbook)
 
@@ -168,7 +183,8 @@ class Phase3RunbookTestCase(unittest.TestCase):
     def test_amendment_packet_corrections(self):
         self.assertIn("Seeking Alpha\n   is omitted",
                       self.runbook)
-        self.assertIn("personal/non-commercial", self.runbook)
+        self.assertIn("its feed terms limit\n   use to "
+                      "personal/non-commercial", self.runbook)
         self.assertIn("Investing.com's storage/reproduction "
                       "terms are treated\n   like Nasdaq's",
                       self.runbook)
@@ -184,7 +200,9 @@ class Phase3RunbookTestCase(unittest.TestCase):
     def test_amendment_canary_object_retention(self):
         self.assertIn("Canary-object retention/expiry (decided "
                       "here", self.runbook)
-        self.assertIn("14-day raw rule", self.runbook)
+        self.assertIn("expiry candidate under the\n   14-day "
+                      "raw rule once a real expiry job is "
+                      "Ben-enabled", self.runbook)
         self.assertIn("normalized batch and manifest are kept "
                       "long", self.runbook)
 
@@ -193,6 +211,65 @@ class Phase3RunbookTestCase(unittest.TestCase):
                       "timestamp recorded in the canary PR",
                       self.runbook)
         self.assertIn("otherwise the canary waits for #259",
+                      self.runbook)
+        self.assertIn("manual Cloudflare dashboard read by\n"
+                      "  Ben/Primary — acceptable **only with "
+                      "the read values and", self.runbook)
+
+    # --- Second amendment round (Data #297 nits 1, 2, 5) ---
+
+    def test_deferred_items_labelled_deferred(self):
+        # Nit 1: Benzinga/Alpaca shadow-count and EDGAR exact URL
+        # stated explicitly as deferred to the enablement PR, in
+        # both section 3 and section 6.6, with adjacency pinned.
+        self.assertRegex(
+            self.runbook,
+            r"\*\*Deferred to the enablement PR:\*\* pinning "
+            r"that exact EDGAR\s+feed URL is deferred to the "
+            r"EDGAR enablement PR")
+        self.assertRegex(
+            self.runbook,
+            r"\*\*Deferred to the\s+enablement PR:\*\* the "
+            r"Benzinga/Alpaca News overlap\s+shadow-count is "
+            r"deferred to the enablement PR")
+        self.assertRegex(
+            self.runbook,
+            r"\*\*Deferred to the enablement PR:\*\* the "
+            r"Benzinga/Alpaca\s+overlap shadow-count for dedupe "
+            r"is deferred to the\s+enablement PR, and pinning "
+            r"the EDGAR exact URL is deferred\s+to the EDGAR "
+            r"enablement PR")
+
+    def test_body_reconciled_to_rulings(self):
+        # Nit 2: no superseded proposal/undecided/draft language
+        # an operator could follow instead of section 6.
+        for stale in ("draft for Data review", "undecided",
+                      "not settled", "Proposal, for Data review",
+                      "proposals for the canary PR to ratify",
+                      "decisions, not settled calls",
+                      "proposed enablement order",
+                      "Canary run procedure (proposed)",
+                      "Until that wiring exists and is ruled on"):
+            self.assertNotIn(stale, self.runbook, stale)
+        self.assertIn("keep the per-source sum; no top-level "
+                      "`records` field is\n  added",
+                      self.runbook)
+        self.assertIn("Ruled home, mirroring the cadence-state",
+                      self.runbook)
+        self.assertIn("## 3. Switch plan: ruled enablement order",
+                      self.runbook)
+
+    def test_class_b_wording_aligned(self):
+        # Nit 5: expected-3 Class B reads everywhere; retry scope
+        # stated; no "one necessary read" left beside it.
+        self.assertNotIn("one\nnecessary read", self.runbook)
+        self.assertNotIn("Verification (one necessary read)",
+                         self.runbook)
+        self.assertIn("expected 3 Class B reads through the read "
+                      "Worker", self.runbook)
+        self.assertIn("one\n   retry of any single one of the "
+                      "expected 3 reads fits", self.runbook)
+        self.assertIn("at most 10 Class B reads in total",
                       self.runbook)
 
     def test_readme_sequence_runbook_amendment_first(self):

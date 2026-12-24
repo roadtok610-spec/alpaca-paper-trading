@@ -1,15 +1,15 @@
-# Phase 3 write canary + switch runbook — draft (item 1)
+# Phase 3 write canary + switch runbook (item 1)
 
-Status: **draft for Data review and Primary ruling. Prep only.
-Amended Dec 23, 2026 (Primary's rulings on Data's §6 answers,
-#prs ts 1798060023.558409, adopted as proposed; Data's five
-canary/switch nits folded in).**
+Status: **ruled Dec 23, 2026 — Primary adopted Data's §6
+answers (#prs ts 1798060023.558409) and Data's five
+canary/switch nits are folded in; §6 records the rulings and
+the body below states them as ruled, not proposed. Prep only.**
 Nothing here enables, schedules, registers, or writes anything.**
 The canary itself is a later, separate PR and needs Ben's explicit
 go-ahead before it runs. This runbook exists because Primary ruled
 (Dec 23, #pipeline) that the throttled_skip PR (#294) comes first
 and the runbook follows it, carrying throttle rate as a
-precondition and proposing the streak / all-sources-throttled
+precondition and the ruled streak / all-sources-throttled
 escalation threshold plus where that state lives.
 
 Sources: the implementation plan, Phase 3 (Drive doc
@@ -21,17 +21,19 @@ announced in #pipeline Dec 23; Data's review of PR #294
 (APPROVE WITH NITS @ 1d3be88, #prs Dec 23). The packet's
 per-source table (exact URLs/queries) lives in the packet itself;
 §3 below records the flags exactly as Primary summarized them in
-#prs — Data reviews this runbook and corrects any misstatement
-against the packet before the canary PR is written.
+#prs, with the packet corrections Data named in review folded
+in (Seeking Alpha omitted, Investing.com storage terms,
+deferred items labelled deferred).
 
 ## 1. The canary, as the plan defines it
 
 Phase 3 is one manual write run, not a schedule. It needs Ben's
 explicit go-ahead, runs under sub-caps far below the settled
 maxima (a handful of Put operations, one source family), and
-returns to dormant immediately afterwards. Verification is one
-necessary read through the read Worker — latest manifest plus the
-objects it names — cross-checked against the usage monitor's view.
+returns to dormant immediately afterwards. Verification is the
+expected 3 Class B reads through the read Worker — latest
+manifest plus the raw and normalized batches it names (§4.1,
+§4.4) — cross-checked against the usage monitor's view.
 Success criteria are stated in the canary PR before the run:
 expected keys, expected operation counts, and what "stop and
 investigate" looks like. The canary proves ingest writes only;
@@ -42,9 +44,10 @@ debug. Only after Ben reviews the canary does Phase 4 begin.
 Settled caps the canary stays inside (design doc, unchanged):
 at most 100 Class A attempts/run, 80 Put/run, 500 Class B/run,
 120s in-run runtime guard. The canary sub-caps below are
-proposals for the canary PR to ratify, not settled calls.
+ruled (§6.4); the canary PR states them, it does not re-decide
+them.
 
-## 2. Preconditions for the canary (decisions, not settled calls)
+## 2. Preconditions for the canary (ruled)
 
 No canary runs until each precondition is met and recorded in
 the canary PR. A precondition that fails stops the canary; it
@@ -88,10 +91,10 @@ because the #294 PR body got one of them wrong:
   total from manifests alone must use the **per-source sum**:
   total records = Σ per-source `records` across the manifest's
   `sources` entries. Do not code against a manifest-level
-  `records` field — it is not there. (Option for the canary PR,
-  undecided: add top-level `records` to `build_manifest`, or
-  keep the per-source sum as the stated rule. This runbook
-  states the sum; it does not change the code.)
+  `records` field — it is not there. Ruled Dec 23 (§6.3):
+  keep the per-source sum; no top-level `records` field is
+  added to `build_manifest`. This runbook states the sum; it
+  does not change the code.
 - A **slow-source 503 is `throttled_skip` after ONE attempt,
   not after bounded retries.** Slow sources
   (`poll_interval_minutes` > 15) get `max_attempts=1`, because
@@ -101,10 +104,17 @@ because the #294 PR body got one of them wrong:
   source's single-attempt skip as a fetcher defect.
 
 Canary precondition (ruled Dec 23, Primary adopting Data's
-§6 answer): over the trailing 24 hours (96 q15 ticks) the
-canary's single family throttles on fewer than 5% of fetched
-ticks (at most 4 of 96 attempted fetches), and no single host
-exceeds that rate. The switch blocks outright — not merely
+§6 answer; both-bounds wording ruled on Data's #297 review):
+over the trailing 24 hours (96 q15 ticks) **both bounds
+apply** — the canary's single family throttles on fewer than
+5% of attempted fetches **and** on at most 4 attempted
+fetches, and no single host exceeds either bound. The
+at-most-4 count is the full-96 illustration of the rate
+bound, not a substitute for it: cadence skips are excluded
+from attempted, so a 40-attempted window with 4 throttled is
+10% and fails the rate bound even though it satisfies the
+count. A window must pass both bounds to pass. The switch
+blocks outright — not merely
 delays — if the rate is rising across consecutive windows or
 a throttle streak (§2.2) is active, whatever the 24h rate
 says. The canary PR records the measured rate, its evidence
@@ -112,7 +122,7 @@ source above, and the threshold side by side.
 
 ### 2.2 Streak / all-sources-throttled escalation threshold
 
-Proposal, for Data review and Primary ruling:
+Ruled Dec 23 (§6.2):
 
 - **Streak:** if the canary's single enabled family throttles
   on 4 consecutive fetched ticks (one hour), the switch pauses:
@@ -134,17 +144,19 @@ Proposal, for Data review and Primary ruling:
   When it does block, it blocks until the next green tick
   and a stated cause (host-side vs ours) are recorded.
 
-Where that state lives: **there is no durable cross-run store
-today.** While R2 writes stay dormant/Ben-gated, no streak can
-be computed from a store, so none is faked in code. Proposed
-home, mirroring the cadence-state pattern: once Ben enables
-writes, the streak is reconstructed from the latest manifest
-(one Class B read) — the manifest already carries everything
-needed (`throttled_sources`, per-source `throttled_skip`,
-`reason=throttled`). Until that wiring exists and is ruled on,
-the streak is a precondition checked by the operator from the
-Actions run history / reports in the canary PR's evidence, not
-enforced in code. A canary PR that cannot show the streak
+Where that state lives (ruled Dec 23, §6.2): **there is no
+durable cross-run store today.** While R2 writes stay
+dormant/Ben-gated, no streak can be computed from a store, so
+none is faked in code. Ruled home, mirroring the cadence-state
+pattern: once Ben enables writes, the streak is reconstructed
+from the latest manifest (one Class B read of the manifest for
+streak reconstruction, separate from the canary verification
+reads in §4) — the manifest already carries everything needed
+(`throttled_sources`, per-source `throttled_skip`,
+`reason=throttled`). Until that wiring exists, the streak is a
+precondition checked by the operator from the Actions run
+history / reports in the canary PR's evidence, not enforced in
+code. A canary PR that cannot show the streak
 history does not run.
 
 ### 2.3 Everything else that must already be true
@@ -172,11 +184,11 @@ history does not run.
   checklist names the terms reading as its own line item and
   records Ben's explicit acceptance of it before the run.
 
-## 3. Switch plan: proposed enablement order
+## 3. Switch plan: ruled enablement order
 
 The order below is Data's proposal from the item-2 packet, as
-recorded by Primary in #prs — **a proposal the switch plan
-decides on, not a settled call.** No source in it is enabled by
+recorded by Primary in #prs — **ruled Dec 23 (§6.6): the
+order stands.** No source in it is enabled by
 this runbook, and no `terms_status` changes. Per-source flags,
 exactly as Primary summarized the packet:
 
@@ -185,6 +197,8 @@ exactly as Primary summarized the packet:
    registry already rejects enabling EDGAR without it. The
    EDGAR enablement PR pins the exact feed URL it will poll
    (packet correction) — no URL is assumed from this runbook.
+   **Deferred to the enablement PR:** pinning that exact EDGAR
+   feed URL is deferred to the EDGAR enablement PR.
 2. **Alpaca News second.** Gated on credential wiring (repo
    secrets for the key id + secret, read from the environment
    at run time) plus Ben's go-ahead.
@@ -202,7 +216,10 @@ exactly as Primary summarized the packet:
    registered-disabled entry stays disabled). Where Benzinga
    and Alpaca News overlap, the overlap is **shadow-counted
    for dedupe** before either is relied on — duplicate
-   coverage is measured, not assumed away.
+   coverage is measured, not assumed away. **Deferred to the
+   enablement PR:** the Benzinga/Alpaca News overlap
+   shadow-count is deferred to the enablement PR for whichever
+   of the two is enabled second.
 4. **Google last, expansion-last.** The Google terms reading
    needs explicit Ben/Primary acceptance (§2.3), and 7
    same-host queries is expansion-last: the Dec 23 503/429s
@@ -216,7 +233,7 @@ landed). The analytical pause stands. Nothing in this section
 authorizes a poll, a shadow fetch, or a terms-status change;
 each source's evidence step is its own reviewed PR.
 
-## 4. Canary run procedure (proposed)
+## 4. Canary run procedure (ruled)
 
 The canary PR — a later PR, reviewed by Data, ruled on by
 Primary, go-ahead by Ben — contains, before the run:
@@ -232,8 +249,11 @@ Primary, go-ahead by Ben — contains, before the run:
    manifest, the raw batch it names, and the normalized
    batch it names — with a verification sub-cap of at most
    10 Class B reads for the whole canary verification (one
-   retry of a failed read fits; open-ended re-reading does
-   not). Any list operation the latest-manifest resolution
+   retry of any single one of the expected 3 reads fits
+   inside the sub-cap; the sub-cap is the bound, so retries
+   of more than one read must still total at most 10, and
+   open-ended re-reading does not fit). Any list operation the
+   latest-manifest resolution
    performs is counted and stated separately in the canary
    PR, not folded into the Class B number. No schedule
    trigger is added.
@@ -247,12 +267,14 @@ Primary, go-ahead by Ben — contains, before the run:
 3. **Expected operation counts:** the Put/Class A/Class B
    attempt counts from the rehearsal, with the settled caps as
    the hard ceiling, not the target.
-4. **Verification (one necessary read):** after the run, one
-   read through the read Worker — latest manifest plus the
-   objects it names — cross-checked against the usage monitor's
-   view (§2.3). The read Worker key is used only because this
-   read is necessary; routine data-lake status checks stay
-   off-limits. Expected: manifest outcome, record counts, and
+4. **Verification (expected 3 Class B reads, §4.1):** after
+   the run, the expected 3 Class B reads through the read
+   Worker — latest manifest plus the raw and normalized
+   batches it names, at most 10 Class B reads in total —
+   cross-checked against the usage monitor's view (§2.3). The
+   read Worker key is used only because these reads are
+   necessary; routine data-lake status checks stay off-limits.
+   Expected: manifest outcome, record counts, and
    object keys match the run report; usage delta matches the
    stated Put count.
 5. **Stop and investigate triggers:** any of — manifest/report
@@ -297,14 +319,16 @@ cannot measure p95; do not claim it does.
 
 ## 6. Ruled Dec 23 (Data's §6 answers, adopted by Primary)
 
-The draft's open questions are closed; the answers are folded
-into the sections above and recorded here so the reasoning is
-not lost:
+The open questions are closed; the answers are folded into
+the sections above as ruled and recorded here so the reasoning
+is not lost:
 
-1. Throttle threshold: <5% of fetched ticks over trailing 24h
-   (at most 4 of 96 attempted fetches); block outright if
-   rising across consecutive windows or a streak is active
-   (§2.1).
+1. Throttle threshold: both bounds apply over trailing 24h —
+   <5% of attempted fetches **and** at most 4 throttled
+   attempted fetches; at most 4 is the full-96 illustration of
+   the rate bound, not a substitute for it (4 of 40 attempted
+   is 10% and fails). Block outright if rising across
+   consecutive windows or a streak is active (§2.1).
 2. Streak: 4 consecutive throttled fetched ticks (one hour)
    pauses the switch; an all-sources-throttled tick blocks
    on its own only with 2+ enabled families or inside a
@@ -323,9 +347,11 @@ not lost:
    slowed/shadow-fetched, Google last) with the packet
    corrections in §3: Seeking Alpha omitted
    (personal/non-commercial terms), Investing.com storage
-   terms treated like Nasdaq's until read directly,
-   Benzinga/Alpaca overlap shadow-counted for dedupe, EDGAR
-   exact URL pinned in its enablement PR.
+   terms treated like Nasdaq's until read directly.
+   **Deferred to the enablement PR:** the Benzinga/Alpaca
+   overlap shadow-count for dedupe is deferred to the
+   enablement PR, and pinning the EDGAR exact URL is deferred
+   to the EDGAR enablement PR (§3).
 
 Still open, and not this runbook's to settle: Ben's canary
 go-ahead itself, explicitly covering the Google terms
