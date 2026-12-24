@@ -234,6 +234,30 @@ call, one gated PR at a time (implementation plan, Drive).
   dry-run log/body generation), then delete-on-reject +
   weekend purge. Enabling any R2 write stays Ben's Phase 3
   call.
+- `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
+  — Actions wiring for headline triage (design record §8):
+  Data dispatches `run_id` + reject/survivor ID lists (inputs
+  via env, never shell interpolation); code locates the run
+  manifest, reads the normalized batches it names, verifies
+  completeness before any Put/fetch, generates
+  `rejects-headline.txt`, scrapes survivors with the scraper
+  core, and samples rejects for the audit, all on one caps
+  ledger (listing pages Class A, object reads Class B, log +
+  body Puts). The store is an injected protocol
+  (get/list/delete, `delete_object` idempotent-absent per the
+  deletion contract) with only a local-directory implementation
+  for fixtures/dev: no real R2 client or secrets exist in
+  ingest, so a workflow dispatch today validates inputs then
+  fails closed `r2_store_unavailable_phase3` — the R2 adapter
+  lands with the Phase 3 canary under Ben's go-ahead. The
+  scraper's transport is `fetcher.NoFollowTransport`: never
+  follows redirects (per-hop robots checks stay in the core),
+  resolves DNS and refuses any non-public answer before
+  dialling a checked address (TLS still verifies the
+  hostname), and caps response size. Data's #296 nits are
+  folded in: bare-string ID lists refused, `audit_sample`
+  size hardened. Next in sequence: delete-on-reject + weekend
+  purge dispatch.
 - `deletion.py` — deletion lifecycle for scraped bodies (design
   record §6, QA build slice Dec 23, 2026 via Primary): delete-on-
   reject (decision records validated before any delete;

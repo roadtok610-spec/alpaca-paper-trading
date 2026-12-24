@@ -1,0 +1,416 @@
+"""Actions wiring tests: dispatch orchestration, no-follow
+transport, #296 hardening nits. Offline: local store fixtures
+and fake transports/resolvers only."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__)))))
+
+from pipeline.ingest.fetcher import (  # noqa: E402
+    FetchError,
+    NoFollowTransport,
+)
+from pipeline.ingest.headline_triage import (  # noqa: E402
+    TriageError,
+    audit_sample,
+    validate_triage,
+)
+from pipeline.ingest import triage_actions  # noqa: E402
+from pipeline.ingest.triage_actions import (  # noqa: E402
+    LocalDirectoryStore,
+    StoreObjectAbsent,
+    TriageActionsError,
+    main,
+    run_triage_dispatch,
+)
+from pipeline.ingest.writer import (  # noqa: E402
+    NullWriter,
+    WritePathUnavailable,
+)
+
+NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+BODY = ("<html><body><article>" + "<p>" + "word " * 80
+        + "</p></article></body></html>")
+
+
+def record(article_id, outlet="Example Wire"):
+    return {
+        "record_id": article_id,
+        "canonical_url": "https://example.com/%s" % article_id,
+        "title": "Headline %s" % article_id,
+        "published_at_raw": "Thu, 24 Dec 2026 11:00:00 GMT",
+        "provenance": {"outlet_name": outlet},
+    }
+
+
+def seed_store(root, run_id="run-1", date="2026-12-24",
+               ids=("a1", "a2", "a3")):
+    manifest = {
+        "run_id": run_id,
+        "outcome": "success",
+        "started_at": date + "T11:00:00Z",
+        "sources": [{"source": "google-news-earnings-guidance",
+                     "record_ids": list(ids)}],
+        "objects": [{
+            "key": "normalized/%s/%s/batch-0001.json"
+                   % (date, run_id),
+            "layer": "normalized", "records": len(ids),
+        }],
+    }
+    files = {
+        "manifests/20261224T110000Z-%s.json" % run_id: manifest,
+        "normalized/%s/%s/batch-0001.json" % (date, run_id): {
+            "records": [record(i) for i in ids]},
+    }
+    for key, payload in files.items():
+        path = os.path.join(root, key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+    return manifest
+
+
+class FakeTransport:
+    def __init__(self):
+        self.calls = []
+
+    def get(self, url, headers, timeout):
+        self.calls.append(url)
+        if url.endswith("/robots.txt"):
+            return 404, {}, b""
+        return 200, {"Content-Type": "text/html"}, \
+            BODY.encode("utf-8")
+
+
+class DispatchTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        seed_store(self.tmp.name)
+        self.store = LocalDirectoryStore(self.tmp.name)
+        self.transport = FakeTransport()
+
+    def dispatch(self, **overrides):
+        kwargs = dict(run_id="run-1", date_str="2026-12-24",
+                      reject_ids=["a1"], survivor_ids=["a2", "a3"],
+                      audit_sample_size=1, now=NOW)
+        kwargs.update(overrides)
+        return run_triage_dispatch(
+            self.store, self.transport, **kwargs)
+
+    def test_full_dispatch_dry_run(self):
+        report = self.dispatch()
+        self.assertEqual(report["outcome"], "success")
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["completeness"], {
+            "items_seen": 3, "headline_rejects": 1,
+            "survivors": 2, "complete": True})
+        self.assertEqual(
+            report["rejects_key"],
+            "curated/2026-12-24/run-1/rejects-headline.txt")
+        self.assertEqual(report["audit_sample_ids"], ["a1"])
+        self.assertEqual(report["scrape"]["scraped"], 2)
+        keys = [o["key"] for o in report["would_be_objects"]]
+        self.assertEqual(keys[0], report["rejects_key"])
+        self.assertIn("bodies/2026-12-24/a2.txt", keys)
+        # One ledger: log Put + 2 body Puts; listing Class A,
+        # manifest + batch reads Class B.
+        self.assertEqual(report["cap_usage"]["put_attempts"], 3)
+        self.assertEqual(
+            report["cap_usage"]["class_a_attempts"], 1 + 3)
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 2)
+
+    def test_incomplete_triage_fails_before_fetch_or_put(self):
+        writer = NullWriter()
+        with self.assertRaises(TriageError):
+            self.dispatch(survivor_ids=["a2"], writer=writer)
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(writer.would_be, [])
+
+    def test_negative_audit_sample_size_fails_before_put_fetch(self):
+        # Data BLOCK #300 item 1: size validated up front, so
+        # writer and transport stay untouched on a bad size.
+        writer = NullWriter()
+        for bad in (-1, True, 1.5, "1"):
+            with self.assertRaises(TriageError, msg=repr(bad)):
+                self.dispatch(audit_sample_size=bad, writer=writer)
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(writer.caps.usage()["put_attempts"], 0)
+
+    def test_cli_negative_audit_sample_size_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            code = main(["--run-id", "run-1", "--date",
+                         "2026-12-24", "--reject-ids", "a1",
+                         "--survivor-ids", "a2,a3",
+                         "--audit-sample-size", "-1",
+                         "--store-dir", self.tmp.name,
+                         "--report", report_path])
+            self.assertEqual(code, 1)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            self.assertIn("sample_size", report["detail"])
+            self.assertEqual(report["writes_attempted"], 0)
+
+    def test_cli_failure_after_put_reports_actual_writes(self):
+        # Data BLOCK #300 item 3: error report must carry the
+        # writer's actual attempts, not a hardcoded 0.
+        class CountingWriter(NullWriter):
+            def __init__(self):
+                super().__init__()
+                self.attempts = 0
+
+            @property
+            def writes_attempted(self):
+                return self.attempts
+
+            def put(self, key, body, content_type=None):
+                self.attempts += 1
+                return super().put(key, body,
+                                   content_type=content_type)
+
+        writer = CountingWriter()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            with mock.patch.object(
+                    triage_actions, "make_writer",
+                    return_value=writer), \
+                    mock.patch.object(
+                        triage_actions, "scrape_survivors",
+                        side_effect=TriageError("boom after Put")):
+                code = main(["--run-id", "run-1", "--date",
+                             "2026-12-24", "--reject-ids", "a1",
+                             "--survivor-ids", "a2,a3",
+                             "--store-dir", self.tmp.name,
+                             "--report", report_path])
+            self.assertEqual(code, 1)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            # Reject-log Put happened before the failure.
+            self.assertEqual(writer.attempts, 1)
+            self.assertEqual(report["writes_attempted"], 1)
+
+    def test_unknown_run_id_fails_loudly(self):
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(run_id="run-404")
+        self.assertEqual(ctx.exception.reason, "manifest_not_found")
+
+    def test_date_mismatch_refused(self):
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(date_str="2026-12-23")
+        self.assertEqual(ctx.exception.reason, "date_run_mismatch")
+        self.assertEqual(self.transport.calls, [])
+
+    def test_dry_run_false_refused_before_store_read(self):
+        with self.assertRaises(WritePathUnavailable):
+            self.dispatch(dry_run=False)
+
+    def test_cli_without_store_dir_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            code = main(["--run-id", "run-1", "--date",
+                         "2026-12-24", "--reject-ids", "a1",
+                         "--survivor-ids", "a2,a3",
+                         "--report", report_path])
+            self.assertEqual(code, 1)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            self.assertEqual(
+                report["reason"], "r2_store_unavailable_phase3")
+            self.assertEqual(report["writes_attempted"], 0)
+
+    def test_cli_with_store_dir_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            # Survivor fetch would hit the network via the real
+            # transport; keep survivors empty and reject all.
+            code = main(["--run-id", "run-1", "--date",
+                         "2026-12-24",
+                         "--reject-ids", "a1,a2,a3",
+                         "--survivor-ids", "",
+                         "--store-dir", self.tmp.name,
+                         "--report", report_path])
+            self.assertEqual(code, 0)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            self.assertEqual(report["outcome"], "success")
+            self.assertEqual(report["reject_log_lines"], 3)
+
+
+class LocalStoreTestCase(unittest.TestCase):
+    def test_delete_object_idempotent_absent(self):
+        # The pinned contract the Actions wiring consumes:
+        # deleting an absent key succeeds; absence is proven by
+        # listing, never inferred from a delete error.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalDirectoryStore(tmp)
+            store.delete_object("bodies/2026-12-24/nope.txt")
+            path = os.path.join(tmp, "bodies", "2026-12-24")
+            os.makedirs(path)
+            with open(os.path.join(path, "a1.txt"), "w") as fh:
+                fh.write("body")
+            store.delete_object("bodies/2026-12-24/a1.txt")
+            store.delete_object("bodies/2026-12-24/a1.txt")
+            page = store.list_page("bodies/")
+            self.assertEqual(page["objects"], [])
+
+    def test_traversal_refused_and_absent_get_loud(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = LocalDirectoryStore(tmp)
+            with self.assertRaises(TriageActionsError):
+                store.get_object("../outside.txt")
+            with self.assertRaises(StoreObjectAbsent):
+                store.get_object("manifests/nope.json")
+
+
+class HardeningNitTestCase(unittest.TestCase):
+    """Data nits from #296, bound to this PR."""
+
+    MANIFEST = {"sources": [{"source": "s",
+                             "record_ids": ["a1", "a2"]}]}
+
+    def test_bare_string_list_refused(self):
+        with self.assertRaises(TriageError):
+            validate_triage(self.MANIFEST, reject_ids="a1",
+                            survivor_ids=["a2"])
+        with self.assertRaises(TriageError):
+            audit_sample("a1", 1, run_id="run-1")
+
+    def test_audit_sample_size_hardening(self):
+        for bad in (-1, 1.5, "1", True, None):
+            with self.assertRaises(TriageError, msg=repr(bad)):
+                audit_sample(["a1"], bad, run_id="run-1")
+        self.assertEqual(audit_sample(["a1"], 0, run_id="r"), [])
+        self.assertEqual(
+            audit_sample(["a1"], 5, run_id="r"), ["a1"])
+
+
+class FakeConnection:
+    def __init__(self, status=200, headers=None, body=b"ok"):
+        self.status = status
+        self.headers = headers or []
+        self.body = body
+        self.requested = None
+        self.closed = False
+
+    def request(self, method, path, headers=None):
+        self.requested = (method, path, headers)
+
+    def getresponse(self):
+        return self
+
+    def read(self, amount=None):
+        return self.body[:amount] if amount else self.body
+
+    def getheaders(self):
+        return self.headers
+
+    def close(self):
+        self.closed = True
+
+
+class NoFollowTransportTestCase(unittest.TestCase):
+    def transport(self, conn, answers=("93.184.216.34",),
+                  max_bytes=100):
+        seen = {}
+
+        def factory(scheme, host, ip, port, timeout):
+            seen.update(scheme=scheme, host=host, ip=ip, port=port)
+            return conn
+
+        transport = NoFollowTransport(
+            max_bytes=max_bytes,
+            resolver=lambda host, port: list(answers),
+            connection_factory=factory)
+        return transport, seen
+
+    def test_redirect_returned_not_followed(self):
+        conn = FakeConnection(
+            status=302, headers=[("Location", "https://x.test/")],
+            body=b"")
+        transport, seen = self.transport(conn)
+        status, headers, _body = transport.get(
+            "https://example.com/a?b=1", {}, 10)
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "https://x.test/")
+        self.assertEqual(seen["ip"], "93.184.216.34")
+        self.assertEqual(seen["host"], "example.com")
+        self.assertEqual(conn.requested[1], "/a?b=1")
+        self.assertTrue(conn.closed)
+
+    def test_non_public_dns_answer_poisons_set(self):
+        conn = FakeConnection()
+        transport, _seen = self.transport(
+            conn, answers=("93.184.216.34", "127.0.0.1"))
+        with self.assertRaises(FetchError) as ctx:
+            transport.get("https://example.com/", {}, 10)
+        self.assertEqual(ctx.exception.reason, "dns_non_public")
+        self.assertIsNone(conn.requested)
+
+    def test_response_size_limit(self):
+        conn = FakeConnection(body=b"x" * 101)
+        transport, _seen = self.transport(conn, max_bytes=100)
+        with self.assertRaises(FetchError) as ctx:
+            transport.get("https://example.com/", {}, 10)
+        self.assertEqual(
+            ctx.exception.reason, "response_too_large")
+
+    def test_malformed_and_non_default_ports_refused(self):
+        # Data BLOCK #300 item 2 + Primary port ruling:
+        # scheme-default ports only; malformed/out-of-range and
+        # non-default ports are named invalid_url refusals
+        # before DNS or fetch, never a bare ValueError.
+        conn = FakeConnection()
+        transport, _seen = self.transport(conn)
+        for url in ("https://example.com:99999/a",
+                    "https://example.com:abc/a",
+                    "https://example.com:8443/a",
+                    "http://example.com:8080/a",
+                    "https://example.com:80/a",
+                    "http://example.com:443/a"):
+            with self.assertRaises(FetchError, msg=url) as ctx:
+                transport.get(url, {}, 10)
+            self.assertEqual(ctx.exception.reason, "invalid_url",
+                             msg=url)
+        self.assertIsNone(conn.requested)
+
+    def test_explicit_default_port_allowed(self):
+        for url, port in (("https://example.com:443/a", 443),
+                          ("http://example.com:80/a", 80)):
+            transport, seen = self.transport(FakeConnection())
+            status, _headers, _body = transport.get(url, {}, 10)
+            self.assertEqual(status, 200, msg=url)
+            self.assertEqual(seen["port"], port, msg=url)
+
+    def test_caller_host_and_encoding_headers_forced(self):
+        conn = FakeConnection()
+        transport, _seen = self.transport(conn)
+        transport.get("https://example.com/a",
+                      {"Host": "evil.test",
+                       "accept-encoding": "gzip",
+                       "User-Agent": "test"}, 10)
+        sent = conn.requested[2]
+        self.assertNotIn("Host", sent)
+        self.assertNotIn("host", {k.lower() for k in sent}
+                         - {"accept-encoding"})
+        self.assertEqual(sent["Accept-Encoding"], "identity")
+        self.assertEqual(sent["User-Agent"], "test")
+
+    def test_userinfo_and_scheme_refused(self):
+        transport, _seen = self.transport(FakeConnection())
+        for url in ("https://user@example.com/",
+                    "file:///etc/passwd"):
+            with self.assertRaises(FetchError, msg=url):
+                transport.get(url, {}, 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

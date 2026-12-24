@@ -1,0 +1,94 @@
+name: Pipeline headline triage (dormant, manual dispatch)
+# Headline-first design record section 8 (Ben ruling Dec 23, 2026,
+# option 1): Data dispatches with run_id plus reject/survivor ID
+# lists as workflow_dispatch inputs -- no file uploads to GitHub,
+# nothing committed to the repo. The run log + report artifact
+# record exactly what Data submitted.
+#
+# Dormant by construction: workflow_dispatch only, no schedule or
+# push trigger, no repo secrets referenced, dry-run by default.
+# There is no real R2 store adapter in ingest yet (dormancy tests
+# pin that; enabling R2 reads/writes with secrets is Ben's Phase 3
+# gate), so a dispatch today validates its inputs and then fails
+# closed with r2_store_unavailable_phase3 -- nothing read, fetched,
+# or written. The adapter lands with the Phase 3 canary PR.
+# Inputs reach the CLI through env, never interpolated into the
+# shell script, so an ID list cannot inject shell.
+"on":
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Ingest run_id Data triaged."
+        required: true
+        type: string
+      date:
+        description: "Run date YYYY-MM-DD (UTC)."
+        required: true
+        type: string
+      reject_ids:
+        description: "Headline reject article IDs (comma/space separated)."
+        required: false
+        default: ""
+        type: string
+      survivor_ids:
+        description: "Survivor article IDs (comma/space separated)."
+        required: false
+        default: ""
+        type: string
+      audit_sample_size:
+        description: "Headline rejects to sample for the false-negative audit."
+        required: false
+        default: "0"
+        type: string
+      mode:
+        description: "Run mode. Dry-run writes nothing; write is blocked until the write switches exist."
+        required: true
+        default: "dry-run"
+        type: choice
+        options: [dry-run, write]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Headline triage dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Headline triage (dry run)
+        env:
+          PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+          TRIAGE_RUN_ID: ${{ inputs.run_id }}
+          TRIAGE_DATE: ${{ inputs.date }}
+          TRIAGE_REJECT_IDS: ${{ inputs.reject_ids }}
+          TRIAGE_SURVIVOR_IDS: ${{ inputs.survivor_ids }}
+          TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
+          TRIAGE_MODE: ${{ inputs.mode }}
+        run: |
+          python3 -m pipeline.ingest.triage_actions \
+            --run-id "$TRIAGE_RUN_ID" \
+            --date "$TRIAGE_DATE" \
+            --reject-ids "$TRIAGE_REJECT_IDS" \
+            --survivor-ids "$TRIAGE_SURVIVOR_IDS" \
+            --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
+            --mode "$TRIAGE_MODE" \
+            --report pipeline-triage-report.json
+          cat pipeline-triage-report.json
+      - name: Upload triage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-triage-report
+          path: pipeline-triage-report.json
+          retention-days: 7
