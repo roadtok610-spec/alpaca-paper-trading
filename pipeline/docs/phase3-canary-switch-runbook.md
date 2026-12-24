@@ -4,8 +4,9 @@ Status: **ruled Dec 23, 2026 — Primary adopted Data's §6
 answers (#prs ts 1798060023.558409) and Data's five
 canary/switch nits are folded in; §6 records the rulings and
 the body below states them as ruled, not proposed. Prep only.**
-The real R2 writer now exists behind both write gates
-(`pipeline/ingest/writer.py`, offline fake-transport tests);
+The real R2 writer and real kill-switch flag read now exist
+behind both write gates (`pipeline/ingest/writer.py`, offline
+fake-transport tests); the usage monitor (#259) is still held;
 that changes nothing about enablement — this runbook still
 gates the canary run itself on Ben's explicit go-ahead.
 Nothing here enables, schedules, registers, or writes anything.**
@@ -175,7 +176,13 @@ history does not run.
   missing/invalid R2 config fails closed, and R2 secrets reach
   the ingest step only when both gates are on. The canary flips
   them for one manual run only.
-- The kill switch / fail-safe flag design is untouched.
+- The real kill-switch guard is wired behind both gates:
+  production ingest GETs `control/kill-switch.json` (Class B
+  reserved on the run caps ledger) before any fetch or Put;
+  absent/explicit-clear proceeds, while tripped, malformed,
+  unreadable, or missing/invalid config aborts
+  `kill_switch_tripped`. Trip/clear tooling and any flag write
+  remain separate operator actions; this runbook writes no flag.
 - The usage-monitor cross-check (§4) has a named source: the
   monitor PR (#259, held) or, if it has not landed when the
   canary runs, a manual Cloudflare dashboard read by
@@ -373,6 +380,7 @@ reading (§2.3), and every per-source enablement decision.
   action, any spend. Never ask Ben for a secret value in chat
   or Slack.
 - Dormancy rules apply throughout: dry-run default, no R2
-  writes, caps and kill switch untouched, no schedule trigger
+  writes, caps enforced, kill-switch flag not written by this
+  runbook, no schedule trigger
   without a Ben go-ahead. This runbook changes no code, no
   registry, and no workflow.

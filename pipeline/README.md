@@ -58,8 +58,13 @@ R2 writer now exists behind two switches (the
 `PIPELINE_WRITES_ENABLED` repo variable + an explicit write mode);
 either gate off returns the null writer, both gates on with missing
 R2 config fails closed, and R2 secrets reach the ingest step only
-when both gates are on. The variable stays unset and activation
-stays Ben's call (Phase 3 canary go-ahead, including the Google
+when both gates are on. With both gates on, production ingest first
+reads the real kill-switch flag (`control/kill-switch.json`, one
+Class B GET on the run caps ledger) before any fetch or Put:
+absent/explicit-clear proceeds; tripped, malformed, unreadable, or
+missing/invalid config aborts `kill_switch_tripped`. Either gate
+off reads no credentials and makes no R2 request. The variable
+stays unset and activation stays Ben's call (Phase 3 canary go-ahead, including the Google
 terms reading).
 
 - `registry.py` / `registry.json` — versioned source registry
@@ -236,8 +241,9 @@ terms reading).
   (workflow_dispatch inputs, manifest/normalized reads,
   dry-run log/body generation), then delete-on-reject +
   weekend purge dispatch. That sequence is now built, and the
-  real R2 writer exists behind both write gates; what remains
-  is the R2 store adapter (reads/deletes) + the canary itself.
+  real R2 writer and kill-switch flag read exist behind both
+  write gates; what remains is the general R2 store adapter
+  (manifest/normalized reads + deletes) + the canary itself.
   Enabling any R2 write stays Ben's Phase 3 call.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
@@ -353,12 +359,15 @@ terms reading).
   inputs); dry-run/null writer by default, `dry_run=True` refuses
   a writing writer before any fetch, and `dry_run=False` is
   refused unless a real R2 writer is supplied.
-- `writer.py` — null writer + gated writer factory + real
+- `writer.py` — null writer/guard + gated factories + real
   Cloudflare R2 writer (S3-compatible PutObject, stdlib SigV4,
   Standard storage class only, no retries, caps reserved before
-  any request). Constructed only with both write gates on;
-  missing/invalid R2 config fails closed. Offline tests with a
-  fake transport in `tests/test_ingest_r2_writer.py`.
+  any request) and real kill-switch guard (one signed GET of
+  `control/kill-switch.json`, Class B reserved before request,
+  fail-closed semantics). Constructed only with both write gates
+  on; missing/invalid R2 config fails closed. Offline tests with
+  a fake transport in `tests/test_ingest_r2_writer.py` and
+  `tests/test_ingest_r2_kill_switch.py`.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
 - `shadow.py` — Phase 2 shadow-day guard (PR S; Ben's go-ahead

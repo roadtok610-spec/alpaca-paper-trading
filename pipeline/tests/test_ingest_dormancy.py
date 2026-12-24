@@ -14,7 +14,10 @@ not by reading the code and hoping:
 - R2 secrets reach the ingest step only behind both gates
   (mode=write AND the PIPELINE_WRITES_ENABLED repo variable), so
   dry-run/scheduled ticks never receive write credentials; the
-  real R2 client lives only in writer.py, behind those gates.
+  real R2 client lives only in writer.py, behind those gates;
+- production ingest does not pass a fresh MockR2 as its
+  kill-switch store: with both gates on it must read the real
+  flag through writer.py's gated guard.
 - the trigger Worker name in wrangler.toml matches the deployed
   Workers Builds application, so a deploy is never silently renamed.
 """
@@ -251,6 +254,18 @@ class GatedRealWriterTestCase(unittest.TestCase):
                               "CLOUDFLARE_ACCOUNT_ID"):
                     self.assertNotIn(token, text,
                                      "%s in %s" % (token, name))
+
+    def test_production_ingest_uses_real_kill_switch_guard(self):
+        with open(os.path.join(INGEST_DIR, "main.py"),
+                  encoding="utf-8") as fh:
+            main_text = fh.read()
+        self.assertNotIn("MockR2", main_text)
+        self.assertNotIn("store=", main_text)
+        with open(os.path.join(INGEST_DIR, "run.py"),
+                  encoding="utf-8") as fh:
+            run_text = fh.read()
+        self.assertIn("make_kill_switch_guard", run_text)
+        self.assertNotIn("MockR2()", run_text)
 
     def test_network_access_only_in_fetcher_and_writer(self):
         for name in sorted(os.listdir(INGEST_DIR)):

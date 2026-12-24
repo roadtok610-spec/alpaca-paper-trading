@@ -1,9 +1,10 @@
 """One ingest run: fetch -> parse -> dedupe -> normalize -> batch ->
 manifest, dry-run by default.
 
-The run is fail-closed throughout: a tripped or unreadable kill
-switch aborts before any fetch, a cap hit or counter failure stops
-the run with zero further requests, and the 120-second in-run guard
+The run is fail-closed throughout: with both write gates on, the
+real R2 kill-switch flag is read before any fetch or Put, and a
+tripped or unreadable flag aborts the run; a cap hit or counter
+failure stops the run with zero further requests, and the 120-second in-run guard
 aborts the tick. The writer is the null writer unless both write
 gates are on (explicit write mode + PIPELINE_WRITES_ENABLED); the
 report and manifest carry the writer's actual writes_attempted.
@@ -70,8 +71,12 @@ from .normalize import (
 )
 from .registry import RegistryError, enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
-from .writer import R2WriteError, WritePathUnavailable, make_writer
-from pipeline.mock_r2 import MockR2
+from .writer import (
+    R2WriteError,
+    WritePathUnavailable,
+    make_kill_switch_guard,
+    make_writer,
+)
 
 # Fetch reasons that mean "the host is throttling us", not "the
 # feed is broken": a counted non-failure (see module docstring).
@@ -206,7 +211,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
-               environ=None, cadence_state=None):
+               environ=None, cadence_state=None, r2_transport=None,
+               r2_clock=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
@@ -215,7 +221,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     last-attempt state (cadence.py): None means no cross-run state
     is available, so sources slower than the tick fail closed
     (skipped, recorded); a dict is enforced and updated in place,
-    attempts-counting, dry-run attempts included.
+    attempts-counting, dry-run attempts included. ``store`` is a
+    test seam for the kill-switch check; production (store=None)
+    uses the gated real R2 guard when both write gates are on and
+    a null guard otherwise. ``r2_transport``/``r2_clock`` are the
+    matching offline test seams for the guard and writer, which
+    share this run's CapCounter.
     """
     raw_clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -243,7 +254,6 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     guard = RuntimeGuard(deadline_seconds=deadline_seconds)
     conditional_state = (conditional_state
                          if conditional_state is not None else {})
-    store = store if store is not None else MockR2()
     transport = transport or UrllibTransport()
 
     sources_report = []
@@ -272,15 +282,22 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     cadence_state, [e["id"] for e in enabled])
             except CadenceStateError as exc:
                 raise _RunFailed("cadence_state_invalid", str(exc))
-        writer = make_writer(mode, writes_enabled, caps=caps)
-        if store.kill_switch_tripped():
+        environ = os.environ if environ is None else environ
+        kill_switch = store
+        if kill_switch is None:
+            kill_switch = make_kill_switch_guard(
+                mode, writes_enabled, caps=caps, environ=environ,
+                transport=r2_transport, clock=r2_clock)
+        if kill_switch.kill_switch_tripped():
             raise _RunFailed("kill_switch_tripped",
                              "kill-switch flag is tripped or unreadable")
+        writer = make_writer(
+            mode, writes_enabled, caps=caps, environ=environ,
+            transport=r2_transport, clock=r2_clock)
         prior_by_id = {}
         all_raw = []
         all_normalized = []
         last_fetch_at = None
-        environ = os.environ if environ is None else environ
         for entry in enabled:
             guard.check()
             reason_skip = skip_reason(entry, cadence_state, now)

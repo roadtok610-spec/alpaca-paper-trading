@@ -52,7 +52,6 @@ from .registry import (
 )
 from .run import run_ingest
 from .shadow import evaluate_shadow_guard
-from pipeline.mock_r2 import MockR2
 
 
 class _FixtureTransport(Transport):
@@ -183,7 +182,7 @@ def main(argv=None):
     scheduled = args.event_name == "schedule"
     try:
         report = run_ingest(
-            registry=registry, transport=transport, store=MockR2(),
+            registry=registry, transport=transport,
             mode="dry-run" if scheduled else args.mode,
             writes_enabled=(False if scheduled
                             else _writes_enabled_from_env()),
