@@ -297,7 +297,12 @@ call, one gated PR at a time (implementation plan, Drive).
   filepath (scrape fetch date), never assumed to be the run
   date, and a missing/non-reject record refuses the whole batch
   before any delete, so an ID list alone can never delete a kept
-  article. Reject records are never deleted (audit evidence).
+  article. The run's `*.reject.txt` keys are enumerated first:
+  reject-record IDs not requested are reported
+  (`unrequested_reject_ids`, from listing keys, contents unread),
+  never acted on, and an enumeration that cannot prove
+  completeness fails loud pre-delete. Reject records are never
+  deleted (audit evidence).
   `weekend-purge`: snapshot `bodies/`, delete exactly the
   snapshot, verify by re-listing; scheduling it is a later
   Ben-gated step, the workflow is dispatch-only. The TTL sweep

@@ -18,7 +18,17 @@ lifecycle core (deletion.py, QA slice):
   alone is never provenance enough to delete a body, because a
   typo'd accept ID would otherwise delete a kept article.
   Reject records themselves are never deleted here; they are
-  the audit evidence.
+  the audit evidence. Before any delete, the run's
+  ``curated/<date>/<run-id>/*.reject.txt`` keys are also
+  enumerated: IDs with a reject record that were not requested
+  are reported (``unrequested_reject_ids``, from the listing
+  keys -- their contents are not read), never acted on, so a
+  dispatch that under-lists the run's rejects is visible in
+  the report instead of silently partial. An enumeration that
+  cannot prove completeness (malformed page, repeated
+  continuation token, duplicate key, cap refusal) fails loud
+  before any delete rather than presenting a partial list as
+  complete.
 - ``weekend-purge``: snapshot ``bodies/``, delete exactly the
   snapshot, verify by re-listing (core semantics; keys appearing
   after the snapshot are reported, not deleted). The design
@@ -42,7 +52,8 @@ refused for ``dry_run=False``. Dry-run is the default and
 deletes nothing.
 
 Caps: decision-record reads reserve one Class B attempt each,
-listing pages one Class A attempt each (reserved by the core
+listing pages one Class A attempt each (the unrequested-record
+enumeration here and the core's snapshot/verify listings, all
 against the same counter), deletes are free, and nothing is
 ever Put here, so ``writes_attempted`` is always 0 and
 ``deletes_attempted`` is reported beside it, never folded in.
@@ -65,7 +76,11 @@ from .headline_triage import (
     curated_rejects_key,
     parse_id_list,
 )
-from .triage_actions import LocalDirectoryStore, StoreObjectAbsent
+from .triage_actions import (
+    LocalDirectoryStore,
+    StoreObjectAbsent,
+    TriageActionsError,
+)
 
 OPERATIONS = ("delete-on-reject", "weekend-purge")
 
@@ -76,6 +91,16 @@ _ARTICLE_ID_RE = re.compile(r"^Article ID:\s*(\S+)\s*$", re.M)
 _DECISION_RE = re.compile(r"^Decision:\s*(\S+)\s*$", re.M)
 _BODY_FILEPATH_RE = re.compile(r"^Body filepath \(R2\):\s*(\S+)\s*$",
                                re.M)
+
+# Same ID shape headline_triage enforces on dispatch lists: an ID
+# that could break a curated key path is refused, never sanitised.
+_ID_SHAPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+# Template v1 Body filepath is exactly
+# r2://paper-alpaca-data/bodies/<date>/<article_id>.txt -- the
+# bucket prefix is part of the provenance, not decoration: any
+# other prefix/bucket before bodies/ is refused.
+_BODY_FILEPATH_PREFIX = "r2://paper-alpaca-data/"
 
 
 class DeletionActionsError(Exception):
@@ -140,6 +165,28 @@ def _validate_inputs(operation, run_id, date_str, reject_ids):
             "delete-on-reject with no article IDs; refusing an "
             "empty dispatch rather than reporting a vacuous "
             "success")
+    # Element/duplicate validation here, pre-store, not only in
+    # the CLI's parse_id_list: a direct caller must not reach
+    # get_object with a duplicate or traversal-shaped ID (Class B
+    # spent, key built from an unvalidated ID). Duplicates fail
+    # loud before any list call, in the ruling's strict form.
+    seen = set()
+    for article_id in reject_ids:
+        if not isinstance(article_id, str) \
+                or not _ID_SHAPE_RE.match(article_id) \
+                or ".." in article_id:
+            raise DeletionActionsError(
+                "invalid_reject_id",
+                "reject article_id %r is not a well-formed ID; "
+                "refusing rather than sanitising it into a "
+                "different ID" % (article_id,))
+        if article_id in seen:
+            raise DeletionActionsError(
+                "duplicate_reject_id",
+                "duplicate article_id %r in reject list; "
+                "refusing before any store access"
+                % (article_id,))
+        seen.add(article_id)
 
 
 def _decision_from_record(store, caps, *, date_str, run_id,
@@ -186,21 +233,96 @@ def _decision_from_record(store, caps, *, date_str, run_id,
                if decision_match else None))
     path_match = _BODY_FILEPATH_RE.search(text)
     filepath = path_match.group(1) if path_match else ""
-    # r2://<bucket>/bodies/<date>/<id>.txt -- the body key is
-    # everything from bodies/ on; parse_body_key validates it.
-    marker = filepath.find("bodies/")
-    parsed = parse_body_key(filepath[marker:]) if marker >= 0 \
-        else None
+    # Exact template form only:
+    # r2://paper-alpaca-data/bodies/<date>/<id>.txt. Any other
+    # prefix/bucket before bodies/ is refused -- the filepath is
+    # provenance for a destructive path, so it is matched whole,
+    # never searched for a bodies/ substring.
+    parsed = parse_body_key(
+        filepath[len(_BODY_FILEPATH_PREFIX):]) \
+        if filepath.startswith(_BODY_FILEPATH_PREFIX) else None
     if parsed is None or parsed[1] != article_id:
         raise DeletionActionsError(
             "decision_record_body_filepath_invalid",
-            "body-reject record %r Body filepath %r does not "
-            "name bodies/<date>/%s.txt; the body date is read "
-            "from the record, never assumed to be the run date"
+            "body-reject record %r Body filepath %r is not "
+            "exactly r2://paper-alpaca-data/bodies/<date>/%s.txt; "
+            "the body date is read from the record, never "
+            "assumed to be the run date"
             % (key, filepath, article_id))
     body_date = parsed[0]
     return {"article_id": article_id, "date": body_date,
             "decision": "REJECT-BODY"}
+
+
+def _unrequested_reject_ids(store, caps, *, date_str, run_id,
+                            requested_ids):
+    """Sorted IDs with a reject record in this run, not requested.
+
+    Enumerates curated/<date>/<run-id>/*.reject.txt by listing
+    (one Class A attempt reserved per page, same ledger as the
+    core's listings) before any delete. IDs come from the listing
+    keys; unrequested records are never read (no Class B spent on
+    them) and never acted on -- they are reported so an
+    under-listed dispatch is visible. Anything that would make
+    the enumeration partial or ambiguous -- a malformed page, a
+    key outside the prefix, a duplicate key, a repeated
+    continuation token -- fails loud pre-delete: a partial extra
+    list must never be presented as complete. A cap refusal
+    propagates the same way (reserve-before-request).
+    """
+    prefix = "curated/%s/%s/" % (date_str, run_id)
+    suffix = ".reject.txt"
+    requested = set(requested_ids)
+    found = []
+    seen_keys = set()
+    seen_tokens = set()
+    token = None
+    while True:
+        caps.reserve(class_a=1)
+        page = store.list_page(prefix, token)
+        if not isinstance(page, dict) \
+                or not isinstance(page.get("objects"), list):
+            raise DeletionActionsError(
+                "reject_record_listing_malformed",
+                "list_page(%r) returned a malformed page; "
+                "refusing to delete on an enumeration that "
+                "cannot prove completeness" % (prefix,))
+        for obj in page["objects"]:
+            if not isinstance(obj, dict) \
+                    or not isinstance(obj.get("key"), str) \
+                    or not obj["key"].startswith(prefix):
+                raise DeletionActionsError(
+                    "reject_record_listing_malformed",
+                    "listing for %r contains an object outside "
+                    "the prefix or without a key: %r; refusing "
+                    "to act on it" % (prefix, obj))
+            key = obj["key"]
+            if key in seen_keys:
+                raise DeletionActionsError(
+                    "reject_record_listing_malformed",
+                    "listing for %r returned key %r twice; "
+                    "completeness cannot be proven, refusing "
+                    "before any delete" % (prefix, key))
+            seen_keys.add(key)
+            name = key[len(prefix):]
+            # Flat *.reject.txt only: other curated files in the
+            # run directory (briefs, headline log) are not body-
+            # reject records and are not reported here.
+            if "/" in name or not name.endswith(suffix):
+                continue
+            article_id = name[:-len(suffix)]
+            if article_id and article_id not in requested:
+                found.append(article_id)
+        token = page.get("continuation_token")
+        if not token:
+            return sorted(found)
+        if token in seen_tokens:
+            raise DeletionActionsError(
+                "reject_record_listing_malformed",
+                "listing for %r repeated continuation token %r; "
+                "completeness cannot be proven, refusing "
+                "before any delete" % (prefix, token))
+        seen_tokens.add(token)
 
 
 def run_deletion_dispatch(store, *, operation, run_id="",
@@ -209,15 +331,22 @@ def run_deletion_dispatch(store, *, operation, run_id="",
     """One deletion dispatch; returns the counted report.
 
     Order is deliberate: input validation, then the real-delete
-    store guard, then (delete-on-reject) every decision record
-    read and validated, and only then the core's snapshot /
-    delete / verify. A verification failure propagates as
+    store guard, then (delete-on-reject) the unrequested-record
+    enumeration and every requested decision record read and
+    validated, and only then the core's snapshot / delete /
+    verify. A verification failure propagates as
     DeletionVerificationError carrying the core report.
     """
     if not isinstance(dry_run, bool):
         raise DeletionActionsError(
             "invalid_dry_run", "dry_run must be a bool, got %r"
             % (dry_run,))
+    if isinstance(reject_ids, (str, bytes)) \
+            or reject_ids is None:
+        raise DeletionActionsError(
+            "invalid_reject_id",
+            "reject_ids must be an iterable of article IDs, "
+            "not %r" % (reject_ids,))
     reject_ids = list(reject_ids)
     _validate_inputs(operation, run_id, date_str, reject_ids)
     if not dry_run and not isinstance(store, LocalDirectoryStore) \
@@ -229,11 +358,18 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             "real R2 deletes is Ben's Phase 3 go-ahead")
     caps = caps if caps is not None else CapCounter()
     counting = _CountingStore(store)
+    unrequested_reject_ids = []
     try:
         if operation == "weekend-purge":
             deletion = weekend_purge(counting, dry_run=dry_run,
                                      cap_counter=caps)
         else:
+            # Enumerate first: an incomplete enumeration fails
+            # loud before any record read or delete, and the
+            # unrequested IDs are reported, never acted on.
+            unrequested_reject_ids = _unrequested_reject_ids(
+                counting, caps, date_str=date_str,
+                run_id=run_id, requested_ids=reject_ids)
             decisions = [
                 _decision_from_record(
                     counting, caps, date_str=date_str,
@@ -252,12 +388,25 @@ def run_deletion_dispatch(store, *, operation, run_id="",
     except DeletionActionsError as exc:
         exc.deletes_attempted = counting.deletes_attempted
         raise
+    except TriageActionsError as exc:
+        # Store-layer failure (e.g. LocalDirectoryStore symlink
+        # escape on the realpath path): wrap it with the actual
+        # deletes_attempted attached, so a failure after deletes
+        # began still emits a counted report instead of a bare
+        # traceback that leaves the count unreported.
+        raise DeletionActionsError(
+            exc.reason, exc.detail,
+            deletes_attempted=counting.deletes_attempted)
     return {
         "outcome": "success",
         "operation": operation,
         "dry_run": dry_run,
         "run_id": run_id or None,
         "date": date_str or None,
+        # Stable schema: present (empty) for weekend-purge too.
+        # Delete-on-reject IDs with a reject record in the run
+        # that were not requested: reported, never acted on.
+        "unrequested_reject_ids": unrequested_reject_ids,
         "deletion": deletion,
         "cap_usage": caps.usage(),
         "deletes_attempted": counting.deletes_attempted,
@@ -336,7 +485,8 @@ def main(argv=None):
             "deletes_attempted": exc.report["deletes_attempted"],
             "writes_attempted": 0,
         }, 1)
-    except (TriageError, DeletionError, DeletionActionsError,
+    except (TriageError, TriageActionsError, DeletionError,
+            DeletionActionsError,
             CapExceeded, CounterUnavailable) as exc:
         return emit({
             "outcome": "failed",

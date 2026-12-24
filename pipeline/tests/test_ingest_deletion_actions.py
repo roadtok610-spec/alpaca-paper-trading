@@ -81,10 +81,14 @@ class DeleteOnRejectDispatchTestCase(unittest.TestCase):
         self.assertEqual(
             report["deletion"]["results"][0]["state"], "would_delete")
         self.assertTrue(os.path.exists(body_path(self.root, "a1")))
-        # 1 decision-record read (Class B) + 1 snapshot listing
-        # page (Class A); deletes are free, no Puts.
+        # a2 has a reject record but was not requested: reported,
+        # never acted on (its record is not even read).
+        self.assertEqual(report["unrequested_reject_ids"], ["a2"])
+        # 1 decision-record read (Class B) + 2 listing pages
+        # (Class A: unrequested-record enumeration + snapshot);
+        # deletes are free, no Puts.
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 1)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 1)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 2)
         self.assertEqual(report["cap_usage"]["put_attempts"], 0)
 
     def test_write_mode_deletes_only_rejected_and_verifies(self):
@@ -141,6 +145,112 @@ class DeleteOnRejectDispatchTestCase(unittest.TestCase):
         with self.assertRaises(DeletionActionsError):
             self.dispatch(reject_ids=[])
 
+    def test_unrequested_reject_reported_never_acted_on(self):
+        # a2's reject record exists but a2 was not dispatched:
+        # the report names it, its body and record stay put.
+        report = self.dispatch(reject_ids=["a1"], dry_run=False)
+        self.assertEqual(report["unrequested_reject_ids"], ["a2"])
+        self.assertEqual(report["deletes_attempted"], 1)
+        self.assertFalse(os.path.exists(body_path(self.root, "a1")))
+        self.assertTrue(os.path.exists(body_path(self.root, "a2")))
+        self.assertTrue(os.path.exists(os.path.join(
+            self.root, "curated", DATE, RUN, "a2.reject.txt")))
+
+    def test_unrequested_enumeration_paginates(self):
+        seed(self.root, ids=("a3",))
+        # One key per listing page: enumeration must follow
+        # continuation tokens to prove the extra list complete.
+        with mock.patch(
+                "pipeline.ingest.triage_actions."
+                "LOCAL_LIST_PAGE_KEYS", 1):
+            report = self.dispatch(reject_ids=["a1"])
+        self.assertEqual(report["unrequested_reject_ids"],
+                         ["a2", "a3"])
+
+    def test_incomplete_enumeration_fails_loud_pre_delete(self):
+        # A listing that cannot prove completeness (malformed
+        # second page) refuses before any delete: a partial
+        # unrequested list is never presented as complete.
+        inner = self.store
+
+        class BrokenListingStore:
+            is_real_r2_store = True
+
+            def list_page(self, prefix, token=None):
+                if prefix.startswith("curated/"):
+                    if token is None:
+                        return {"objects": [{
+                            "key": "curated/%s/%s/a1.reject.txt"
+                                   % (DATE, RUN)}],
+                            "continuation_token": "page-2"}
+                    return {"objects": "not-a-list",
+                            "continuation_token": None}
+                return inner.list_page(prefix, token)
+
+            def get_object(self, key):
+                return inner.get_object(key)
+
+            def delete_object(self, key):
+                raise AssertionError("must not be called")
+
+        with self.assertRaises(DeletionActionsError) as ctx:
+            run_deletion_dispatch(
+                BrokenListingStore(),
+                operation="delete-on-reject", run_id=RUN,
+                date_str=DATE, reject_ids=["a1"], dry_run=False)
+        self.assertEqual(ctx.exception.reason,
+                         "reject_record_listing_malformed")
+        self.assertEqual(ctx.exception.deletes_attempted, 0)
+        self.assertTrue(os.path.exists(body_path(self.root, "a1")))
+
+    def test_invalid_and_duplicate_ids_refused_pre_store(self):
+        # Direct-caller validation: duplicates / traversal-shaped
+        # / non-string IDs fail before the store is touched at
+        # all (no Class A/B spent, no key built from a bad ID).
+        calls = []
+
+        class CountingStore:
+            def list_page(self, prefix, token=None):
+                calls.append(("list", prefix))
+                return {"objects": [], "continuation_token": None}
+
+            def get_object(self, key):
+                calls.append(("get", key))
+                return reject_record("a1").encode("utf-8")
+
+            def delete_object(self, key):
+                calls.append(("delete", key))
+
+        for bad in (["a1", "a1"], ["../a1"], ["a/b"], ["a b"],
+                    [""], [None], "a1"):
+            with self.assertRaises(DeletionActionsError):
+                run_deletion_dispatch(
+                    CountingStore(),
+                    operation="delete-on-reject", run_id=RUN,
+                    date_str=DATE, reject_ids=bad)
+        self.assertEqual(calls, [])
+
+    def test_body_filepath_wrong_bucket_refused(self):
+        # Exact template form only: another bucket/prefix before
+        # bodies/ is not provenance, even naming the right body.
+        rec = os.path.join(self.root, "curated", DATE, RUN,
+                           "a1.reject.txt")
+        for filepath in (
+                "r2://other-bucket/bodies/%s/a1.txt" % DATE,
+                "bodies/%s/a1.txt" % DATE,
+                "r2://paper-alpaca-data/x/bodies/%s/a1.txt" % DATE):
+            with open(rec, "w", encoding="utf-8") as fh:
+                fh.write(reject_record("a1").replace(
+                    "r2://paper-alpaca-data/bodies/%s/a1.txt"
+                    % DATE, filepath))
+            with self.assertRaises(DeletionActionsError) as ctx:
+                self.dispatch(dry_run=False)
+            self.assertEqual(
+                ctx.exception.reason,
+                "decision_record_body_filepath_invalid")
+            self.assertTrue(
+                os.path.exists(body_path(self.root, "a1")))
+
     def test_real_delete_refused_for_unknown_store(self):
         class FakeStore:
             def list_page(self, prefix, token=None):
@@ -189,6 +299,28 @@ class WeekendPurgeDispatchTestCase(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(
             self.root, "curated", DATE, RUN, "a1.reject.txt")))
 
+    def test_mid_purge_store_failure_reports_deletes_attempted(
+            self):
+        # A symlink body escaping the root fails mid-purge, after
+        # real deletes: the wrapped error carries the actual
+        # deletes_attempted (including the refused attempt), so
+        # the count is never left unreported.
+        with tempfile.TemporaryDirectory() as outside:
+            secret = os.path.join(outside, "secret.txt")
+            with open(secret, "w", encoding="utf-8") as fh:
+                fh.write("outside")
+            os.symlink(secret, os.path.join(
+                self.root, "bodies", DATE, "zlink.txt"))
+            with self.assertRaises(DeletionActionsError) as ctx:
+                run_deletion_dispatch(
+                    self.store, operation="weekend-purge",
+                    dry_run=False)
+            self.assertEqual(ctx.exception.reason,
+                             "invalid_store_key")
+            # a1, a2, b1 deleted, then the zlink attempt refused.
+            self.assertEqual(ctx.exception.deletes_attempted, 4)
+            self.assertTrue(os.path.exists(secret))
+
     def test_stray_inputs_refused(self):
         for kw in ({"reject_ids": ["a1"]}, {"run_id": RUN},
                    {"date_str": DATE}):
@@ -233,6 +365,30 @@ class DeletionCliTestCase(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report["reason"], "writes_not_enabled")
         self.assertTrue(os.path.exists(body_path(self.root, "a1")))
+
+    def test_symlink_escape_emits_report_not_traceback(self):
+        # The requested reject record is a symlink escaping the
+        # store root: the CLI must emit a counted failure report
+        # (reason + deletes_attempted), never a bare traceback.
+        with tempfile.TemporaryDirectory() as outside:
+            secret = os.path.join(outside, "secret.txt")
+            with open(secret, "w", encoding="utf-8") as fh:
+                fh.write(reject_record("a1"))
+            rec = os.path.join(self.root, "curated", DATE, RUN,
+                               "a1.reject.txt")
+            os.remove(rec)
+            os.symlink(secret, rec)
+            code, report = self.run_cli([
+                "--operation", "delete-on-reject", "--run-id", RUN,
+                "--date", DATE, "--reject-ids", "a1",
+                "--store-dir", self.root])
+            self.assertEqual(code, 1)
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["reason"], "invalid_store_key")
+            self.assertEqual(report["deletes_attempted"], 0)
+            self.assertTrue(os.path.exists(secret))
+            self.assertTrue(
+                os.path.exists(body_path(self.root, "a1")))
 
     def test_local_dry_run_via_cli(self):
         code, report = self.run_cli([
