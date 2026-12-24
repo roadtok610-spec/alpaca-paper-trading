@@ -234,6 +234,31 @@ call, one gated PR at a time (implementation plan, Drive).
   dry-run log/body generation), then delete-on-reject +
   weekend purge. Enabling any R2 write stays Ben's Phase 3
   call.
+- `deletion.py` — deletion lifecycle for scraped bodies (design
+  record §6, QA build slice Dec 23, 2026 via Primary): delete-on-
+  reject (decision records validated before any delete;
+  duplicate/malformed/non-reject records fail loudly with zero
+  deletes, while a reject record whose body is already absent is
+  the idempotent-rerun `verified_absent` state, counted separately
+  and never as deleted-this-run),
+  weekend purge (deletes exactly its start-of-sweep snapshot of
+  `bodies/`, verified count measured against that snapshot,
+  late-appearing keys reported not deleted), and a TTL failsafe
+  sweep for crashed-run leftovers (`max_age` is a required
+  parameter — the TTL length is unruled, §10 — and expired
+  bodies with no decision record are their own expiry state
+  (named in `deletion.py`), never a rejection). Verification is always by listing, never by
+  delete-call success; a body still present raises with the full
+  report. Dry-run default everywhere; deletes are free but every
+  snapshot/verification listing page is a Class A attempt, counted
+  in each report with a snapshot/post-delete pages-per-phase
+  breakdown and reservable against `caps.CapCounter` before each
+  page request. The client contract pins `delete_object` as
+  idempotent-success for an absent key (S3/R2-style); any other
+  delete exception is a failure, never reclassified absent. Pure
+  logic over a narrow client protocol (paginated list + delete),
+  with a `MockR2Adapter` for offline tests; the Actions wiring and
+  any real R2 delete stay Ben-gated.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
