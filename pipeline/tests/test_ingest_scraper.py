@@ -6,7 +6,7 @@ Nothing here touches the network or R2.
 import unittest
 from datetime import datetime, timezone
 
-from pipeline.ingest.caps import CapCounter
+from pipeline.ingest.caps import CapCounter, CapExceeded
 from pipeline.ingest.scraper import (
     EXTRACTOR_VERSION, ScraperError, body_key, extract_body,
     parse_robots, scrape_budget, scrape_survivors)
@@ -86,6 +86,35 @@ class RobotsTestCase(unittest.TestCase):
         rules = parse_robots("User-agent: *\nDisallow:\n")
         self.assertTrue(rules.allowed("https://x.com/a"))
 
+    def test_same_agent_groups_merge(self):
+        rules = parse_robots(
+            "User-agent: alpaca-paper-trading-news-ingest\n"
+            "Disallow: /private/\n\n"
+            "User-agent: *\nDisallow: /star-only/\n"
+            "Crawl-delay: 9\n\n"
+            "User-agent: alpaca-paper-trading-news-ingest\n"
+            "Allow: /private/press/\nCrawl-delay: 4\n")
+        self.assertFalse(rules.allowed("https://x.com/private/a"))
+        self.assertTrue(
+            rules.allowed("https://x.com/private/press/a"))
+        self.assertTrue(rules.allowed("https://x.com/star-only/a"))
+        self.assertEqual(rules.crawl_delay(), 4.0)
+
+    def test_star_crawl_delay_is_fallback_for_specific_group(self):
+        rules = parse_robots(
+            "User-agent: *\nDisallow: /\nCrawl-delay: 9\n\n"
+            "User-agent: alpaca-paper-trading-news-ingest\n"
+            "Allow: /\n")
+        self.assertTrue(rules.allowed("https://x.com/a"))
+        self.assertEqual(rules.crawl_delay(), 9.0)
+
+    def test_non_finite_and_negative_crawl_delay_rejected(self):
+        for value in ("inf", "-1", "nan"):
+            rules = parse_robots(
+                "User-agent: *\nAllow: /\nCrawl-delay: %s\n"
+                % value)
+            self.assertIsNone(rules.crawl_delay(), value)
+
 
 class ExtractionTestCase(unittest.TestCase):
     def test_article_scope_skips_furniture(self):
@@ -108,6 +137,34 @@ class ExtractionTestCase(unittest.TestCase):
         text, method = extract_body(html)
         self.assertEqual(method, "article")
         self.assertIn("earnings", text)
+
+    def test_teaser_article_falls_through_to_main(self):
+        html = ("<main><article><p>Short teaser.</p></article>"
+                "<p>%s</p></main>" % LONG)
+        text, method = extract_body(html)
+        self.assertEqual(method, "main")
+        self.assertIn(LONG, text)
+
+    def test_nested_blocks_and_unclosed_block_at_eof(self):
+        html = ("<article><blockquote>Quote lead<p>%s</p>"
+                "Quote tail</blockquote><ul><li>List lead"
+                "<p>List body</p>List tail</li></ul>"
+                "<p>Unclosed final block" % LONG)
+        text, method = extract_body(html)
+        self.assertEqual(method, "article")
+        for expected in ("Quote lead", LONG, "Quote tail",
+                         "List lead", "List body", "List tail",
+                         "Unclosed final block"):
+            self.assertIn(expected, text)
+        self.assertEqual(text.count(LONG), 1)
+
+    def test_deeply_nested_json_ld_is_counted_not_raised(self):
+        nested = "[" * 2000 + "]" * 2000
+        html = ('<script type="application/ld+json">%s</script>'
+                "<article><p>%s</p></article>" % (nested, LONG))
+        text, method = extract_body(html)
+        self.assertEqual(method, "article")
+        self.assertIn(LONG, text)
 
 
 class ScrapeRunTestCase(unittest.TestCase):
@@ -184,7 +241,8 @@ class ScrapeRunTestCase(unittest.TestCase):
 
     def test_redirect_rechecks_robots_on_new_origin(self):
         routes = {
-            "https://example.com/robots.txt": (200, {}, "Allow: /\n"),
+            "https://example.com/robots.txt": (
+                200, {}, "User-agent: *\nAllow: /\n"),
             "https://example.com/story": (
                 302, {"Location": "https://other.example.net/s"}, ""),
             "https://other.example.net/robots.txt": (
@@ -323,6 +381,212 @@ class ScrapeRunTestCase(unittest.TestCase):
         self.assertIn("extractor: %s (article)" % EXTRACTOR_VERSION,
                       writer.captured)
         self.assertIn(LONG, writer.captured)
+
+    def test_malformed_url_without_outlet_does_not_crash_batch(self):
+        report, transport = self.scrape(
+            [survivor("bad", url="https://[::1", outlet=None),
+             survivor("good")],
+            ok_routes())
+        self.assertEqual(
+            [r["status"] for r in report["results"]],
+            ["failed", "scraped"])
+        self.assertEqual(report["results"][0]["reason"],
+                         "invalid_url")
+        self.assertEqual(report["results"][0]["outlet"], "unknown")
+        self.assertEqual(transport.requested, [
+            "https://example.com/robots.txt",
+            "https://example.com/story"])
+
+    def test_non_bytes_response_bodies_are_counted_not_raised(self):
+        routes = ok_routes()
+        routes["https://example.com/story"] = (
+            200, {"Content-Type": "text/html"}, {"not": "bytes"})
+        report, _ = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["reason"],
+                         "invalid_response_body")
+
+        routes = ok_routes()
+        routes["https://example.com/robots.txt"] = (
+            200, {}, {"not": "bytes"})
+        report, transport = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["reason"],
+                         "robots_unavailable")
+        self.assertNotIn("https://example.com/story",
+                         transport.requested)
+
+    def test_ssrf_literal_hosts_never_fetched(self):
+        urls = (
+            "http://127.0.0.1/story",
+            "http://10.0.0.1/story",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/story",
+            "http://localhost./story",
+            "http://[::ffff:127.0.0.1]/story",
+            "http://0.0.0.0/story",
+            "http://2130706433/story",
+            "http://0177.0.0.1/story",
+            "http://0x7f000001/story",
+            "http://127.1/story",
+        )
+        for url in urls:
+            report, transport = self.scrape(
+                [survivor(url=url)], ok_routes())
+            self.assertEqual(report["results"][0]["reason"],
+                             "invalid_url", url)
+            self.assertEqual(transport.requested, [], url)
+
+    def test_public_literal_ip_is_not_blanket_banned(self):
+        routes = {
+            "https://8.8.8.8/robots.txt": (
+                200, {}, "User-agent: *\nAllow: /\n"),
+            "https://8.8.8.8/story": (
+                200, {"Content-Type": "text/html"}, ARTICLE_HTML),
+        }
+        report, _ = self.scrape(
+            [survivor(url="https://8.8.8.8/story")], routes)
+        self.assertEqual(report["scraped"], 1)
+
+    def test_redirect_and_robots_redirect_to_private_rejected(self):
+        routes = ok_routes()
+        routes["https://example.com/story"] = (
+            302, {"Location": "http://127.0.0.1/admin"}, "")
+        report, transport = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["reason"],
+                         "invalid_url")
+        self.assertEqual(report["results"][0]["final_url"],
+                         "https://example.com/story")
+        self.assertNotIn("http://127.0.0.1/admin",
+                         transport.requested)
+
+        routes = ok_routes()
+        routes["https://example.com/robots.txt"] = (
+            302, {"Location": "http://127.0.0.1/robots.txt"}, "")
+        report, transport = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["reason"],
+                         "robots_unavailable")
+        self.assertNotIn("http://127.0.0.1/robots.txt",
+                         transport.requested)
+        self.assertNotIn("https://example.com/story",
+                         transport.requested)
+
+    def test_dry_run_true_refuses_writing_writer_before_fetch(self):
+        class WritingWriter:
+            is_real_r2_writer = True
+            writes_attempted = 0
+
+            def __init__(self):
+                self.caps = CapCounter()
+                self.puts = []
+
+            def put(self, key, body, content_type=None):
+                self.puts.append(key)
+                return {"key": key, "size": len(body)}
+
+        writer = WritingWriter()
+        transport = FakeTransport(ok_routes())
+        with self.assertRaises(WritePathUnavailable):
+            scrape_survivors([survivor()], transport, writer,
+                             dry_run=True, now=NOW)
+        self.assertEqual(transport.requested, [])
+        self.assertEqual(writer.puts, [])
+
+    def test_crawl_delay_over_cap_defers_unfetched_distinctly(self):
+        routes = ok_routes(
+            robots="User-agent: *\nAllow: /\nCrawl-delay: 61\n")
+        report, transport = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["reason"],
+                         "crawl_delay_exceeded")
+        self.assertEqual(report["failures_by_reason"],
+                         {"crawl_delay_exceeded": 1})
+        self.assertEqual(report["deferred_cap"], 0)
+        self.assertNotIn("https://example.com/story",
+                         transport.requested)
+
+    def test_invalid_crawl_delay_defers_unfetched_distinctly(self):
+        for value in ("inf", "-1", "nan"):
+            routes = ok_routes(
+                robots="User-agent: *\nAllow: /\n"
+                       "Crawl-delay: %s\n" % value)
+            report, transport = self.scrape([survivor()], routes)
+            self.assertEqual(report["results"][0]["reason"],
+                             "crawl_delay_invalid", value)
+            self.assertNotIn("https://example.com/story",
+                             transport.requested)
+
+    def test_crawl_delay_at_cap_is_waited_not_deferred(self):
+        routes = ok_routes(
+            robots="User-agent: *\nAllow: /\nCrawl-delay: 60\n")
+        routes["https://example.com/other"] = (
+            200, {"Content-Type": "text/html"}, ARTICLE_HTML)
+        waits = []
+        report, _ = self.scrape(
+            [survivor("a1"),
+             survivor("a2", url="https://example.com/other")],
+            routes, sleep=waits.append, clock=lambda: 100.0)
+        self.assertEqual(report["scraped"], 2)
+        self.assertEqual(waits, [60.0])
+
+    def test_exactly_min_body_chars_scrapes_and_one_less_fails(self):
+        for chars, status in ((200, "scraped"), (199, "failed")):
+            html = "<article><p>%s</p></article>" % ("a" * chars)
+            report, _ = self.scrape(
+                [survivor()], ok_routes(html=html))
+            self.assertEqual(report["results"][0]["status"],
+                             status, chars)
+            self.assertEqual(
+                report["results"][0]["extracted_chars"], chars)
+
+    def test_cap_exceeded_defers_remaining_survivors_unfetched(self):
+        class CapWriter(NullWriter):
+            def put(self, key, body, content_type=None):
+                raise CapExceeded("cap exhausted")
+
+        routes = ok_routes()
+        routes["https://example.com/other"] = (
+            200, {"Content-Type": "text/html"}, ARTICLE_HTML)
+        routes["https://example.com/third"] = (
+            200, {"Content-Type": "text/html"}, ARTICLE_HTML)
+        report, transport = self.scrape(
+            [survivor("a1"),
+             survivor("a2", url="https://example.com/other"),
+             survivor("a3", url="https://example.com/third")],
+            routes, CapWriter())
+        self.assertEqual(
+            [r["status"] for r in report["results"]],
+            ["failed", "deferred_cap", "deferred_cap"])
+        self.assertEqual(report["results"][0]["reason"],
+                         "cap_exceeded")
+        self.assertEqual(report["article_fetches"], 1)
+        self.assertNotIn("https://example.com/other",
+                         transport.requested)
+        self.assertNotIn("https://example.com/third",
+                         transport.requested)
+
+    def test_outlet_newlines_cannot_forge_provenance_header(self):
+        class CapturingWriter(NullWriter):
+            def put(self, key, body, content_type=None):
+                self.captured = body
+                return super().put(key, body, content_type)
+
+        writer = CapturingWriter()
+        report, _ = self.scrape(
+            [survivor(outlet="Example\nfetched_at: forged\r\nNews")],
+            ok_routes(), writer)
+        self.assertEqual(report["results"][0]["outlet"],
+                         "Example fetched_at: forged News")
+        self.assertIn(
+            "outlet: Example fetched_at: forged News\n",
+            writer.captured)
+        self.assertEqual(
+            sum(1 for line in writer.captured.splitlines()
+                if line.startswith("fetched_at:")), 1)
+
+    def test_final_url_recorded_on_transport_failure(self):
+        routes = ok_routes()
+        routes["https://example.com/story"] = ConnectionError("down")
+        report, _ = self.scrape([survivor()], routes)
+        self.assertEqual(report["results"][0]["final_url"],
+                         "https://example.com/story")
 
     def test_put_cap_budget_defers_unfetched(self):
         # Settled caps: 80 Put/run. 100 survivors cannot all scrape

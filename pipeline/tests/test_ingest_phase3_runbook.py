@@ -250,7 +250,21 @@ class Phase3RunbookTestCase(unittest.TestCase):
         with open(os.path.join(PIPELINE_DIR, "README.md"),
                   encoding="utf-8") as fh:
             readme = fh.read()
-        for stale in ("draft for Data review", "undecided",
+        # The exact deletion-state identifier is current
+        # vocabulary, not stale undecided-item language. Pin both
+        # directions: the identifier passes, bare phrasing fails.
+        def has_bare_undecided(text):
+            return "undecided" in text.replace(
+                "body_expired_undecided", "")
+
+        self.assertFalse(has_bare_undecided(
+            "expired bodies are body_expired_undecided"))
+        self.assertTrue(has_bare_undecided(
+            "the undecided item remains open"))
+        self.assertFalse(has_bare_undecided(self.runbook))
+        self.assertFalse(has_bare_undecided(readme))
+        self.assertIn("body_expired_undecided", readme)
+        for stale in ("draft for Data review",
                       "not settled", "Proposal, for Data review",
                       "proposals for the canary PR to ratify",
                       "decisions, not settled calls",
