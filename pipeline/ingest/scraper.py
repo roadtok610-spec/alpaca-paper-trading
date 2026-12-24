@@ -1,0 +1,879 @@
+"""Parser/scraper core: body fetch for headline survivors only.
+
+Headline-first design record (Dec 23, 2026, Ben direction via
+Primary; scraper build released, R2 writes still Ben-gated) section
+5: the scraper is invoked each run on headline survivors only, is
+universal (every article whose feed/API does not ship the body, any
+news site, no per-outlet allowlist), complies with robots.txt, does
+no paywall or bot-wall circumvention, and counts failures with a
+reason per outlet -- never silently, so coverage bias toward
+scrape-friendly sites is measured, not hidden. Extracted bodies are
+stored with provenance (source URL, fetched-at, extractor version)
+at ``bodies/<date>/<article_id>.txt`` where <date> is the UTC fetch
+date. Short retention and the deletion lifecycle bound the posture;
+the funnel must not be load-bearing on scraped bodies alone.
+
+This module is the core only: no workflow, no registry change, no
+real R2 writer. The transport is injected and must NOT follow
+redirects itself -- it returns ``(status, headers, body)`` for the
+exact URL requested, and this module follows at most
+``MAX_REDIRECTS`` hops manually, re-checking robots.txt for every
+hop's origin before requesting it. (The feed fetcher's
+UrllibTransport follows redirects inside urllib, so the Actions
+wiring PR must supply a no-follow transport; feeding a following
+transport here would skip the per-hop robots check.) Tests use
+fakes; nothing here touches the network by itself.
+
+Dormancy: ``dry_run`` defaults to True and holds by construction,
+not by writer choice: a dry run refuses any writer that is not the
+null writer (or a recording subclass of it) before any fetch, and
+refuses a writer declaring itself real even then. The null writer
+records would-be bodies and writes nothing (``writes_attempted``
+stays 0). ``dry_run=False`` fails closed unless the writer
+explicitly declares itself a real R2 writer -- none exists until
+Ben's Phase 3 go-ahead, so a wiring mistake cannot turn this core
+into a live writer.
+
+SSRF floor: literal loopback/private/link-local/reserved/multicast
+IPs, localhost (including trailing-dot and subdomain forms),
+dotless/internal-suffix hostnames, and all-numeric host forms that
+are not canonical IPs (``2130706433``, ``0177.0.0.1``,
+``0x7f000001``, ``127.1``) are rejected for the initial URL, every
+redirect hop, and robots.txt redirects. That is only the literal
+floor: DNS-resolution/rebinding defence (resolve, reject non-public
+answers, and connect to the checked address) and a response-size
+limit are duties of the wiring transport, which must also keep the
+no-follow contract above so this module re-validates every hop.
+
+Caps arithmetic (design section 5: batching must be shown). A body
+is one object at ``bodies/<date>/<article_id>.txt`` -- the deletion
+lifecycle deletes per article, so bodies cannot be batched into a
+shared object without breaking that contract. One scraped body is
+therefore exactly one Put attempt (and one Class A attempt, one
+bytes charge) through the writer's reserve-before-request caps.
+100 survivors would need 100 Puts, over the settled 80 Put/run
+cap, so the scrape budget is derived from the caps counter before
+any fetch: at most ``min(Put remaining, Class A remaining)``
+bodies are stored, and survivors beyond the budget are reported
+``deferred_cap`` unfetched -- never fetched-then-dropped, and never
+silently skipped. Only a stored body charges the budget: a counted
+failure (robots, paywall, throttle) uses no Put, so it does not
+consume one either. Robots.txt and article GETs are not R2 operations
+and charge no Class A/B; they are counted separately in the report
+so host load is visible.
+"""
+import ipaddress
+import json
+import math
+import re
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+
+from .caps import CLASS_A_PER_RUN, PUT_PER_RUN, CapExceeded
+from .writer import NullWriter, WritePathUnavailable
+
+EXTRACTOR_VERSION = "body-extractor/v1"
+USER_AGENT = "alpaca-paper-trading-news-ingest/1.0"
+# The product token robots.txt groups are matched against.
+ROBOTS_TOKEN = "alpaca-paper-trading-news-ingest"
+MAX_REDIRECTS = 3
+# Below this many extracted characters a page is a snippet, a
+# paywall teaser, or a JS shell -- not a body Data can full-read.
+MIN_BODY_CHARS = 200
+# A declared Crawl-delay above this defers the article unfetched
+# (counted crawl_delay_exceeded) rather than stalling the run or
+# fetching earlier than the host declared.
+MAX_CRAWL_DELAY_SECONDS = 60
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class ScraperError(Exception):
+    """The survivor list itself is malformed (not a per-article
+    failure): duplicates or unusable IDs fail loudly, zero fetches,
+    mirroring headline triage -- a body must never land under a
+    guessed or duplicated article_id."""
+
+
+def body_key(date_str, article_id):
+    """bodies/<YYYY-MM-DD>/<article_id>.txt, validated not sanitised."""
+    try:
+        datetime.strptime(date_str, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        raise ScraperError("date %r is not YYYY-MM-DD" % (date_str,))
+    if not isinstance(article_id, str) or not _ID_RE.match(article_id) \
+            or ".." in article_id:
+        raise ScraperError(
+            "article_id %r is not well-formed; refusing rather than "
+            "sanitising it into a different ID" % (article_id,))
+    return "bodies/%s/%s.txt" % (date_str, article_id)
+
+
+# --- robots.txt -----------------------------------------------------
+# RFC 9309 subset: groups of User-agent lines followed by Allow /
+# Disallow rules and Crawl-delay. The most specific matching group
+# wins (exact token beats "*"); within it the longest matching rule
+# wins and Allow wins a tie. "*" and "$" pattern metacharacters are
+# honoured. Anything unparseable is ignored line by line -- a broken
+# robots.txt must not crash the run, and the fetch-status rules in
+# _robots_for decide the fail-closed cases (401/403, 5xx).
+
+class RobotsRules:
+    def __init__(self, groups):
+        # groups: list of (agents set, [(allow_bool, pattern)],
+        # delay, invalid_delay)
+        self._groups = groups
+
+    def _group_for(self, token):
+        """(rules, delay, invalid_delay) for token.
+
+        Groups naming the same agent combine (RFC 9309); the exact
+        token's rules beat "*". Crawl-delay is the most restrictive
+        declared value among the exact groups, falling back to the
+        "*" groups' delay when the exact groups declare none -- a
+        specific Allow group must not silently drop a site-wide
+        pacing declaration. An invalid declared delay in the
+        governing groups is reported, never silently ignored.
+        """
+        token = token.lower()
+        exact = {"found": False, "rules": [], "delay": None,
+                 "invalid": False}
+        star = {"found": False, "rules": [], "delay": None,
+                "invalid": False}
+        for agents, rules, delay, invalid in self._groups:
+            bucket = exact if token in agents else \
+                star if "*" in agents else None
+            if bucket is None:
+                continue
+            bucket["found"] = True
+            bucket["rules"].extend(rules)
+            if delay is not None:
+                bucket["delay"] = delay if bucket["delay"] is None \
+                    else max(bucket["delay"], delay)
+            bucket["invalid"] = bucket["invalid"] or invalid
+        if exact["found"]:
+            if exact["delay"] is not None or exact["invalid"]:
+                return exact["rules"], exact["delay"], \
+                    exact["invalid"]
+            return exact["rules"], star["delay"], star["invalid"]
+        return star["rules"], star["delay"], star["invalid"]
+
+    def allowed(self, url, token=ROBOTS_TOKEN):
+        parsed = urllib.parse.urlparse(url)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        rules, _, _ = self._group_for(token)
+        best_len, best_allow = -1, True
+        for allow, pattern in rules:
+            if not pattern:
+                continue
+            if _robots_pattern_matches(pattern, path):
+                if len(pattern) > best_len or (
+                        len(pattern) == best_len and allow):
+                    best_len, best_allow = len(pattern), allow
+        return best_allow
+
+    def crawl_delay(self, token=ROBOTS_TOKEN):
+        return self._group_for(token)[1]
+
+    def crawl_delay_invalid(self, token=ROBOTS_TOKEN):
+        return self._group_for(token)[2]
+
+
+def _robots_pattern_matches(pattern, path):
+    regex = ""
+    for char in pattern:
+        if char == "*":
+            regex += ".*"
+        elif char == "$":
+            regex += "$"
+        else:
+            regex += re.escape(char)
+    return re.match(regex, path) is not None
+
+
+def parse_robots(text):
+    groups = []
+    agents, rules, delay, invalid_delay = [], [], None, False
+    seen_rule = False
+
+    def flush():
+        if agents:
+            groups.append((set(agents), list(rules), delay,
+                           invalid_delay))
+
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, value = line.split(":", 1)
+        field, value = field.strip().lower(), value.strip()
+        if field == "user-agent":
+            if seen_rule:
+                flush()
+                agents, rules, delay = [], [], None
+                invalid_delay, seen_rule = False, False
+            agents.append(value.lower())
+        elif field in ("allow", "disallow") and agents:
+            seen_rule = True
+            rules.append((field == "allow", value))
+        elif field == "crawl-delay" and agents:
+            seen_rule = True
+            try:
+                parsed_delay = float(value)
+            except ValueError:
+                parsed_delay = None
+            if parsed_delay is None or parsed_delay < 0 \
+                    or not math.isfinite(parsed_delay):
+                # A declared delay we cannot honour as written
+                # (inf/nan/negative/unparseable) is rejected and
+                # reported; the caller defers unfetched rather
+                # than guessing a shorter wait than declared.
+                invalid_delay = True
+            else:
+                delay = parsed_delay if delay is None else \
+                    max(delay, parsed_delay)
+    flush()
+    return RobotsRules(groups)
+
+
+# --- extraction -----------------------------------------------------
+# Stdlib HTML parsing only: no new dependency, deterministic output.
+# Preference order: JSON-LD articleBody when it is at least as long
+# as the DOM extraction (many outlets ship the full text there),
+# else the <article> element, else <main>, else the whole body --
+# collecting paragraph/heading/list/quote text and skipping
+# script/style/nav/header/footer/aside/form furniture.
+
+_SKIP_TAGS = frozenset(
+    {"script", "style", "nav", "header", "footer", "aside", "form",
+     "noscript", "svg", "button", "select", "textarea"})
+_BLOCK_TAGS = frozenset(
+    {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre"})
+
+
+class _BodyParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._scope_depth = {"article": 0, "main": 0}
+        self._in_jsonld = False
+        self._jsonld_chunks = []
+        self.jsonld_bodies = []
+        self.accessible_for_free = None
+        # blocks -> [(scope, text)] in document order; scope is the
+        # innermost of article/main/body the block appeared in.
+        # Nested blocks (blockquote>p, li>p) flush as separate
+        # segments so parent text before/after the child is kept
+        # exactly once, never duplicated or dropped.
+        self.blocks = []
+        self._block_stack = []
+        self._current_scope = None
+        self._current_chunks = None
+
+    def _scope(self):
+        return "article" if self._scope_depth["article"] else \
+            "main" if self._scope_depth["main"] else "body"
+
+    def _flush_block(self):
+        if self._current_chunks is not None:
+            text = " ".join("".join(self._current_chunks).split())
+            if text:
+                self.blocks.append((self._current_scope, text))
+        self._current_scope = None
+        self._current_chunks = None
+
+    def _start_segment(self):
+        self._current_scope = self._scope()
+        self._current_chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        attr = dict(attrs)
+        if tag in _SKIP_TAGS:
+            if tag == "script" and \
+                    attr.get("type") == "application/ld+json" \
+                    and self._skip_depth == 0:
+                self._in_jsonld = True
+                self._jsonld_chunks = []
+            else:
+                self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag in self._scope_depth:
+            self._scope_depth[tag] += 1
+        if tag == "br" and self._current_chunks is not None:
+            self._current_chunks.append(" ")
+        if tag in _BLOCK_TAGS:
+            self._flush_block()
+            self._block_stack.append(tag)
+            self._start_segment()
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self._in_jsonld:
+            self._in_jsonld = False
+            self._read_jsonld("".join(self._jsonld_chunks))
+            return
+        if tag in _SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth:
+            return
+        if tag in _BLOCK_TAGS and tag in self._block_stack:
+            self._flush_block()
+            # Pop through the matching tag: unclosed inner blocks
+            # end with their parent instead of leaking.
+            while self._block_stack:
+                if self._block_stack.pop() == tag:
+                    break
+            if self._block_stack:
+                # Parent block text after the nested child is a
+                # fresh segment in the parent's scope.
+                self._start_segment()
+        if tag in self._scope_depth:
+            self._scope_depth[tag] = max(
+                0, self._scope_depth[tag] - 1)
+
+    def handle_data(self, data):
+        if self._in_jsonld:
+            self._jsonld_chunks.append(data)
+        elif self._current_chunks is not None \
+                and self._skip_depth == 0:
+            self._current_chunks.append(data)
+
+    def close(self):
+        super().close()
+        # An unclosed final block still holds its text.
+        self._flush_block()
+
+    def _read_jsonld(self, text):
+        try:
+            payload = json.loads(text)
+        except (ValueError, RecursionError):
+            return
+        stack = [payload]
+        visited = 0
+        while stack and visited < 10000:
+            node = stack.pop()
+            visited += 1
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                body = node.get("articleBody")
+                if isinstance(body, str) and body.strip():
+                    self.jsonld_bodies.append(body.strip())
+                free = node.get("isAccessibleForFree")
+                if free is False or free == "False":
+                    self.accessible_for_free = False
+                stack.extend(node.values())
+
+
+def extract_body(html_text):
+    """Extract article text; returns (text, method).
+
+    method is "json_ld", "article", "main", or "body". Text is
+    blank-line-separated blocks, whitespace-collapsed. An empty
+    string means nothing extractable was found -- the caller turns
+    that into a counted failure, never a stored empty body.
+    """
+    text, method, _free = _extract(html_text)
+    return text, method
+
+
+def _extract(html_text):
+    parser = _BodyParser()
+    try:
+        parser.feed(html_text or "")
+        parser.close()
+    except RecursionError:
+        # Hostile nesting is a counted extraction failure upstream,
+        # never a batch crash.
+        return "", "body", parser.accessible_for_free
+    # Hierarchical candidates: main includes article blocks, body
+    # includes both, in document order. Prefer the narrowest scope
+    # that clears the body floor -- a teaser <article> falls
+    # through to a full <main> instead of short-circuiting -- and
+    # otherwise take the longest candidate so the caller's
+    # too-short count reflects everything extractable.
+    candidates = []
+    for scope, included in (("article", {"article"}),
+                            ("main", {"article", "main"}),
+                            ("body", {"article", "main", "body"})):
+        candidates.append((scope, "\n\n".join(
+            text for block_scope, text in parser.blocks
+            if block_scope in included)))
+    dom_method, dom_text = next(
+        ((scope, text) for scope, text in candidates
+         if len(text) >= MIN_BODY_CHARS),
+        max(candidates, key=lambda item: len(item[1])))
+    jsonld = max(parser.jsonld_bodies, key=len, default="")
+    if jsonld and len(jsonld) >= len(dom_text):
+        return jsonld, "json_ld", parser.accessible_for_free
+    return dom_text, dom_method, parser.accessible_for_free
+
+
+def _paywall_marked(html_text, parser_free):
+    if parser_free is False:
+        return True
+    lowered = (html_text or "").lower()
+    return "isaccessibleforfree" in lowered.replace(" ", "") \
+        and '"false"' in lowered
+
+
+# --- scrape run -----------------------------------------------------
+
+def _origin(url):
+    parsed = urllib.parse.urlparse(url)
+    return "%s://%s" % (parsed.scheme, parsed.netloc)
+
+
+_INTERNAL_SUFFIXES = (".local", ".internal", ".home", ".corp",
+                      ".lan", ".intranet")
+
+
+def _valid_http_url(url):
+    """http(s) URL safe to fetch, SSRF literal floor included.
+
+    Rejects credentials, whitespace/control/backslash parser
+    differentials, localhost forms, dotless and internal-suffix
+    hostnames, non-global literal IPs (loopback/private/link-local/
+    reserved/multicast/unspecified, IPv4-mapped forms unwrapped),
+    and all-numeric host forms that are not canonical IPs. DNS
+    resolution/rebinding defence remains the wiring transport's
+    duty (module docstring).
+    """
+    if not isinstance(url, str) or not url:
+        return False
+    if any(ord(char) <= 32 or ord(char) == 127 for char in url) \
+            or "\\" in url:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not hostname \
+            or parsed.username or parsed.password or port == 0:
+        return False
+    host = hostname.lower().rstrip(".")
+    if not host or "_" in host or "%" in host \
+            or host.startswith(".") or ".." in host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") \
+            or host == "localhost.localdomain" \
+            or host.endswith(_INTERNAL_SUFFIXES):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if len(labels) < 2:
+            return False
+        # 2130706433 / 0177.0.0.1 / 0x7f000001 / 127.1: numeric
+        # forms some resolvers read as IPs this parser does not.
+        if all(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", label)
+               for label in labels):
+            return False
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) \
+            and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast \
+        and not ip.is_unspecified and not ip.is_reserved
+
+
+def _sanitize_outlet(value, fallback=None):
+    """One-line outlet label; newlines can never forge provenance
+    header lines or split report fields."""
+    if isinstance(value, str):
+        cleaned = " ".join(value.split())[:200].strip()
+        if cleaned:
+            return cleaned
+    return fallback or "unknown"
+
+
+def _response_body_bytes(body):
+    if isinstance(body, bytes):
+        return body
+    if isinstance(body, (bytearray, memoryview)):
+        return bytes(body)
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    return None
+
+
+def scrape_budget(caps):
+    """Bodies fetchable under the settled caps, from current usage.
+
+    One body = one Put + one Class A attempt (module docstring), so
+    the budget is the smaller remaining headroom. A fresh counter
+    gives min(80, 100) = 80: 100 survivors cannot all be scraped in
+    one run, by design of the caps, and the excess is deferred.
+    """
+    usage = caps.usage()
+    return max(0, min(PUT_PER_RUN - usage["put_attempts"],
+                      CLASS_A_PER_RUN - usage["class_a_attempts"]))
+
+
+class _Scraper:
+    def __init__(self, transport, writer, *, now, timeout,
+                 sleep=time.sleep, clock=time.monotonic):
+        self.transport = transport
+        self.writer = writer
+        self.now = now
+        self.timeout = timeout
+        self.sleep = sleep
+        self.clock = clock
+        self.robots_cache = {}  # origin -> RobotsRules | reason str
+        self.robots_fetches = 0
+        self.article_fetches = 0
+        self._last_request_at = {}  # origin -> monotonic time
+
+    def _get(self, url):
+        headers = {"User-Agent": USER_AGENT,
+                   "Accept": "text/html,application/xhtml+xml"}
+        return self.transport.get(url, headers, self.timeout)
+
+    def _robots_for(self, url):
+        """RobotsRules for url's origin, or a failure-reason string.
+
+        2xx: parse. 401/403: disallow everything (RFC 9309 -- the
+        host is refusing even the rules file). Other 4xx (incl. 404):
+        no restrictions. 5xx / transport error / redirect loop:
+        fail closed as robots_unavailable; the article is not
+        fetched on a guess.
+        """
+        origin = _origin(url)
+        if origin in self.robots_cache:
+            return self.robots_cache[origin]
+        current = origin + "/robots.txt"
+        result = "robots_unavailable"
+        for _ in range(MAX_REDIRECTS + 1):
+            self.robots_fetches += 1
+            try:
+                status, headers, body = self._get(current)
+            except Exception:
+                break
+            if not isinstance(status, int) \
+                    or isinstance(status, bool):
+                break
+            if status in (301, 302, 303, 307, 308):
+                location = _header(headers, "location")
+                if not location:
+                    break
+                try:
+                    current = urllib.parse.urljoin(current, location)
+                except (TypeError, ValueError):
+                    break
+                if not _valid_http_url(current):
+                    break
+                continue
+            if 200 <= status < 300:
+                body_bytes = _response_body_bytes(body)
+                if body_bytes is None:
+                    break
+                result = parse_robots(
+                    body_bytes.decode("utf-8", errors="replace"))
+            elif status in (401, 403):
+                result = parse_robots("User-agent: *\nDisallow: /\n")
+            elif 400 <= status < 500:
+                result = parse_robots("")
+            break
+        self.robots_cache[origin] = result
+        return result
+
+    def scrape_one(self, survivor):
+        """Returns a per-article result dict; failures carry a reason
+        and never raise (one bad outlet must not kill the batch)."""
+        article_id = survivor["article_id"]
+        url = survivor.get("canonical_url") or survivor.get("url") \
+            or survivor.get("link")
+        # Validate before touching urlparse().hostname: a malformed
+        # survivor URL is a counted invalid_url, never a batch
+        # crash on untrusted input.
+        valid = _valid_http_url(url)
+        fallback = urllib.parse.urlparse(url).hostname if valid \
+            else None
+        outlet = _sanitize_outlet(survivor.get("outlet_name"),
+                                  fallback)
+        result = {"article_id": article_id, "outlet": outlet,
+                  "source_url": url if valid else None,
+                  "final_url": None, "status": "failed",
+                  "reason": None}
+        if not valid:
+            # Includes userinfo URLs: credentials in a link are never
+            # fetched with, echoed, or stored.
+            result["reason"] = "invalid_url"
+            return result
+        current = url
+        for _hop in range(MAX_REDIRECTS + 1):
+            result["final_url"] = current
+            rules = self._robots_for(current)
+            if isinstance(rules, str):
+                result["reason"] = rules
+                return result
+            if not rules.allowed(current):
+                result["reason"] = "robots_disallowed"
+                return result
+            if rules.crawl_delay_invalid():
+                result["reason"] = "crawl_delay_invalid"
+                return result
+            delay = rules.crawl_delay()
+            if delay is not None \
+                    and delay > MAX_CRAWL_DELAY_SECONDS:
+                # Defer unfetched, distinct from deferred_cap:
+                # never stall the run, never fetch earlier than
+                # the host declared.
+                result["reason"] = "crawl_delay_exceeded"
+                return result
+            self._respect_crawl_delay(current, rules)
+            self.article_fetches += 1
+            try:
+                status, headers, body = self._get(current)
+            except Exception:
+                result["reason"] = "transport_error"
+                return result
+            if not isinstance(status, int) \
+                    or isinstance(status, bool):
+                result["reason"] = "transport_error"
+                return result
+            if status in (301, 302, 303, 307, 308):
+                location = _header(headers, "location")
+                if not location:
+                    result["reason"] = "redirect_without_location"
+                    return result
+                try:
+                    target = urllib.parse.urljoin(current, location)
+                except (TypeError, ValueError):
+                    result["reason"] = "invalid_url"
+                    return result
+                if not _valid_http_url(target):
+                    result["reason"] = "invalid_url"
+                    return result
+                current = target
+                continue
+            return self._finish(result, current, status, headers, body)
+        result["reason"] = "too_many_redirects"
+        return result
+
+    def _respect_crawl_delay(self, url, rules):
+        """Wait out the origin's robots Crawl-delay between article
+        requests. The first request to an origin never waits; the
+        delay is a floor between requests, honoured exactly as
+        declared. Delays above MAX_CRAWL_DELAY_SECONDS and invalid
+        declared delays never reach here: scrape_one defers those
+        articles unfetched instead of sleeping less than declared."""
+        delay = rules.crawl_delay()
+        origin = _origin(url)
+        last = self._last_request_at.get(origin)
+        if delay and last is not None:
+            wait = delay - (self.clock() - last)
+            if wait > 0:
+                self.sleep(wait)
+        self._last_request_at[origin] = self.clock()
+
+    def _finish(self, result, final_url, status, headers, body):
+        result["final_url"] = final_url
+        if status in (429, 503):
+            # Host throttling is counted, never retried in-run and
+            # never routed around (same posture as throttled_skip).
+            result["reason"] = "throttled_http_%d" % status
+            return result
+        if status in (402, 451):
+            result["reason"] = "paywalled_http_%d" % status
+            return result
+        if status in (401, 403):
+            result["reason"] = "bot_wall_or_forbidden_http_%d" % status
+            return result
+        if status in (404, 410):
+            result["reason"] = "gone_http_%d" % status
+            return result
+        if not 200 <= status < 300:
+            result["reason"] = "http_%d" % status
+            return result
+        content_type = (_header(headers, "content-type") or "") \
+            .split(";")[0].strip().lower()
+        if content_type and content_type not in (
+                "text/html", "application/xhtml+xml", "text/plain"):
+            result["reason"] = "unsupported_content_type"
+            result["content_type"] = content_type
+            return result
+        body_bytes = _response_body_bytes(body)
+        if body_bytes is None:
+            result["reason"] = "invalid_response_body"
+            return result
+        charset = "utf-8"
+        raw_type = _header(headers, "content-type") or ""
+        match = re.search(r'charset\s*=\s*"?([\w.-]+)"?', raw_type,
+                          re.IGNORECASE)
+        if match:
+            charset = match.group(1)
+        try:
+            html_text = body_bytes.decode(charset, errors="replace")
+        except LookupError:
+            html_text = body_bytes.decode("utf-8", errors="replace")
+        if content_type == "text/plain":
+            text, method = html_text.strip(), "plain_text"
+            paywalled = False
+        else:
+            text, method, parser_free = _extract(html_text)
+            paywalled = _paywall_marked(html_text, parser_free)
+        if len(text) < MIN_BODY_CHARS:
+            result["reason"] = "paywalled_snippet" if paywalled \
+                else "extraction_too_short"
+            result["extracted_chars"] = len(text)
+            return result
+        fetched_at = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        key = body_key(self.now.strftime("%Y-%m-%d"),
+                       result["article_id"])
+        stored = (
+            "article_id: %s\n"
+            "source_url: %s\n"
+            "final_url: %s\n"
+            "outlet: %s\n"
+            "fetched_at: %s\n"
+            "extractor: %s (%s)\n"
+            "---\n%s\n" % (
+                result["article_id"], result["source_url"], final_url,
+                result["outlet"], fetched_at, EXTRACTOR_VERSION,
+                method, text))
+        try:
+            put = self.writer.put(key, stored,
+                                  content_type="text/plain")
+        except CapExceeded:
+            result["reason"] = "cap_exceeded"
+            return result
+        result.update(status="scraped", reason=None, key=key,
+                      size=put["size"], extracted_chars=len(text),
+                      extraction=method, fetched_at=fetched_at,
+                      extractor=EXTRACTOR_VERSION)
+        return result
+
+
+def _header(headers, name):
+    try:
+        items = (headers or {}).items()
+    except AttributeError:
+        return None
+    for key, value in items:
+        if isinstance(key, str) and key.lower() == name \
+                and isinstance(value, str):
+            return value
+    return None
+
+
+
+def scrape_survivors(survivors, transport, writer=None, *,
+                     dry_run=True, now=None, timeout=10,
+                     sleep=time.sleep, clock=time.monotonic):
+    """Scrape headline survivors; return the counted report.
+
+    ``survivors`` are normalized-record-shaped dicts (article_id or
+    record_id, canonical_url/url/link, outlet_name). Duplicates or
+    malformed IDs raise ScraperError before any fetch. Every
+    survivor ends exactly one of scraped / failed (with reason) /
+    deferred_cap, so survivors = scraped + failed + deferred_cap
+    holds by construction and is reported, not assumed.
+    """
+    if not isinstance(dry_run, bool):
+        raise WritePathUnavailable(
+            "dry_run must be a bool, got %r; refusing rather than "
+            "guessing at the Ben-gated write boundary" % (dry_run,))
+    writer = writer if writer is not None else NullWriter()
+    if dry_run and (not isinstance(writer, NullWriter)
+                    or getattr(writer, "is_real_r2_writer", False)):
+        # Fail fast as a config error, before any fetch: dry-run
+        # dormancy holds by construction, not by trusting the
+        # caller to pair the flag with a non-writing writer.
+        raise WritePathUnavailable(
+            "dry_run=True with a writing writer; refusing before "
+            "any fetch rather than writing under a dry-run flag")
+    if not dry_run and not getattr(writer, "is_real_r2_writer", False):
+        raise WritePathUnavailable(
+            "dry_run=False but no real R2 writer exists; enabling "
+            "writes is Ben's Phase 3 go-ahead, refusing rather than "
+            "writing")
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ScraperError(
+            "now must be timezone-aware; body keys are UTC-dated")
+    now = now.astimezone(timezone.utc)
+
+    prepared, seen = [], set()
+    for survivor in survivors:
+        if not isinstance(survivor, dict):
+            raise ScraperError("survivor %r is not a record dict"
+                               % (survivor,))
+        article_id = survivor.get("article_id") \
+            or survivor.get("record_id")
+        body_key("2000-01-01", article_id)  # ID validation, loud
+        if article_id in seen:
+            raise ScraperError(
+                "duplicate article_id %r in survivor list"
+                % article_id)
+        seen.add(article_id)
+        prepared.append(dict(survivor, article_id=article_id))
+
+    budget = scrape_budget(writer.caps)
+    scraper = _Scraper(transport, writer, now=now, timeout=timeout,
+                       sleep=sleep, clock=clock)
+    results = []
+    scraped_so_far = 0
+    caps_exhausted = False
+    for survivor in prepared:
+        if caps_exhausted or scraped_so_far >= budget:
+            url = survivor.get("canonical_url") \
+                or survivor.get("url") or survivor.get("link")
+            valid = _valid_http_url(url)
+            results.append({
+                "article_id": survivor["article_id"],
+                "outlet": _sanitize_outlet(
+                    survivor.get("outlet_name"),
+                    urllib.parse.urlparse(url).hostname
+                    if valid else None),
+                "source_url": url if valid else None,
+                "final_url": None,
+                "status": "deferred_cap", "reason": "deferred_cap"})
+            continue
+        entry = scraper.scrape_one(survivor)
+        if entry["status"] == "scraped":
+            scraped_so_far += 1
+        if entry["reason"] == "cap_exceeded":
+            # The writer's caps are exhausted (e.g. bytes): defer
+            # the rest unfetched instead of fetch-then-fail
+            # repeatedly into the same exhausted cap.
+            caps_exhausted = True
+        results.append(entry)
+
+    failures_by_outlet, failures_by_reason = {}, {}
+    for entry in results:
+        if entry["status"] == "failed":
+            failures_by_outlet[entry["outlet"]] = \
+                failures_by_outlet.get(entry["outlet"], 0) + 1
+            failures_by_reason[entry["reason"]] = \
+                failures_by_reason.get(entry["reason"], 0) + 1
+    scraped = sum(1 for r in results if r["status"] == "scraped")
+    failed = sum(1 for r in results if r["status"] == "failed")
+    deferred = sum(1 for r in results
+                   if r["status"] == "deferred_cap")
+    return {
+        "dry_run": dry_run,
+        "extractor": EXTRACTOR_VERSION,
+        "survivors": len(results),
+        "scraped": scraped,
+        "failed": failed,
+        "deferred_cap": deferred,
+        "complete": len(results) == scraped + failed + deferred,
+        "scrape_budget": budget,
+        "robots_fetches": scraper.robots_fetches,
+        "article_fetches": scraper.article_fetches,
+        "failures_by_outlet": failures_by_outlet,
+        "failures_by_reason": failures_by_reason,
+        "cap_usage": writer.caps.usage(),
+        "writes_attempted": writer.writes_attempted,
+        "results": results,
+    }
