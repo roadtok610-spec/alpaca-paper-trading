@@ -87,7 +87,12 @@ class LocalDirectoryStore:
     """
 
     def __init__(self, root):
-        self.root = os.path.abspath(root)
+        # realpath, not abspath: a symlinked root or a symlink
+        # inside the root pointing outside must not let a key
+        # read or delete outside the store (Data nit carried
+        # from #300, folded in with the deletion wiring, which
+        # is the first dispatch that deletes through this store).
+        self.root = os.path.realpath(root)
 
     def _path(self, key):
         if not isinstance(key, str) or not key \
@@ -95,7 +100,7 @@ class LocalDirectoryStore:
             raise TriageActionsError(
                 "invalid_store_key", "store key %r is not usable"
                 % (key,))
-        path = os.path.abspath(os.path.join(self.root, key))
+        path = os.path.realpath(os.path.join(self.root, key))
         if path != self.root and not path.startswith(
                 self.root + os.sep):
             raise TriageActionsError(

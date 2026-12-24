@@ -125,6 +125,43 @@ class TriageWorkflowDormancyTestCase(unittest.TestCase):
         self.assertIn("TRIAGE_RUN_ID: ${{ inputs.run_id }}", text)
 
 
+class DeletionWorkflowDormancyTestCase(unittest.TestCase):
+    """The body-deletion dispatch workflow (design record
+    section 6) is dormant like triage: dispatch-only (scheduling
+    the weekend purge is a later Ben-gated step), no
+    schedule/push, no secrets, dry-run default, inputs via env."""
+
+    def read(self):
+        path = os.path.join(REPO_ROOT, ".github", "workflows",
+                            "pipeline-deletion.yml")
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_dispatch_only_no_schedule_no_push(self):
+        text = self.read()
+        self.assertIn("workflow_dispatch:", text)
+        self.assertEqual(re.findall(r'cron:\s*"([^"]+)"', text), [])
+        for line in text.splitlines():
+            self.assertIsNone(
+                re.match(r"\s*(schedule|push)\s*:", line),
+                "trigger found: %r" % line)
+
+    def test_no_secrets_and_dry_run_default(self):
+        text = self.read()
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("R2_ACCESS_KEY_ID", text)
+        self.assertNotIn("R2_SECRET_ACCESS_KEY", text)
+        self.assertIn('default: "dry-run"', text)
+        self.assertIn("contents: read", text)
+
+    def test_inputs_via_env_not_shell_interpolation(self):
+        text = self.read()
+        run_block = text.split("run: |", 1)[1]
+        self.assertNotIn("${{ inputs.", run_block)
+        self.assertIn(
+            "DELETION_OPERATION: ${{ inputs.operation }}", text)
+
+
 TRIGGER_WRANGLER = os.path.join(REPO_ROOT, "pipeline",
                                 "trigger-worker", "wrangler.toml")
 
