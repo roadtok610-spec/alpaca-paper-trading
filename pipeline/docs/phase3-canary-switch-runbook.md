@@ -4,6 +4,10 @@ Status: **ruled Dec 23, 2026 — Primary adopted Data's §6
 answers (#prs ts 1798060023.558409) and Data's five
 canary/switch nits are folded in; §6 records the rulings and
 the body below states them as ruled, not proposed. Prep only.**
+The real R2 writer now exists behind both write gates
+(`pipeline/ingest/writer.py`, offline fake-transport tests);
+that changes nothing about enablement — this runbook still
+gates the canary run itself on Ben's explicit go-ahead.
 Nothing here enables, schedules, registers, or writes anything.**
 The canary itself is a later, separate PR and needs Ben's explicit
 go-ahead before it runs. This runbook exists because Primary ruled
@@ -166,9 +170,11 @@ history does not run.
   `google-news-earnings-guidance` — no other source enabled,
   no registry change riding along with the canary.
 - The write switches exist as two separate, off-by-default
-  gates (repo variable enabling writes + explicit write mode)
-  and the factory fails closed if both were ever set; the
-  canary PR flips them for one manual run only.
+  gates (repo variable enabling writes + explicit write mode);
+  either gate off returns the null writer, both gates on with
+  missing/invalid R2 config fails closed, and R2 secrets reach
+  the ingest step only when both gates are on. The canary flips
+  them for one manual run only.
 - The kill switch / fail-safe flag design is untouched.
 - The usage-monitor cross-check (§4) has a named source: the
   monitor PR (#259, held) or, if it has not landed when the

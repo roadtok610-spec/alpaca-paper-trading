@@ -61,6 +61,7 @@ class DryRunTestCase(unittest.TestCase):
         report = self.run_basic()
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["manifest"]["writes_attempted"], 0)
         self.assertEqual(report["mode"], "dry-run")
         self.assertEqual(report["run_id"], "test-run-1")
 

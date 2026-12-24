@@ -1,12 +1,12 @@
 """One ingest run: fetch -> parse -> dedupe -> normalize -> batch ->
-manifest, dry-run only in PR 1.
+manifest, dry-run by default.
 
 The run is fail-closed throughout: a tripped or unreadable kill
 switch aborts before any fetch, a cap hit or counter failure stops
 the run with zero further requests, and the 120-second in-run guard
-aborts the tick. Nothing is written to Cloudflare — the writer is the
-null writer, so would-be objects are recorded and writes_attempted is
-always 0.
+aborts the tick. The writer is the null writer unless both write
+gates are on (explicit write mode + PIPELINE_WRITES_ENABLED); the
+report and manifest carry the writer's actual writes_attempted.
 
 Known PR 1 limits (documented, not hidden): conditional-request state
 and cross-run version linking are in-memory only, so a second run
@@ -70,7 +70,7 @@ from .normalize import (
 )
 from .registry import RegistryError, enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
-from .writer import WritePathUnavailable, make_writer
+from .writer import R2WriteError, WritePathUnavailable, make_writer
 from pipeline.mock_r2 import MockR2
 
 # Fetch reasons that mean "the host is throttling us", not "the
@@ -255,6 +255,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     manifest_key_value = None
     outcome = "success"
     reason = None
+    writer = None
 
     try:
         if mode == "write" and not writes_enabled:
@@ -530,7 +531,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "key": manifest_key_value, "size": manifest_size,
                     "records": 0, "layer": "manifest"}],
                 cap_usage=projected,
-                writes_attempted=writer.writes_attempted,
+                # Projected: for the real writer the manifest Put
+                # itself is the next attempt after the batches
+                # already attempted; the null writer attempts 0.
+                writes_attempted=(
+                    writer.writes_attempted
+                    + (1 if writer.is_real_r2_writer else 0)),
                 near_duplicate_hints=hints_all, failures=failures,
                 registry_version=registry["version"],
                 cadence_state=(dict(cadence_state)
@@ -579,6 +585,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         reason = "write_path_unavailable"
         failures.append({"reason": "write_path_unavailable",
                          "detail": str(exc)})
+    except R2WriteError as exc:
+        outcome = "failed"
+        reason = exc.reason
+        failures.append({"reason": exc.reason,
+                         "detail": str(exc)})
 
     return {
         "run_id": run_id,
@@ -589,7 +600,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "reason": reason,
         "mode": mode,
         "writes_enabled": writes_enabled,
-        "writes_attempted": 0,
+        "writes_attempted": (writer.writes_attempted
+                             if writer is not None else 0),
         "records": sum(src.get("records", 0)
                        for src in sources_report),
         "throttled_sources": throttled_sources,

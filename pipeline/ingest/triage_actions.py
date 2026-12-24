@@ -12,9 +12,10 @@ false-negative audit. One report covers the whole dispatch, so
 the Actions log records exactly what Data submitted and what
 code did with it.
 
-Dormancy, stated plainly: there is no real R2 client in ingest
-(the dormancy tests pin that) and enabling R2 reads/writes with
-repo secrets is Ben's Phase 3 gate. So the store is an injected
+Dormancy, stated plainly: the real R2 writer exists behind both
+write gates (writer.py), but there is no R2 store adapter for
+reads/deletes yet, and enabling R2 reads/writes with repo secrets
+is Ben's Phase 3 gate. So the store is an injected
 protocol -- ``get_object`` / ``list_page`` / ``delete_object``
 (the deletion lifecycle's client contract, including
 ``delete_object`` as idempotent-success for an absent key,
@@ -26,9 +27,9 @@ CLI without ``--store-dir`` fails closed with
 workflow plumbing (inputs, report, artifact) is real, the R2
 adapter lands with the Phase 3 canary PR under Ben's go-ahead.
 Writes go through the writer factory like ingest: dry-run/null
-writer by default, ``writes_attempted`` stays 0, and write mode
-plus the writes-enabled switch fails closed while no real
-writer exists.
+writer by default (``writes_attempted`` stays 0), and write mode
+plus the writes-enabled switch constructs the real writer --
+which still cannot run here without the store adapter.
 
 Caps: store listings reserve one Class A attempt per page and
 object reads one Class B attempt each, reserve-before-request
@@ -286,8 +287,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     if not dry_run and not getattr(writer, "is_real_r2_writer",
                                    False):
         raise WritePathUnavailable(
-            "dry_run=False but no real R2 writer exists; enabling "
-            "writes is Ben's Phase 3 go-ahead")
+            "dry_run=False but no real R2 writer was supplied; "
+            "enabling writes is Ben's Phase 3 go-ahead")
     # Validate the curated key shape before touching the store:
     # a malformed date/run_id is a loud refusal, not a read.
     rejects_key = curated_rejects_key(date_str, run_id)

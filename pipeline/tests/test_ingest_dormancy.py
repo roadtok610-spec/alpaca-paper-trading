@@ -8,9 +8,13 @@ not by reading the code and hoping:
   shadow day (Pipeline backstop, by 17:00 UTC Dec 23), and no
   schedule or push trigger may reappear without a new Ben
   go-ahead;
-- the writer factory returns the null writer for every PR 1 config;
-- no repo secrets are referenced in the ingest workflow or the ingest
-  code; no real R2/S3 client exists anywhere under pipeline/ingest.
+- the writer factory returns the null writer whenever either
+  write gate is off, and fails closed with both gates on but no
+  R2 configuration;
+- R2 secrets reach the ingest step only behind both gates
+  (mode=write AND the PIPELINE_WRITES_ENABLED repo variable), so
+  dry-run/scheduled ticks never receive write credentials; the
+  real R2 client lives only in writer.py, behind those gates.
 - the trigger Worker name in wrangler.toml matches the deployed
   Workers Builds application, so a deploy is never silently renamed.
 """
@@ -77,12 +81,22 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         text = read_workflow()
         self.assertIn("contents: read", text)
 
-    def test_no_secrets_referenced(self):
+    def test_secrets_only_behind_both_write_gates(self):
         text = read_workflow()
-        self.assertNotIn("secrets.", text)
-        self.assertNotIn("R2_ACCESS_KEY_ID", text)
-        self.assertNotIn("R2_SECRET_ACCESS_KEY", text)
+        # The analytics token never belongs in ingest at all.
         self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
+        # Every secrets.* reference must be on a line gated by
+        # mode=write AND a truthy PIPELINE_WRITES_ENABLED, so a
+        # dry-run/scheduled tick receives empty credentials.
+        secret_lines = [line for line in text.splitlines()
+                        if "secrets." in line]
+        self.assertEqual(len(secret_lines), 3)
+        for line in secret_lines:
+            self.assertIn("inputs.mode == 'write'", line)
+            self.assertIn("vars.PIPELINE_WRITES_ENABLED", line)
+        for name in ("CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID",
+                     "R2_SECRET_ACCESS_KEY"):
+            self.assertIn("secrets.%s" % name, text)
 
     def test_concurrency_group_prevents_overlap(self):
         self.assertIn("concurrency:", read_workflow())
@@ -202,40 +216,54 @@ class TriggerWorkerNameTestCase(unittest.TestCase):
 
 
 class WriterFactoryDormancyTestCase(unittest.TestCase):
-    def test_every_pr1_config_returns_null_writer(self):
-        for mode in ("dry-run", "write"):
-            writer = make_writer(mode, writes_enabled=False,
-                                 caps=CapCounter())
+    def test_either_gate_off_returns_null_writer(self):
+        for mode, enabled in (("dry-run", False),
+                              ("dry-run", True),
+                              ("write", False)):
+            writer = make_writer(mode, writes_enabled=enabled,
+                                 caps=CapCounter(), environ={})
             self.assertIsInstance(writer, NullWriter)
+            self.assertFalse(writer.is_real_r2_writer)
             self.assertEqual(writer.writes_attempted, 0)
 
-    def test_both_switches_fail_closed(self):
+    def test_both_gates_without_config_fail_closed(self):
         with self.assertRaises(WritePathUnavailable):
-            make_writer("write", writes_enabled=True, caps=CapCounter())
+            make_writer("write", writes_enabled=True,
+                        caps=CapCounter(), environ={})
 
 
-class NoRealWriterTestCase(unittest.TestCase):
-    def test_no_r2_client_or_secrets_in_ingest_code(self):
-        forbidden = ("boto3", "R2_ACCESS_KEY", "R2_SECRET_ACCESS_KEY",
-                     "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")
+class GatedRealWriterTestCase(unittest.TestCase):
+    def test_r2_credentials_named_only_in_writer(self):
+        # The real writer is the one place that names the R2
+        # credential env vars; no other ingest module may, and the
+        # Cloudflare analytics token belongs nowhere in ingest.
         for name in sorted(os.listdir(INGEST_DIR)):
             if not name.endswith(".py"):
                 continue
             with open(os.path.join(INGEST_DIR, name),
                       encoding="utf-8") as fh:
                 text = fh.read()
-            for token in forbidden:
-                self.assertNotIn(token, text, "%s in %s" % (token, name))
+            self.assertNotIn("boto3", text, "boto3 in %s" % name)
+            self.assertNotIn("CLOUDFLARE_API_TOKEN", text,
+                             "CLOUDFLARE_API_TOKEN in %s" % name)
+            if name != "writer.py":
+                for token in ("R2_ACCESS_KEY", "R2_SECRET_ACCESS_KEY",
+                              "CLOUDFLARE_ACCOUNT_ID"):
+                    self.assertNotIn(token, text,
+                                     "%s in %s" % (token, name))
 
-    def test_network_access_only_in_fetcher(self):
+    def test_network_access_only_in_fetcher_and_writer(self):
         for name in sorted(os.listdir(INGEST_DIR)):
-            if not name.endswith(".py") or name == "fetcher.py":
+            if not name.endswith(".py") \
+                    or name in ("fetcher.py", "writer.py"):
                 continue
             with open(os.path.join(INGEST_DIR, name),
                       encoding="utf-8") as fh:
                 text = fh.read()
-            # urllib.parse (URL parsing) is fine anywhere; the network
-            # half (urllib.request / urlopen) lives only in fetcher.py.
+            # urllib.parse (URL parsing) is fine anywhere; the
+            # network half (urllib.request / urlopen) lives only
+            # in fetcher.py (feed GETs) and writer.py (gated R2
+            # PUTs).
             self.assertNotIn("urllib.request", text,
                              "urllib.request in %s" % name)
             self.assertNotIn("urlopen", text, "urlopen in %s" % name)
