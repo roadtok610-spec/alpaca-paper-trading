@@ -232,7 +232,9 @@ call, one gated PR at a time (implementation plan, Drive).
   reasons, caps arithmetic), then the Actions wiring
   (workflow_dispatch inputs, manifest/normalized reads,
   dry-run log/body generation), then delete-on-reject +
-  weekend purge. Enabling any R2 write stays Ben's Phase 3
+  weekend purge dispatch. That sequence is now built; what
+  remains is the Phase 3 R2 adapter + canary. Enabling any R2
+  write stays Ben's Phase 3
   call.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
@@ -256,8 +258,9 @@ call, one gated PR at a time (implementation plan, Drive).
   dialling a checked address (TLS still verifies the
   hostname), and caps response size. Data's #296 nits are
   folded in: bare-string ID lists refused, `audit_sample`
-  size hardened. Next in sequence: delete-on-reject + weekend
-  purge dispatch.
+  size hardened; `LocalDirectoryStore` resolves realpaths, so a
+  symlink inside the store root cannot read or delete outside
+  it (Data nit from #300, folded in with the deletion wiring).
 - `deletion.py` — deletion lifecycle for scraped bodies (design
   record §6, QA build slice Dec 23, 2026 via Primary): delete-on-
   reject (decision records validated before any delete;
@@ -282,8 +285,36 @@ call, one gated PR at a time (implementation plan, Drive).
   idempotent-success for an absent key (S3/R2-style); any other
   delete exception is a failure, never reclassified absent. Pure
   logic over a narrow client protocol (paginated list + delete),
-  with a `MockR2Adapter` for offline tests; the Actions wiring and
-  any real R2 delete stay Ben-gated.
+  with a `MockR2Adapter` for offline tests; any real R2 delete
+  stays Ben-gated.
+- `deletion_actions.py` + `.github/workflows/pipeline-deletion.yml`
+  — Actions wiring for body deletion (design record §6), one
+  dispatch per operation. `delete-on-reject`: Data dispatches
+  `run_id` + `date` + body-reject IDs; code reads each
+  `curated/<date>/<run-id>/<article_id>.reject.txt` record first
+  and requires Article ID match, `Decision: REJECT-BODY`, and the
+  template's Body filepath — the body key's date comes from that
+  filepath (scrape fetch date), never assumed to be the run
+  date, and a missing/non-reject record refuses the whole batch
+  before any delete, so an ID list alone can never delete a kept
+  article. The run's `*.reject.txt` keys are enumerated first:
+  reject-record IDs not requested are reported
+  (`unrequested_reject_ids`, from listing keys, contents unread),
+  never acted on, and an enumeration that cannot prove
+  completeness fails loud pre-delete. Reject records are never
+  deleted (audit evidence).
+  `weekend-purge`: snapshot `bodies/`, delete exactly the
+  snapshot, verify by re-listing; scheduling it is a later
+  Ben-gated step, the workflow is dispatch-only. The TTL sweep
+  is not wired (length unruled, §10). Same dormancy shape as
+  triage: no R2 adapter or secrets, a workflow dispatch
+  validates inputs then fails closed
+  `r2_store_unavailable_phase3`; real deletes only against the
+  local-directory store (fixtures/dev, write mode + writes
+  switch) or a future Phase 3 R2 store. Decision-record reads
+  are Class B, listing pages Class A on one caps ledger, deletes
+  free and reported as `deletes_attempted` beside
+  `writes_attempted: 0`.
 - `scraper.py` — parser/scraper core (design record section 5;
   build released Dec 23, R2 writes still Ben-gated). Survivors
   only, any site, no per-outlet allowlist: robots.txt fetched once

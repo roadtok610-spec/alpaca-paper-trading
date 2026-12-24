@@ -1,0 +1,96 @@
+name: Pipeline body deletion (dormant, manual dispatch)
+# Headline-first design record section 6 (Ben direction Dec 23,
+# 2026): rejected bodies deleted immediately on Data's decision
+# and verified by listing; accepted bodies kept until the
+# weekend purge deletes ALL bodies, verified against its
+# snapshot. Data dispatches delete-on-reject with run_id + date
+# + body-reject IDs (section 8 handoff: workflow inputs, no
+# file uploads); code reads each curated body-reject record
+# before deleting anything, so an ID list alone never deletes.
+#
+# Dormant by construction: workflow_dispatch only, no schedule
+# or push trigger (scheduling the weekend purge is a later
+# Ben-gated step), no repo secrets referenced, dry-run by
+# default. There is no real R2 store adapter in ingest yet
+# (dormancy tests pin that; enabling R2 reads/deletes with
+# secrets is Ben's Phase 3 gate), so a dispatch today validates
+# its inputs and then fails closed with
+# r2_store_unavailable_phase3 -- nothing read or deleted. The
+# adapter lands with the Phase 3 canary PR. The TTL failsafe
+# sweep is not wired: its length is unruled (section 10).
+# Inputs reach the CLI through env, never interpolated into the
+# shell script, so an ID list cannot inject shell.
+"on":
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "delete-on-reject (one run's body rejects) or weekend-purge (all bodies)."
+        required: true
+        default: "delete-on-reject"
+        type: choice
+        options: [delete-on-reject, weekend-purge]
+      run_id:
+        description: "Ingest run_id whose body rejects are deleted (delete-on-reject only)."
+        required: false
+        default: ""
+        type: string
+      date:
+        description: "Run date YYYY-MM-DD (UTC) filing the reject records (delete-on-reject only)."
+        required: false
+        default: ""
+        type: string
+      reject_ids:
+        description: "Body-reject article IDs (comma/space separated; delete-on-reject only)."
+        required: false
+        default: ""
+        type: string
+      mode:
+        description: "Run mode. Dry-run deletes nothing; write is blocked until the write switches exist."
+        required: true
+        default: "dry-run"
+        type: choice
+        options: [dry-run, write]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-deletion
+  cancel-in-progress: false
+
+jobs:
+  deletion:
+    name: Body deletion dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Body deletion (dry run)
+        env:
+          PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+          DELETION_OPERATION: ${{ inputs.operation }}
+          DELETION_RUN_ID: ${{ inputs.run_id }}
+          DELETION_DATE: ${{ inputs.date }}
+          DELETION_REJECT_IDS: ${{ inputs.reject_ids }}
+          DELETION_MODE: ${{ inputs.mode }}
+        run: |
+          python3 -m pipeline.ingest.deletion_actions \
+            --operation "$DELETION_OPERATION" \
+            --run-id "$DELETION_RUN_ID" \
+            --date "$DELETION_DATE" \
+            --reject-ids "$DELETION_REJECT_IDS" \
+            --mode "$DELETION_MODE" \
+            --report pipeline-deletion-report.json
+          cat pipeline-deletion-report.json
+      - name: Upload deletion report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-deletion-report
+          path: pipeline-deletion-report.json
+          retention-days: 7
