@@ -106,7 +106,19 @@ def manifest_record_ids(manifest):
 
 
 def _check_list(ids, label):
-    ids = list(ids)
+    # A bare string would iterate characters and a dict would
+    # iterate keys; both are caller bugs, refused like the other
+    # ingest modules refuse bare-string lists (Data nit, #296).
+    if isinstance(ids, (str, bytes, dict)) or ids is None:
+        raise TriageError(
+            "%s must be an iterable of article_ids, not %r"
+            % (label, ids))
+    try:
+        ids = list(ids)
+    except TypeError:
+        raise TriageError(
+            "%s must be an iterable of article_ids, not %r"
+            % (label, ids))
     seen = set()
     for article_id in ids:
         _check_id(article_id)
@@ -219,7 +231,19 @@ def audit_sample(reject_ids, sample_size, *, run_id):
     the sample and reports how many should have survived.
     """
     ids = _check_list(reject_ids, "reject list")
-    if sample_size <= 0:
+    # sample_size hardening (Data nit, #296): a bool/float/str
+    # size is a caller bug, and a negative size must not quietly
+    # sample nothing -- both fail loudly. Zero is the explicit
+    # "no audit sample this cycle".
+    if not isinstance(sample_size, int) \
+            or isinstance(sample_size, bool):
+        raise TriageError(
+            "sample_size must be an int, got %r" % (sample_size,))
+    if sample_size < 0:
+        raise TriageError(
+            "sample_size must not be negative, got %r"
+            % (sample_size,))
+    if sample_size == 0:
         return []
     if sample_size >= len(ids):
         return list(ids)
