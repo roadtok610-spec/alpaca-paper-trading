@@ -199,13 +199,14 @@ call, one gated PR at a time (implementation plan, Drive).
   free key plus a further Primary ruling gate registration and
   any live poll.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
-  and switch runbook, draft for Data review / Primary ruling
-  (item 1 after #294; amended Dec 23 with Primary's rulings on
-  Data's §6 answers and Data's five canary/switch nits): one manual write run under sub-caps, then
+  and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
+  amended Dec 23 with Primary's rulings on Data's §6 answers
+  and Data's five canary/switch nits; §6 records the rulings):
+  one manual write run under sub-caps, then
   dormant; throttle rate per source/host as a precondition with
   the streak / all-sources-throttled escalation threshold and
   where that state lives; Data's item-2 packet cited for the
-  proposed enablement order (EDGAR, Alpaca, outlets
+  ruled enablement order (EDGAR, Alpaca, outlets
   slowed/shadow-fetched, Google last). Prep only — the canary
   itself is a later PR and needs Ben's explicit go-ahead. Two
   facts stated correctly here that the #294 PR body got wrong:

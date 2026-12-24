@@ -32,8 +32,8 @@ explicit go-ahead, runs under sub-caps far below the settled
 maxima (a handful of Put operations, one source family), and
 returns to dormant immediately afterwards. Verification is the
 expected 3 Class B reads through the read Worker — latest
-manifest plus the raw and normalized batches it names (§4.1,
-§4.4) — cross-checked against the usage monitor's view.
+manifest plus the raw and normalized batches it names (§4
+items 1 and 4) — cross-checked against the usage monitor's view.
 Success criteria are stated in the canary PR before the run:
 expected keys, expected operation counts, and what "stop and
 investigate" looks like. The canary proves ingest writes only;
@@ -267,7 +267,7 @@ Primary, go-ahead by Ben — contains, before the run:
 3. **Expected operation counts:** the Put/Class A/Class B
    attempt counts from the rehearsal, with the settled caps as
    the hard ceiling, not the target.
-4. **Verification (expected 3 Class B reads, §4.1):** after
+4. **Verification (expected 3 Class B reads, §4 item 1):** after
    the run, the expected 3 Class B reads through the read
    Worker — latest manifest plus the raw and normalized
    batches it names, at most 10 Class B reads in total —
@@ -339,7 +339,7 @@ is not lost:
    `records` field is added to `build_manifest` (§2.1).
 4. Canary sub-caps stand: at most 5 Put attempts, at most
    500 records, at most 1 manifest, plus the expected
-   3 / at most 10 Class B verification reads (§4.1).
+   3 / at most 10 Class B verification reads (§4 item 1).
 5. Usage cross-check: a manual dashboard read is acceptable
    only with values and timestamp recorded in the canary PR;
    otherwise the canary waits for #259 (§2.3).

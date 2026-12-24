@@ -242,7 +242,14 @@ class Phase3RunbookTestCase(unittest.TestCase):
 
     def test_body_reconciled_to_rulings(self):
         # Nit 2: no superseded proposal/undecided/draft language
-        # an operator could follow instead of section 6.
+        # an operator could follow instead of section 6. Round 3
+        # (Data nit a on @537af6c): the same stale list is scanned
+        # against pipeline/README.md too -- the README runbook
+        # label escaped round 2 because only the runbook was
+        # scanned.
+        with open(os.path.join(PIPELINE_DIR, "README.md"),
+                  encoding="utf-8") as fh:
+            readme = fh.read()
         for stale in ("draft for Data review", "undecided",
                       "not settled", "Proposal, for Data review",
                       "proposals for the canary PR to ratify",
@@ -251,6 +258,15 @@ class Phase3RunbookTestCase(unittest.TestCase):
                       "Canary run procedure (proposed)",
                       "Until that wiring exists and is ruled on"):
             self.assertNotIn(stale, self.runbook, stale)
+            self.assertNotIn(stale, readme, stale)
+        self.assertIn("and switch runbook, ruled Dec 23, 2026",
+                      readme)
+        # Round 3 (Data nit c): section 4 is a numbered list with
+        # no 4.1/4.4 subsections; cross-refs name items instead.
+        self.assertNotIn("§4.4", self.runbook)
+        self.assertNotIn("§4.1", self.runbook)
+        self.assertIn("batches it names (§4\nitems 1 and 4)",
+                      self.runbook)
         self.assertIn("keep the per-source sum; no top-level "
                       "`records` field is\n  added",
                       self.runbook)
