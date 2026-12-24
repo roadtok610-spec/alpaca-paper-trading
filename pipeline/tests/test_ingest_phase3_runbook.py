@@ -1,4 +1,7 @@
-"""Guard tests for the Phase 3 canary/switch runbook (item 1).
+"""Guard tests for the Phase 3 canary/switch runbook (item 1,
+amended Dec 23 2026 with Primary's rulings on Data's section-6
+answers and Data's five canary/switch nits, #prs
+ts 1798060023.558409).
 
 Primary's ruling, Dec 23 2026 (#pipeline, ahead of the runbook
 itself): the runbook draft is prep only — no writes, no
@@ -100,8 +103,8 @@ class Phase3RunbookTestCase(unittest.TestCase):
         # Data's denominator (adopted by Primary Dec 23): cadence
         # skips excluded from numerator and denominator.
         self.assertIn("throttled fetched ticks", self.runbook)
-        self.assertIn("Cadence skips are excluded from both "
-                      "numerator and denominator", self.runbook)
+        self.assertIn("skips are excluded from both numerator "
+                      "and denominator", self.runbook)
         # Streak / all-sources-throttled escalation threshold +
         # where that state lives.
         self.assertIn("Streak", self.runbook)
@@ -127,6 +130,80 @@ class Phase3RunbookTestCase(unittest.TestCase):
         self.assertIn("shadow fetch from the Actions runner",
                       self.runbook)
         self.assertIn("user_agent_contact", self.runbook)
+
+
+    # --- Dec 23 amendment (Primary rulings + Data's five nits) ---
+
+    def test_amendment_fetched_tick_denominator(self):
+        self.assertIn("attempted fetches\n= success + throttled "
+                      "+ fetch_failed", self.runbook)
+
+    def test_amendment_precanary_evidence_source_named(self):
+        # No stored manifests pre-canary: Actions history/reports,
+        # operator-reconstructed, recorded in the canary PR.
+        self.assertIn("no\nstored manifests before the canary",
+                      self.runbook)
+        self.assertIn("GitHub Actions run\nhistory and the run "
+                      "reports", self.runbook)
+        self.assertIn("operator", self.runbook)
+
+    def test_amendment_throttle_threshold_ruled(self):
+        self.assertIn("at most 4 of 96 attempted fetches",
+                      self.runbook)
+        self.assertIn("rising across consecutive windows",
+                      self.runbook)
+
+    def test_amendment_all_sources_block_condition(self):
+        self.assertIn("only when 2+ families are\n  enabled",
+                      self.runbook)
+        self.assertIn("or inside an active streak", self.runbook)
+
+    def test_amendment_google_terms_checklist(self):
+        self.assertIn("Ben's canary go-ahead must explicitly "
+                      "cover the Google\n  terms reading",
+                      self.runbook)
+        self.assertIn('generic "enable writes" does not cover it',
+                      self.runbook)
+
+    def test_amendment_packet_corrections(self):
+        self.assertIn("Seeking Alpha\n   is omitted",
+                      self.runbook)
+        self.assertIn("personal/non-commercial", self.runbook)
+        self.assertIn("Investing.com's storage/reproduction "
+                      "terms are treated\n   like Nasdaq's",
+                      self.runbook)
+        self.assertIn("shadow-counted\n   for dedupe",
+                      self.runbook)
+        self.assertIn("pins the exact feed URL", self.runbook)
+
+    def test_amendment_class_b_verification_count(self):
+        self.assertIn("expected 3 Class B reads", self.runbook)
+        self.assertIn("at most\n   10 Class B reads",
+                      self.runbook)
+
+    def test_amendment_canary_object_retention(self):
+        self.assertIn("Canary-object retention/expiry (decided "
+                      "here", self.runbook)
+        self.assertIn("14-day raw rule", self.runbook)
+        self.assertIn("normalized batch and manifest are kept "
+                      "long", self.runbook)
+
+    def test_amendment_dashboard_read_condition(self):
+        self.assertIn("only with the read values and\n  their "
+                      "timestamp recorded in the canary PR",
+                      self.runbook)
+        self.assertIn("otherwise the canary waits for #259",
+                      self.runbook)
+
+    def test_readme_sequence_runbook_amendment_first(self):
+        # Data nit 1 on PR #296: README must not encode the
+        # superseded "scraper core next" order.
+        with open(os.path.join(PIPELINE_DIR, "README.md"),
+                  encoding="utf-8") as fh:
+            readme = fh.read()
+        self.assertIn("the Phase 3 runbook amendment first, then "
+                      "the\n  parser/scraper core", readme)
+        self.assertNotIn("one PR each: scraper core", readme)
 
     def test_manifest_has_no_top_level_records(self):
         # Data nit 1, behaviourally: the report carries a
