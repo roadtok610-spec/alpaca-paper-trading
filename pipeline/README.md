@@ -259,6 +259,30 @@ call, one gated PR at a time (implementation plan, Drive).
   logic over a narrow client protocol (paginated list + delete),
   with a `MockR2Adapter` for offline tests; the Actions wiring and
   any real R2 delete stay Ben-gated.
+- `scraper.py` — parser/scraper core (design record section 5;
+  build released Dec 23, R2 writes still Ben-gated). Survivors
+  only, any site, no per-outlet allowlist: robots.txt fetched once
+  per origin and honoured (specific group beats `*`, longest rule
+  wins, Crawl-delay waited between same-origin requests; robots
+  401/403 disallows all, 5xx fails closed unfetched), redirects
+  followed manually (max 3) with robots re-checked per hop, no
+  paywall/bot-wall circumvention — throttled, paywalled, forbidden,
+  gone, unsupported-type, and too-short extractions are counted
+  failures with a reason per outlet, never silent. Extraction is
+  stdlib-only (JSON-LD `articleBody` when at least as long, else
+  `<article>`/`<main>`/body paragraph text, furniture skipped).
+  Bodies land at `bodies/<UTC fetch date>/<article_id>.txt` with a
+  provenance header (source/final URL, outlet, fetched-at,
+  extractor version). Caps arithmetic: one body = one Put (the
+  deletion lifecycle deletes per article, so no shared-object
+  batching), so at most min(Put, Class A) headroom bodies store per
+  run — 80 on a fresh counter, 100 survivors cannot all scrape in
+  one run — and the excess is `deferred_cap` unfetched; counted
+  failures charge no Put and consume no budget. Transport is
+  injected and must not follow redirects itself (the Actions
+  wiring PR supplies a no-follow transport plus dispatch inputs);
+  dry-run/null writer by default, `dry_run=False` refused while no
+  real R2 writer exists.
 - `writer.py` — null writer + gated writer factory.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
