@@ -1,9 +1,8 @@
 """Tests for pipeline/ingest/writer.py and fetcher.py.
 
-Writer: the null writer only. The real R2 writer is not constructed
-unless two independent switches are set (repo variable + explicit
-write mode); neither exists in PR 1's merged state, so every PR 1
-configuration returns the null writer.
+Writer: null writer whenever either write gate is off; the real
+R2 writer (test_ingest_r2_writer.py) is constructed only with both
+gates on, and both gates on without R2 config fails closed.
 """
 import os
 import sys
@@ -69,11 +68,12 @@ class WriterFactoryTestCase(unittest.TestCase):
                              caps=CapCounter())
         self.assertIsInstance(writer, NullWriter)
 
-    def test_both_switches_fail_closed_without_real_writer(self):
-        # PR 1 has no real R2 writer: both switches set must raise,
-        # never silently write or silently dry-run.
+    def test_both_gates_without_config_fail_closed(self):
+        # Both gates on but no R2 configuration: raise, never
+        # silently write or silently dry-run.
         with self.assertRaises(WritePathUnavailable):
-            make_writer("write", writes_enabled=True, caps=CapCounter())
+            make_writer("write", writes_enabled=True,
+                        caps=CapCounter(), environ={})
 
 
 class FakeTransport(Transport):

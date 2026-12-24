@@ -30,9 +30,9 @@ null writer (or a recording subclass of it) before any fetch, and
 refuses a writer declaring itself real even then. The null writer
 records would-be bodies and writes nothing (``writes_attempted``
 stays 0). ``dry_run=False`` fails closed unless the writer
-explicitly declares itself a real R2 writer -- none exists until
-Ben's Phase 3 go-ahead, so a wiring mistake cannot turn this core
-into a live writer.
+explicitly declares itself a real R2 writer (writer.R2Writer,
+constructed only behind both write gates), so a wiring mistake
+cannot turn this core into a live writer.
 
 SSRF floor: literal loopback/private/link-local/reserved/multicast
 IPs, localhost (including trailing-dot and subdomain forms),
@@ -803,9 +803,9 @@ def scrape_survivors(survivors, transport, writer=None, *,
             "any fetch rather than writing under a dry-run flag")
     if not dry_run and not getattr(writer, "is_real_r2_writer", False):
         raise WritePathUnavailable(
-            "dry_run=False but no real R2 writer exists; enabling "
-            "writes is Ben's Phase 3 go-ahead, refusing rather than "
-            "writing")
+            "dry_run=False but no real R2 writer was supplied; "
+            "enabling writes is Ben's Phase 3 go-ahead, refusing "
+            "rather than writing")
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ScraperError(

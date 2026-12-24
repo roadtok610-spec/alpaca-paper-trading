@@ -5,8 +5,9 @@
         [--run-id ID] [--cadence-state PATH]
 
 --mode defaults to dry-run. Writes are enabled only when the mode is
-write AND the PIPELINE_WRITES_ENABLED repo variable is set (it is not
-set in PR 1, so every real run is a dry run).
+write AND the PIPELINE_WRITES_ENABLED repo variable is set; either
+gate off is a dry run through the null writer. The variable stays
+unset until Ben's Phase 3 canary go-ahead.
 
 The workflow is dispatch-only (the Phase 2 shadow schedule was
 removed after the Dec 22, 2026 shadow day), but the CLI keeps the
@@ -51,7 +52,6 @@ from .registry import (
 )
 from .run import run_ingest
 from .shadow import evaluate_shadow_guard
-from pipeline.mock_r2 import MockR2
 
 
 class _FixtureTransport(Transport):
@@ -182,7 +182,7 @@ def main(argv=None):
     scheduled = args.event_name == "schedule"
     try:
         report = run_ingest(
-            registry=registry, transport=transport, store=MockR2(),
+            registry=registry, transport=transport,
             mode="dry-run" if scheduled else args.mode,
             writes_enabled=(False if scheduled
                             else _writes_enabled_from_env()),

@@ -1,4 +1,4 @@
-name: Pipeline ingest (dormant, manual dry runs)
+name: Pipeline ingest (dormant, dry-run default)
 # Dormant by construction: workflow_dispatch only. The Phase 2
 # single-day shadow schedule (Ben's go-ahead Dec 21 23:30 MST via
 # Primary; shadow day Dec 22, 2026, null writer, no R2 writes) was
@@ -8,7 +8,7 @@ name: Pipeline ingest (dormant, manual dry runs)
 # trigger mechanism for any future cadence is Ben's switch-plan
 # decision (GitHub schedule vs Cloudflare Cron Trigger), not a
 # default. Manual dispatch stays dry-run by default; mode=write
-# still fails closed (the write switches do not exist).
+# alone still writes nothing (both write gates must be on).
 # GitHub schedule retired (Ben, Dec 22, 2026): the Phase 2 shadow
 # schedule was removed by PR #285 and verified absent on main
 # 81b6bec (this file, pre-edit sha 72eee90b) — all four workflow
@@ -16,13 +16,17 @@ name: Pipeline ingest (dormant, manual dry runs)
 # is no GitHub scheduler left to delete or to fall back to. The
 # clock now lives in the Cloudflare Cron Trigger Worker
 # (pipeline/trigger-worker/), which POSTs workflow_dispatch every
-# 15 minutes. The dormancy test pins this file dispatch-only.
-# See pipeline/README.md.
+# 15 minutes in dry-run mode. The real R2 writer exists behind two
+# gates (mode=write AND the PIPELINE_WRITES_ENABLED repo variable);
+# R2 secrets reach the ingest step only when both gates are on, so
+# dry-run/scheduled ticks never receive write credentials. The
+# variable stays unset until Ben's Phase 3 canary go-ahead. The
+# dormancy test pins this file dispatch-only. See pipeline/README.md.
 "on":
   workflow_dispatch:
     inputs:
       mode:
-        description: "Run mode. Dry-run writes nothing; write is blocked until the write switches exist."
+        description: "Run mode. Dry-run writes nothing; write also requires the PIPELINE_WRITES_ENABLED repo variable (Ben Phase 3 gate)."
         required: true
         default: "dry-run"
         type: choice
@@ -37,7 +41,7 @@ concurrency:
 
 jobs:
   ingest:
-    name: Ingest dry run
+    name: Ingest (dry-run default)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -47,13 +51,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Ingest (dry run)
+      - name: Ingest (dry-run default)
         env:
+          INGEST_MODE: ${{ inputs.mode || 'dry-run' }}
           PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+          # Write credentials only when BOTH gates are on; the
+          # truthy set matches main._writes_enabled_from_env.
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
         run: |
-          python3 -m pipeline.ingest.main --mode "${{ inputs.mode || 'dry-run' }}" --report pipeline-ingest-report.json
+          python3 -m pipeline.ingest.main --mode "$INGEST_MODE" --report pipeline-ingest-report.json
           cat pipeline-ingest-report.json
-      - name: Upload dry-run report
+      - name: Upload ingest report
         uses: actions/upload-artifact@v4
         with:
           name: pipeline-ingest-report
