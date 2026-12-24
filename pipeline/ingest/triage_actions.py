@@ -242,6 +242,22 @@ def _load_run(store, run_id, caps):
     return manifest_key, manifest, records
 
 
+def _validate_audit_sample_size(audit_sample_size):
+    """Refuse a bad audit sample size before any store read,
+    Put, or fetch (Data BLOCK on #300: it was validated only
+    inside audit_sample, after the reject-log Put and survivor
+    fetches). Same rules audit_sample enforces."""
+    if not isinstance(audit_sample_size, int) \
+            or isinstance(audit_sample_size, bool):
+        raise TriageError(
+            "sample_size must be an int, got %r"
+            % (audit_sample_size,))
+    if audit_sample_size < 0:
+        raise TriageError(
+            "sample_size must not be negative, got %r"
+            % (audit_sample_size,))
+
+
 def run_triage_dispatch(store, transport, *, run_id, date_str,
                         reject_ids, survivor_ids,
                         audit_sample_size=0, writer=None,
@@ -255,6 +271,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     if not isinstance(dry_run, bool):
         raise WritePathUnavailable(
             "dry_run must be a bool, got %r" % (dry_run,))
+    _validate_audit_sample_size(audit_sample_size)
     writer = writer if writer is not None else NullWriter()
     if dry_run and (not isinstance(writer, NullWriter)
                     or getattr(writer, "is_real_r2_writer", False)):
@@ -367,9 +384,11 @@ def main(argv=None):
         print(text)
         return code
 
+    writer = None
     try:
         reject_ids = parse_id_list(args.reject_ids)
         survivor_ids = parse_id_list(args.survivor_ids)
+        _validate_audit_sample_size(args.audit_sample_size)
         # Writer factory first: write mode + writes-enabled fails
         # closed before any store read or fetch, like ingest.
         writer = make_writer(
@@ -399,7 +418,12 @@ def main(argv=None):
             "reason": getattr(exc, "reason", type(exc).__name__),
             "detail": str(exc),
             "run_id": args.run_id,
-            "writes_attempted": 0,
+            # Actual attempts, not a hardcoded 0: a failure
+            # after the reject-log Put must report it (Data
+            # BLOCK on #300).
+            "writes_attempted": (
+                writer.writes_attempted if writer is not None
+                else 0),
         }, 1)
 
 

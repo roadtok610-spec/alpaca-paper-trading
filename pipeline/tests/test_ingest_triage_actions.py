@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -20,6 +21,7 @@ from pipeline.ingest.headline_triage import (  # noqa: E402
     audit_sample,
     validate_triage,
 )
+from pipeline.ingest import triage_actions  # noqa: E402
 from pipeline.ingest.triage_actions import (  # noqa: E402
     LocalDirectoryStore,
     StoreObjectAbsent,
@@ -131,6 +133,70 @@ class DispatchTestCase(unittest.TestCase):
             self.dispatch(survivor_ids=["a2"], writer=writer)
         self.assertEqual(self.transport.calls, [])
         self.assertEqual(writer.would_be, [])
+
+    def test_negative_audit_sample_size_fails_before_put_fetch(self):
+        # Data BLOCK #300 item 1: size validated up front, so
+        # writer and transport stay untouched on a bad size.
+        writer = NullWriter()
+        for bad in (-1, True, 1.5, "1"):
+            with self.assertRaises(TriageError, msg=repr(bad)):
+                self.dispatch(audit_sample_size=bad, writer=writer)
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(writer.caps.usage()["put_attempts"], 0)
+
+    def test_cli_negative_audit_sample_size_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            code = main(["--run-id", "run-1", "--date",
+                         "2026-12-24", "--reject-ids", "a1",
+                         "--survivor-ids", "a2,a3",
+                         "--audit-sample-size", "-1",
+                         "--store-dir", self.tmp.name,
+                         "--report", report_path])
+            self.assertEqual(code, 1)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            self.assertIn("sample_size", report["detail"])
+            self.assertEqual(report["writes_attempted"], 0)
+
+    def test_cli_failure_after_put_reports_actual_writes(self):
+        # Data BLOCK #300 item 3: error report must carry the
+        # writer's actual attempts, not a hardcoded 0.
+        class CountingWriter(NullWriter):
+            def __init__(self):
+                super().__init__()
+                self.attempts = 0
+
+            @property
+            def writes_attempted(self):
+                return self.attempts
+
+            def put(self, key, body, content_type=None):
+                self.attempts += 1
+                return super().put(key, body,
+                                   content_type=content_type)
+
+        writer = CountingWriter()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            with mock.patch.object(
+                    triage_actions, "make_writer",
+                    return_value=writer), \
+                    mock.patch.object(
+                        triage_actions, "scrape_survivors",
+                        side_effect=TriageError("boom after Put")):
+                code = main(["--run-id", "run-1", "--date",
+                             "2026-12-24", "--reject-ids", "a1",
+                             "--survivor-ids", "a2,a3",
+                             "--store-dir", self.tmp.name,
+                             "--report", report_path])
+            self.assertEqual(code, 1)
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+            # Reject-log Put happened before the failure.
+            self.assertEqual(writer.attempts, 1)
+            self.assertEqual(report["writes_attempted"], 1)
 
     def test_unknown_run_id_fails_loudly(self):
         with self.assertRaises(TriageActionsError) as ctx:
@@ -296,6 +362,47 @@ class NoFollowTransportTestCase(unittest.TestCase):
             transport.get("https://example.com/", {}, 10)
         self.assertEqual(
             ctx.exception.reason, "response_too_large")
+
+    def test_malformed_and_non_default_ports_refused(self):
+        # Data BLOCK #300 item 2 + Primary port ruling:
+        # scheme-default ports only; malformed/out-of-range and
+        # non-default ports are named invalid_url refusals
+        # before DNS or fetch, never a bare ValueError.
+        conn = FakeConnection()
+        transport, _seen = self.transport(conn)
+        for url in ("https://example.com:99999/a",
+                    "https://example.com:abc/a",
+                    "https://example.com:8443/a",
+                    "http://example.com:8080/a",
+                    "https://example.com:80/a",
+                    "http://example.com:443/a"):
+            with self.assertRaises(FetchError, msg=url) as ctx:
+                transport.get(url, {}, 10)
+            self.assertEqual(ctx.exception.reason, "invalid_url",
+                             msg=url)
+        self.assertIsNone(conn.requested)
+
+    def test_explicit_default_port_allowed(self):
+        for url, port in (("https://example.com:443/a", 443),
+                          ("http://example.com:80/a", 80)):
+            transport, seen = self.transport(FakeConnection())
+            status, _headers, _body = transport.get(url, {}, 10)
+            self.assertEqual(status, 200, msg=url)
+            self.assertEqual(seen["port"], port, msg=url)
+
+    def test_caller_host_and_encoding_headers_forced(self):
+        conn = FakeConnection()
+        transport, _seen = self.transport(conn)
+        transport.get("https://example.com/a",
+                      {"Host": "evil.test",
+                       "accept-encoding": "gzip",
+                       "User-Agent": "test"}, 10)
+        sent = conn.requested[2]
+        self.assertNotIn("Host", sent)
+        self.assertNotIn("host", {k.lower() for k in sent}
+                         - {"accept-encoding"})
+        self.assertEqual(sent["Accept-Encoding"], "identity")
+        self.assertEqual(sent["User-Agent"], "test")
 
     def test_userinfo_and_scheme_refused(self):
         transport, _seen = self.transport(FakeConnection())

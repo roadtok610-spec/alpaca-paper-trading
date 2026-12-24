@@ -272,24 +272,47 @@ class NoFollowTransport(Transport):
         return _PinnedHTTPConnection(host, ip, port, timeout)
 
     def get(self, url, headers, timeout):
-        parts = urllib.parse.urlparse(url)
-        if parts.scheme not in ("http", "https") \
-                or not parts.hostname:
+        try:
+            parts = urllib.parse.urlparse(url)
+            hostname = parts.hostname
+            explicit_port = parts.port
+        except ValueError:
+            # Malformed URL/port (e.g. out-of-range port raises
+            # bare ValueError from parts.port): named refusal,
+            # never an uncaught crash (Data BLOCK on #300).
+            raise FetchError(
+                "refusing malformed URL %r" % (url,),
+                reason="invalid_url")
+        if parts.scheme not in ("http", "https") or not hostname:
             raise FetchError(
                 "refusing non-http(s) URL %r" % (url,),
                 reason="invalid_url")
         if parts.username or parts.password:
             raise FetchError(
                 "refusing URL with userinfo for host %s"
-                % parts.hostname, reason="invalid_url")
-        host = parts.hostname
-        port = parts.port or (443 if parts.scheme == "https"
-                              else 80)
+                % hostname, reason="invalid_url")
+        host = hostname
+        # Scheme-default ports only (Primary ruling on #300):
+        # survivor URLs come from feed content, and arbitrary
+        # public IP:port GETs would make this a port-probe of
+        # third-party hosts. An explicit default port is fine;
+        # any other port is refused before DNS or fetch. A
+        # future source needing one gets a recorded exception.
+        port = 443 if parts.scheme == "https" else 80
+        if explicit_port is not None and explicit_port != port:
+            raise FetchError(
+                "refusing non-default port %d for %s URL %r"
+                % (explicit_port, parts.scheme, url),
+                reason="invalid_url")
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
-        request_headers = dict(headers or {})
-        request_headers.setdefault("Accept-Encoding", "identity")
+        # Caller headers may not override Host or the identity
+        # encoding the size cap relies on (Data nit on #300).
+        request_headers = {
+            key: value for key, value in (headers or {}).items()
+            if key.lower() not in ("host", "accept-encoding")}
+        request_headers["Accept-Encoding"] = "identity"
         request_headers.setdefault("Connection", "close")
         last_error = None
         for ip in self._checked_ips(host, port):
