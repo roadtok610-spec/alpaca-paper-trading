@@ -31,6 +31,7 @@ from pipeline.ingest.triage_actions import (  # noqa: E402
 )
 from pipeline.ingest.writer import (  # noqa: E402
     NullWriter,
+    R2WriteError,
     WritePathUnavailable,
 )
 
@@ -410,6 +411,181 @@ class NoFollowTransportTestCase(unittest.TestCase):
                     "file:///etc/passwd"):
             with self.assertRaises(FetchError, msg=url):
                 transport.get(url, {}, 10)
+
+
+class CurationCliGateTestCase(unittest.TestCase):
+    """CURATION_WRITES_ENABLED gates curation independently of
+    ingest's PIPELINE_WRITES_ENABLED (which stays absent)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        seed_store(self.tmp.name)
+        self.report = os.path.join(self.tmp.name, "report.json")
+
+    def run_cli(self, argv, env):
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("sys.stdout"):
+                code = main(argv + ["--report", self.report])
+        with open(self.report, encoding="utf-8") as fh:
+            return code, json.load(fh)
+
+    def argv(self, mode):
+        return ["--run-id", "run-1", "--date", "2026-12-24",
+                "--reject-ids", "a1,a2,a3", "--survivor-ids", "",
+                "--mode", mode]
+
+    def test_write_without_curation_variable_fails_closed(self):
+        # Ingest's variable set does not enable curation.
+        code, report = self.run_cli(self.argv("write"), {
+            "PIPELINE_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"], "writes_not_enabled")
+        self.assertIn("CURATION_WRITES_ENABLED", report["detail"])
+        self.assertEqual(report["writes_attempted"], 0)
+
+    def test_dry_run_with_curation_variable_still_no_store(self):
+        # Secrets are wired only for write+enabled; a dry-run
+        # dispatch holds no credentials and cannot read R2.
+        code, report = self.run_cli(self.argv("dry-run"), {
+            "CURATION_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"],
+                         "r2_store_unavailable_phase3")
+        self.assertEqual(report["writes_attempted"], 0)
+
+    def test_write_enabled_missing_r2_config_fails_closed(self):
+        code, report = self.run_cli(self.argv("write"), {
+            "CURATION_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"], "WritePathUnavailable")
+        self.assertEqual(report["writes_attempted"], 0)
+
+    def test_write_enabled_constructs_store_writer_guard(self):
+        class FakeWriter(NullWriter):
+            is_real_r2_writer = True
+
+            def __init__(self, caps):
+                super().__init__(caps=caps)
+                self.attempts = 0
+                self.keys = []
+
+            @property
+            def writes_attempted(self):
+                return self.attempts
+
+            def put(self, key, body, content_type=None):
+                self.attempts += 1
+                self.keys.append(key)
+                return {"key": key, "size": len(body)}
+
+        class ClearGuard:
+            def kill_switch_tripped(self):
+                return False
+
+        calls = []
+
+        def fake_writer(mode, enabled, caps=None):
+            calls.append(("writer", mode, enabled))
+            return FakeWriter(caps)
+
+        def fake_store(mode, enabled, caps=None):
+            calls.append(("store", mode, enabled))
+            return LocalDirectoryStore(self.tmp.name)
+
+        def fake_guard(mode, enabled, caps=None):
+            calls.append(("guard", mode, enabled))
+            return ClearGuard()
+
+        with mock.patch.object(triage_actions, "make_writer",
+                               fake_writer), \
+                mock.patch.object(triage_actions, "make_r2_store",
+                                  fake_store), \
+                mock.patch.object(
+                    triage_actions, "make_kill_switch_guard",
+                    fake_guard):
+            code, report = self.run_cli(self.argv("write"), {
+                "CURATION_WRITES_ENABLED": "yes"})
+        self.assertEqual(code, 0)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 1)
+        self.assertEqual(calls, [("writer", "write", True),
+                                 ("store", "write", True),
+                                 ("guard", "write", True)])
+
+    def test_kill_switch_tripped_cli_fails_before_store(self):
+        class FakeWriter(NullWriter):
+            is_real_r2_writer = True
+
+        class TrippedGuard:
+            def kill_switch_tripped(self):
+                return True
+
+        class ExplodingStore:
+            def list_page(self, prefix, token=None):
+                raise AssertionError("store must not be read")
+
+            def get_object(self, key):
+                raise AssertionError("store must not be read")
+
+            def delete_object(self, key):
+                raise AssertionError("store must not be read")
+
+        with mock.patch.object(
+                triage_actions, "make_writer",
+                lambda mode, enabled, caps=None:
+                FakeWriter(caps=caps)), \
+                mock.patch.object(
+                    triage_actions, "make_r2_store",
+                    lambda mode, enabled, caps=None:
+                    ExplodingStore()), \
+                mock.patch.object(
+                    triage_actions, "make_kill_switch_guard",
+                    lambda mode, enabled, caps=None:
+                    TrippedGuard()):
+            code, report = self.run_cli(self.argv("write"), {
+                "CURATION_WRITES_ENABLED": "1"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"], "kill_switch_tripped")
+        self.assertEqual(report["writes_attempted"], 0)
+
+
+    def test_r2_write_failure_emits_counted_report(self):
+        # Real writer constructed, reject-log Put fails: the
+        # CLI report carries the actual attempt, no traceback.
+        class FailingWriter(NullWriter):
+            is_real_r2_writer = True
+
+            @property
+            def writes_attempted(self):
+                return 1
+
+            def put(self, key, body, content_type=None):
+                raise R2WriteError(
+                    "R2 Put %r returned HTTP 500" % key,
+                    reason="r2_http_500", status=500)
+
+        class ClearGuard:
+            def kill_switch_tripped(self):
+                return False
+
+        with mock.patch.object(
+                triage_actions, "make_writer",
+                lambda mode, enabled, caps=None:
+                FailingWriter(caps=caps)), \
+                mock.patch.object(
+                    triage_actions, "make_r2_store",
+                    lambda mode, enabled, caps=None:
+                    LocalDirectoryStore(self.tmp.name)), \
+                mock.patch.object(
+                    triage_actions, "make_kill_switch_guard",
+                    lambda mode, enabled, caps=None:
+                    ClearGuard()):
+            code, report = self.run_cli(self.argv("write"), {
+                "CURATION_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"], "r2_http_500")
+        self.assertEqual(report["writes_attempted"], 1)
 
 
 if __name__ == "__main__":

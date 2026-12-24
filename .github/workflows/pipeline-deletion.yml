@@ -10,13 +10,18 @@ name: Pipeline body deletion (dormant, manual dispatch)
 #
 # Dormant by construction: workflow_dispatch only, no schedule
 # or push trigger (scheduling the weekend purge is a later
-# Ben-gated step), no repo secrets referenced, dry-run by
-# default. There is no real R2 store adapter in ingest yet
-# (dormancy tests pin that; enabling R2 reads/deletes with
-# secrets is Ben's Phase 3 gate), so a dispatch today validates
-# its inputs and then fails closed with
-# r2_store_unavailable_phase3 -- nothing read or deleted. The
-# adapter lands with the Phase 3 canary PR. The TTL failsafe
+# Ben-gated step), dry-run by default. The real R2 store
+# adapter exists (writer.R2Store) behind curation's own enable
+# variable CURATION_WRITES_ENABLED -- separate from ingest's
+# PIPELINE_WRITES_ENABLED, which stays deleted/absent so ingest
+# remains off while curation can enable independently. R2
+# secrets reach the deletion step only when mode=write AND
+# CURATION_WRITES_ENABLED is truthy, exactly like ingest, so
+# dry-run/disabled dispatches receive no credentials and the
+# CLI fails closed (r2_store_unavailable_phase3 dry-run,
+# writes_not_enabled write-with-variable-off) -- nothing read
+# or deleted. The variable stays unset until Ben's curation
+# go-ahead; dormancy tests pin this wiring. The TTL failsafe
 # sweep is not wired: its length is unruled (section 10).
 # Inputs reach the CLI through env, never interpolated into the
 # shell script, so an ID list cannot inject shell.
@@ -45,7 +50,7 @@ name: Pipeline body deletion (dormant, manual dispatch)
         default: ""
         type: string
       mode:
-        description: "Run mode. Dry-run deletes nothing; write is blocked until the write switches exist."
+        description: "Run mode. Dry-run deletes nothing and holds no R2 credentials; write also requires the CURATION_WRITES_ENABLED repo variable (Ben gate)."
         required: true
         default: "dry-run"
         type: choice
@@ -70,9 +75,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Body deletion (dry run)
+      - name: Body deletion (dry-run default)
         env:
-          PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+          CURATION_WRITES_ENABLED: ${{ vars.CURATION_WRITES_ENABLED }}
+          # Write credentials only when BOTH gates are on; the
+          # truthy set matches the CLI's env check.
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
           DELETION_OPERATION: ${{ inputs.operation }}
           DELETION_RUN_ID: ${{ inputs.run_id }}
           DELETION_DATE: ${{ inputs.date }}

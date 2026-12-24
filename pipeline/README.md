@@ -241,10 +241,10 @@ terms reading).
   (workflow_dispatch inputs, manifest/normalized reads,
   dry-run log/body generation), then delete-on-reject +
   weekend purge dispatch. That sequence is now built, and the
-  real R2 writer and kill-switch flag read exist behind both
-  write gates; what remains is the general R2 store adapter
-  (manifest/normalized reads + deletes) + the canary itself.
-  Enabling any R2 write stays Ben's Phase 3 call.
+  real R2 writer, kill-switch flag read, and the general R2
+  store adapter (manifest/normalized reads + deletes) exist
+  behind their gates; what remains is enablement itself.
+  Enabling any R2 write stays Ben's call, per surface (below).
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/survivor ID lists (inputs
@@ -256,12 +256,20 @@ terms reading).
   ledger (listing pages Class A, object reads Class B, log +
   body Puts). The store is an injected protocol
   (get/list/delete, `delete_object` idempotent-absent per the
-  deletion contract) with only a local-directory implementation
-  for fixtures/dev: the real R2 writer exists behind both
-  write gates, but no R2 store adapter or secrets are wired
-  into this workflow, so a dispatch today validates inputs
-  then fails closed `r2_store_unavailable_phase3` — the store
-  adapter lands with the Phase 3 canary under Ben's go-ahead. The
+  deletion contract): `writer.R2Store` on the gated real path,
+  a local-directory implementation for fixtures/dev. Curation
+  gates on its own `CURATION_WRITES_ENABLED` variable —
+  separate from ingest's `PIPELINE_WRITES_ENABLED`, which stays
+  deleted/absent so the surfaces enable independently — and
+  the workflow wires R2 secrets only for mode=write with that
+  variable truthy, exactly like ingest. Dry-run dispatches
+  hold no credentials and fail closed
+  `r2_store_unavailable_phase3` (the manifest cannot be read
+  without them); write with the variable off fails
+  `writes_not_enabled`. With both gates on, store + writer +
+  kill-switch guard share one caps ledger and the guard is
+  read before any store read. The variable stays unset until
+  Ben's curation go-ahead. The
   scraper's transport is `fetcher.NoFollowTransport`: never
   follows redirects (per-hop robots checks stay in the core),
   resolves DNS and refuses any non-public answer before
@@ -317,11 +325,16 @@ terms reading).
   snapshot, verify by re-listing; scheduling it is a later
   Ben-gated step, the workflow is dispatch-only. The TTL sweep
   is not wired (length unruled, §10). Same dormancy shape as
-  triage: no R2 adapter or secrets, a workflow dispatch
-  validates inputs then fails closed
-  `r2_store_unavailable_phase3`; real deletes only against the
-  local-directory store (fixtures/dev, write mode + writes
-  switch) or a future Phase 3 R2 store. Decision-record reads
+  triage: `CURATION_WRITES_ENABLED` gates the real R2 store,
+  secrets reach the step only for mode=write with it truthy,
+  dry-run fails closed `r2_store_unavailable_phase3`, write
+  with it off fails `writes_not_enabled`, and the kill-switch
+  guard is read before any listing/read/delete on the real
+  path; real deletes only against the local-directory store
+  (fixtures/dev, write mode + curation switch) or the gated
+  R2 store. Failure reports carry `unrequested_reject_ids` —
+  the enumerated list after enumeration, `null` before it
+  (QA observation from PR #301). Decision-record reads
   are Class B, listing pages Class A on one caps ledger, deletes
   free and reported as `deletes_attempted` beside
   `writes_attempted: 0`.
@@ -362,12 +375,22 @@ terms reading).
 - `writer.py` — null writer/guard + gated factories + real
   Cloudflare R2 writer (S3-compatible PutObject, stdlib SigV4,
   Standard storage class only, no retries, caps reserved before
-  any request) and real kill-switch guard (one signed GET of
+  any request), real kill-switch guard (one signed GET of
   `control/kill-switch.json`, Class B reserved before request,
-  fail-closed semantics). Constructed only with both write gates
-  on; missing/invalid R2 config fails closed. Offline tests with
-  a fake transport in `tests/test_ingest_r2_writer.py` and
-  `tests/test_ingest_r2_kill_switch.py`.
+  fail-closed semantics), and the real R2 store adapter
+  (`R2Store`: signed GetObject/ListObjectsV2/DeleteObject on
+  the same client machinery, delete idempotent-absent,
+  listings fail loud when completeness cannot be proven,
+  response bodies bounded; caps stay on the caller's ledger).
+  Constructed only with both write gates on (which variable
+  feeds the enable gate is the caller's surface: ingest
+  `PIPELINE_WRITES_ENABLED`, curation
+  `CURATION_WRITES_ENABLED`); missing/invalid R2 config fails
+  closed. R2 credential names and R2 network access live only
+  in this module (dormancy tests pin that). Offline tests with
+  fake transports in `tests/test_ingest_r2_writer.py`,
+  `tests/test_ingest_r2_kill_switch.py`, and
+  `tests/test_ingest_r2_store.py`.
 - `run.py` / `main.py` — one run end to end; CLI entry
   `python3 -m pipeline.ingest.main` (dry-run default).
 - `shadow.py` — Phase 2 shadow-day guard (PR S; Ben's go-ahead

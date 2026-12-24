@@ -33,6 +33,28 @@ Building this writer does not enable anything: the repo variable
 stays unset and the canary still needs Ben's explicit Phase 3
 go-ahead, including the Google terms reading for storing Google
 News-derived records in R2 (phase3-canary-switch-runbook.md).
+
+The same gated client also backs :class:`R2Store`, the real
+store adapter behind the curation dispatches (headline triage
+and body deletion, Primary assignment Dec 24, 2026): signed
+GetObject / ListObjectsV2 / DeleteObject over the identical
+SigV4/transport/config machinery -- one R2 client, not a second
+one. It lives in this module deliberately, so the dormancy
+invariants keep holding: R2 credential env names and R2 network
+access exist only here. The store satisfies the protocol the
+triage/deletion cores already expect (``get_object`` /
+``list_page`` / ``delete_object``, delete idempotent-success for
+an absent key). Caps are NOT reserved inside the store: callers
+reserve before each request on the shared ledger (listing page
+= Class A, object read = Class B, deletes free), exactly as
+they did against the local-directory store, so nothing is
+double-counted. Construction is gated by
+:func:`make_r2_store`: either gate off refuses, so a store
+object can never exist in a dry-run/disabled dispatch. Which
+repo variable feeds ``writes_enabled`` is the caller's surface
+decision (ingest: ``PIPELINE_WRITES_ENABLED``; curation:
+``CURATION_WRITES_ENABLED``, so the surfaces enable
+independently and ingest stays off while curation is on).
 """
 import hashlib
 import hmac
@@ -42,6 +64,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from .caps import CapCounter
@@ -53,6 +76,16 @@ SERVICE = "s3"
 DEFAULT_TIMEOUT_SECONDS = 30
 KILL_SWITCH_KEY = "control/kill-switch.json"
 MAX_KILL_SWITCH_BYTES = 16384
+# Bound on one R2 response body. A normalized batch is written
+# under the 50 MB/run cap, a 1,000-key listing page and a
+# manifest are far smaller, and bodies are never read back
+# through the store (listed/deleted only), so 64 MiB is above
+# every legitimate response while still refusing an unbounded
+# read. The transport reads one byte past the bound and fails
+# closed rather than returning a truncated body a caller could
+# mistake for a complete object/listing.
+MAX_R2_RESPONSE_BYTES = 64 * 1024 * 1024
+LIST_PAGE_KEYS = 1000
 
 _ACCOUNT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
@@ -75,6 +108,32 @@ class R2WriteError(Exception):
     """
 
     def __init__(self, message, reason="r2_write_failed", status=None):
+        super().__init__(message)
+        self.reason = reason
+        self.status = status
+
+
+class StoreObjectAbsent(Exception):
+    """get_object for a key that is not in the store.
+
+    Defined here (the store adapter's module) and re-exported
+    by triage_actions, so local and real stores raise the one
+    type the triage/deletion cores catch.
+    """
+
+
+class R2StoreError(Exception):
+    """A real R2 store request failed or returned unusable data.
+
+    ``reason`` is machine-readable (``r2_http_<status>``,
+    ``r2_transport_error``, ``r2_store_malformed``,
+    ``r2_invalid_key`` / ``r2_invalid_prefix``). Messages name
+    the key/prefix and status only; credentials and the
+    Authorization header never appear here.
+    """
+
+    def __init__(self, message, reason="r2_store_failed",
+                 status=None):
         super().__init__(message)
         self.reason = reason
         self.status = status
@@ -117,11 +176,25 @@ class UrllibR2Transport:
 
     Transport contract: ``transport(method, url, headers, body,
     timeout) -> (status, headers_dict, response_body_bytes)``;
-    ``body`` is bytes for PUT and None for GET. HTTP error
-    statuses are returned, not raised; only transport failures
-    raise. Redirects are not followed (a 3xx comes back as a
-    status and callers treat it as failure/tripped).
+    ``body`` is bytes for PUT and None for GET/DELETE. HTTP
+    error statuses are returned, not raised; only transport
+    failures raise. Redirects are not followed (a 3xx comes
+    back as a status and callers treat it as failure/tripped).
+    Response bodies are bounded by ``MAX_R2_RESPONSE_BYTES``:
+    one byte past the bound raises instead of returning a
+    truncated body (fail closed for writer, guard, and store
+    alike; the kill-switch guard already treats any transport
+    exception as tripped).
     """
+
+    @staticmethod
+    def _read_bounded(stream):
+        body = stream.read(MAX_R2_RESPONSE_BYTES + 1)
+        if len(body) > MAX_R2_RESPONSE_BYTES:
+            raise ValueError(
+                "R2 response exceeds %d bytes; refusing a "
+                "truncated read" % MAX_R2_RESPONSE_BYTES)
+        return body
 
     def __call__(self, method, url, headers, body, timeout):
         request = urllib.request.Request(
@@ -130,10 +203,10 @@ class UrllibR2Transport:
         try:
             with opener.open(request, timeout=timeout) as resp:
                 return (resp.status, dict(resp.headers.items()),
-                        resp.read(65536))
+                        self._read_bounded(resp))
         except urllib.error.HTTPError as exc:
             return (exc.code, dict(exc.headers.items()),
-                    exc.read(65536) if exc.fp else b"")
+                    self._read_bounded(exc) if exc.fp else b"")
 
 
 def _validate_account_id(account_id):
@@ -194,6 +267,60 @@ def _validate_key(key):
         for segment in segments)
 
 
+def _validate_prefix(prefix):
+    """Return ``prefix`` or raise R2StoreError.
+
+    Listing prefixes are pipeline-generated (``manifests/``,
+    ``normalized/...``, ``curated/<date>/<run-id>/``,
+    ``bodies/``): non-empty, no leading slash, no empty/dot/
+    dot-dot segments except the trailing empty segment of a
+    ``.../`` prefix, no control characters. Refused, never
+    sanitised into a different prefix (which would list -- and
+    for the purge, delete -- a different set of objects).
+    """
+    if not isinstance(prefix, str) or not prefix:
+        raise R2StoreError(
+            "R2 list prefix must be a non-empty string, got %r"
+            % (prefix,), reason="r2_invalid_prefix")
+    if prefix.startswith("/"):
+        raise R2StoreError(
+            "R2 list prefix %r must not start with '/'"
+            % (prefix,), reason="r2_invalid_prefix")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in prefix):
+        raise R2StoreError(
+            "R2 list prefix contains control characters",
+            reason="r2_invalid_prefix")
+    segments = prefix.split("/")
+    if segments and segments[-1] == "":
+        segments = segments[:-1]
+    if not segments:
+        raise R2StoreError(
+            "R2 list prefix %r names no prefix" % (prefix,),
+            reason="r2_invalid_prefix")
+    for segment in segments:
+        if segment in ("", ".", ".."):
+            raise R2StoreError(
+                "R2 list prefix %r has an empty or dot segment"
+                % (prefix,), reason="r2_invalid_prefix")
+    return prefix
+
+
+def _canonical_query(params):
+    """SigV4 canonical query string for ``params`` (dict).
+
+    Names/values are URI-encoded with only the unreserved set
+    left bare (so a continuation token's ``/``/``+``/``=`` are
+    encoded), then sorted by encoded name, per the SigV4 spec.
+    The same string goes in the URL, so what is signed is
+    exactly what is sent.
+    """
+    pairs = sorted(
+        (urllib.parse.quote(str(name), safe="-_.~"),
+         urllib.parse.quote(str(value), safe="-_.~"))
+        for name, value in params.items())
+    return "&".join("%s=%s" % pair for pair in pairs)
+
+
 def _hmac(key, message):
     return hmac.new(key, message.encode("utf-8"),
                     hashlib.sha256).digest()
@@ -235,8 +362,8 @@ class _R2Client:
             now = now.replace(tzinfo=timezone.utc)
         return now.astimezone(timezone.utc)
 
-    def _signed_headers(self, method, encoded_key, body,
-                        extra_headers=None):
+    def _signed_headers(self, method, encoded_path, body,
+                        extra_headers=None, canonical_query=""):
         payload_hash = hashlib.sha256(body).hexdigest()
         now = self._now()
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
@@ -254,8 +381,8 @@ class _R2Client:
             for name in signed_names)
         canonical_request = "\n".join([
             method,
-            "/%s/%s" % (self.bucket, encoded_key),
-            "",
+            encoded_path,
+            canonical_query,
             canonical_headers,
             ";".join(signed_names),
             payload_hash,
@@ -284,13 +411,28 @@ class _R2Client:
                ";".join(signed_names), signature))
         return headers
 
-    def _request(self, method, key, body, extra_headers=None):
-        """One signed request; caller reserves caps first."""
-        encoded_key = _validate_key(key)
+    def _request(self, method, key, body, extra_headers=None,
+                 query_params=None):
+        """One signed request; caller reserves caps first.
+
+        ``key=None`` is the bucket-level request (ListObjectsV2);
+        ``query_params`` are signed in canonical form and sent
+        verbatim. With no query params the signed canonical
+        request is byte-identical to the original Put/Get form.
+        """
+        if key is None:
+            encoded_path = "/%s" % self.bucket
+        else:
+            encoded_path = "/%s/%s" % (
+                self.bucket, _validate_key(key))
+        canonical_query = _canonical_query(query_params) \
+            if query_params else ""
         headers = self._signed_headers(
-            method, encoded_key, body or b"", extra_headers)
-        url = "https://%s/%s/%s" % (
-            self._host, self.bucket, encoded_key)
+            method, encoded_path, body or b"", extra_headers,
+            canonical_query=canonical_query)
+        url = "https://%s%s" % (self._host, encoded_path)
+        if canonical_query:
+            url += "?" + canonical_query
         return self._transport(
             method, url, headers, body, self.timeout)
 
@@ -539,3 +681,239 @@ def make_kill_switch_guard(mode, writes_enabled, caps=None,
             **_config_from_environ(environ))
     except WritePathUnavailable:
         return _UnavailableKillSwitchGuard(caps=caps)
+
+
+def _local_name(tag):
+    """XML element local name, namespace-agnostic."""
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _child_text(element, name):
+    for child in element:
+        if _local_name(child.tag) == name:
+            return child.text
+    return None
+
+
+class R2Store(_R2Client):
+    """Real Cloudflare R2 store (S3-compatible Get/List/Delete).
+
+    The store protocol the triage/deletion cores expect:
+
+    - ``get_object(key) -> bytes``; an absent key (404) raises
+      :class:`StoreObjectAbsent`, any other failure raises
+      :class:`R2StoreError` -- a missing manifest/batch/record
+      is loud, never an empty guess.
+    - ``list_page(prefix, continuation_token=None) ->
+      {"objects": [{"key", "size"?, "last_modified"?}],
+       "continuation_token": str | None}`` via ListObjectsV2
+      (``max-keys=1000``). A truncated page without a
+      continuation token, a token on an untruncated page, a
+      key outside the prefix, or unparseable XML all fail
+      loud: a listing that cannot prove completeness must
+      never be presented as complete (the purge deletes from
+      its snapshot). ``last_modified`` is an aware datetime
+      when R2 reports a parseable one, else omitted (the TTL
+      core keeps and flags such bodies, never guesses).
+    - ``delete_object(key)``: S3/R2 DeleteObject is
+      idempotent-success for an absent key (204 either way),
+      which is the pinned contract; absence is proven by the
+      caller's verification listing, never inferred here.
+      Any non-2xx raises.
+
+    Caps are the caller's ledger (see module docstring): this
+    class reserves nothing, so reserve-before-request stays in
+    exactly one place per operation. No retries: each retry
+    would be another billed attempt; a failed dispatch is
+    re-dispatched by Data. ``transport``/``clock`` are test
+    seams; production uses :class:`UrllibR2Transport`.
+    """
+
+    is_real_r2_store = True
+
+    def __repr__(self):
+        return "R2Store(bucket=%r)" % (self.bucket,)
+
+    def _call(self, method, key, query_params=None):
+        """One signed store request; returns (status, body)."""
+        try:
+            status, _headers, body = self._request(
+                method, key, None, query_params=query_params)
+        except R2StoreError:
+            raise
+        except R2WriteError as exc:
+            # Key validation shares the writer's checker; the
+            # store surface reports it in store terms.
+            raise R2StoreError(str(exc), reason=exc.reason) \
+                from None
+        except Exception as exc:
+            # Name the failure class only: transport exception
+            # text could echo request material.
+            raise R2StoreError(
+                "R2 %s %r failed in transport (%s)"
+                % (method, key, type(exc).__name__),
+                reason="r2_transport_error") from None
+        if not isinstance(status, int) or isinstance(status, bool):
+            raise R2StoreError(
+                "R2 %s %r returned a non-integer status %r"
+                % (method, key, status),
+                reason="r2_transport_error")
+        if isinstance(body, (bytearray, memoryview)):
+            body = bytes(body)
+        if body is None:
+            body = b""
+        if not isinstance(body, bytes):
+            raise R2StoreError(
+                "R2 %s %r returned a non-bytes body"
+                % (method, key), reason="r2_store_malformed")
+        if len(body) > MAX_R2_RESPONSE_BYTES:
+            raise R2StoreError(
+                "R2 %s %r response exceeds %d bytes; refusing "
+                "a possibly truncated body"
+                % (method, key, MAX_R2_RESPONSE_BYTES),
+                reason="r2_store_malformed")
+        return status, body
+
+    def get_object(self, key):
+        status, body = self._call("GET", key)
+        if status == 404:
+            raise StoreObjectAbsent(key)
+        if status != 200:
+            raise R2StoreError(
+                "R2 Get %r returned HTTP %d" % (key, status),
+                reason="r2_http_%d" % status, status=status)
+        return body
+
+    def list_page(self, prefix, continuation_token=None):
+        _validate_prefix(prefix)
+        if continuation_token is not None and (
+                not isinstance(continuation_token, str)
+                or not continuation_token
+                or any(ord(ch) < 32 or ord(ch) == 127
+                       for ch in continuation_token)):
+            raise R2StoreError(
+                "continuation token for prefix %r is not usable"
+                % (prefix,), reason="r2_invalid_prefix")
+        params = {
+            "list-type": "2",
+            "max-keys": str(LIST_PAGE_KEYS),
+            "prefix": prefix,
+        }
+        if continuation_token:
+            params["continuation-token"] = continuation_token
+        status, body = self._call("GET", None, query_params=params)
+        if status != 200:
+            raise R2StoreError(
+                "R2 List %r returned HTTP %d" % (prefix, status),
+                reason="r2_http_%d" % status, status=status)
+        return self._parse_list_page(prefix, body)
+
+    @staticmethod
+    def _parse_list_page(prefix, body):
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError as exc:
+            raise R2StoreError(
+                "R2 List %r returned unparseable XML (%s); "
+                "completeness cannot be proven"
+                % (prefix, type(exc).__name__),
+                reason="r2_store_malformed") from None
+        if _local_name(root.tag) != "ListBucketResult":
+            raise R2StoreError(
+                "R2 List %r returned %r, not a ListBucketResult; "
+                "completeness cannot be proven"
+                % (prefix, _local_name(root.tag)),
+                reason="r2_store_malformed")
+        truncated_text = _child_text(root, "IsTruncated")
+        if truncated_text not in ("true", "false"):
+            raise R2StoreError(
+                "R2 List %r IsTruncated is %r, not true/false; "
+                "completeness cannot be proven"
+                % (prefix, truncated_text),
+                reason="r2_store_malformed")
+        truncated = truncated_text == "true"
+        token = _child_text(root, "NextContinuationToken")
+        if truncated and not token:
+            raise R2StoreError(
+                "R2 List %r is truncated with no continuation "
+                "token; completeness cannot be proven"
+                % (prefix,), reason="r2_store_malformed")
+        if not truncated and token:
+            raise R2StoreError(
+                "R2 List %r carries a continuation token on an "
+                "untruncated page; refusing an ambiguous "
+                "listing" % (prefix,),
+                reason="r2_store_malformed")
+        objects = []
+        for contents in root:
+            if _local_name(contents.tag) != "Contents":
+                continue
+            key = _child_text(contents, "Key")
+            if not isinstance(key, str) \
+                    or not key.startswith(prefix):
+                raise R2StoreError(
+                    "R2 List %r contains key %r outside the "
+                    "prefix; refusing to act on it"
+                    % (prefix, key), reason="r2_store_malformed")
+            obj = {"key": key}
+            size_text = _child_text(contents, "Size")
+            if size_text is not None:
+                try:
+                    size = int(size_text)
+                except ValueError:
+                    size = -1
+                if size < 0:
+                    raise R2StoreError(
+                        "R2 List %r key %r has unusable Size %r"
+                        % (prefix, key, size_text),
+                        reason="r2_store_malformed")
+                obj["size"] = size
+            modified_text = _child_text(contents, "LastModified")
+            if modified_text:
+                try:
+                    modified = datetime.fromisoformat(
+                        modified_text.replace("Z", "+00:00"))
+                except ValueError:
+                    modified = None
+                if modified is not None \
+                        and modified.tzinfo is not None:
+                    obj["last_modified"] = modified
+            objects.append(obj)
+        return {
+            "objects": objects,
+            "continuation_token": token if truncated else None,
+        }
+
+    def delete_object(self, key):
+        status, _body = self._call("DELETE", key)
+        if status < 200 or status >= 300:
+            raise R2StoreError(
+                "R2 Delete %r returned HTTP %d" % (key, status),
+                reason="r2_http_%d" % status, status=status)
+        return {"key": key, "deleted": True}
+
+
+def make_r2_store(mode, writes_enabled, caps=None, environ=None,
+                  transport=None, clock=None):
+    """Return the real R2 store for a two-gate curation run.
+
+    Unlike the writer factory there is no null store: reading
+    a manifest or listing bodies cannot be faked by recording
+    would-be operations, so either gate off raises
+    :class:`WritePathUnavailable` and the caller fails closed
+    (the dispatch CLIs map gates-off to their named dormant
+    reasons before constructing anything; this factory is the
+    backstop). Both gates on with missing/invalid config also
+    fails closed. ``caps`` is accepted for symmetry with the
+    writer/guard factories and shared-ledger call sites; the
+    store itself reserves nothing (callers reserve).
+    """
+    _check_mode(mode)
+    if mode != "write" or not writes_enabled:
+        raise WritePathUnavailable(
+            "real R2 store requires mode=write and the surface "
+            "enable variable; refusing to construct it with a "
+            "gate off")
+    return R2Store(
+        caps=caps, transport=transport, clock=clock,
+        **_config_from_environ(environ))
