@@ -3,13 +3,14 @@
 Offline only: fake no-follow transport, null writer, dry-run.
 Nothing here touches the network or R2.
 """
+import os
 import unittest
 from datetime import datetime, timezone
 
 from pipeline.ingest.caps import CapCounter, CapExceeded
 from pipeline.ingest.scraper import (
-    EXTRACTOR_VERSION, ScraperError, body_key, extract_body,
-    parse_robots, scrape_budget, scrape_survivors)
+    EXTRACTOR_VERSION, MIN_BODY_CHARS, ScraperError, body_key,
+    extract_body, parse_robots, scrape_budget, scrape_survivors)
 from pipeline.ingest.writer import NullWriter, WritePathUnavailable
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
@@ -603,6 +604,88 @@ class ScrapeRunTestCase(unittest.TestCase):
         self.assertTrue(report["complete"])
         self.assertEqual(report["article_fetches"], 2)
         self.assertEqual(report["writes_attempted"], 0)
+
+
+
+class RealArticleFixtureTestCase(unittest.TestCase):
+    """Ben-directed live-candidate test (2026-12-24, via Primary).
+
+    The fixture is a real downloaded earnings/guidance article --
+    Micron's Q1 FY2027 Exhibit 99.1 press release from SEC EDGAR --
+    not synthetic markup. Provenance (source URL, fetched date,
+    redistribution basis) is recorded in the fixture's README
+    sidecar. Offline only: the file is read from disk and the
+    scrape run uses the fake transport; nothing touches the
+    network or R2.
+
+    This fixture is also the regression test for a real parser
+    gap it exposed: the release lays text out in divs and table
+    cells with no p/h/li at all, and the v1 paragraph-only
+    extractor returned an empty body for it. div/td/th are block
+    tags from body-extractor/v2.
+    """
+
+    FIXTURE = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "fixtures",
+        "real-article-micron-q1-fy2027-earnings.htm")
+    SOURCE_URL = (
+        "https://www.sec.gov/Archives/edgar/data/723125/"
+        "000072312526000042/a2027q1ex991-pressrelease.htm")
+
+    @classmethod
+    def setUpClass(cls):
+        with open(cls.FIXTURE, "rb") as handle:
+            cls.html_bytes = handle.read()
+        cls.html = cls.html_bytes.decode("utf-8", errors="replace")
+
+    def test_real_article_extracts_without_error(self):
+        # Ben's bar: parsing a real article throws no errors. The
+        # length/method assertions keep a silent empty parse from
+        # passing that bar.
+        text, method = extract_body(self.html)
+        self.assertIn(method, ("json_ld", "article", "main", "body"))
+        self.assertGreaterEqual(len(text), MIN_BODY_CHARS)
+        self.assertIn("MICRON TECHNOLOGY, INC. REPORTS", text)
+        self.assertIn("guidance", text.lower())
+
+    def test_real_article_scrapes_counted_success_dry_run(self):
+        routes = {
+            "https://www.sec.gov/robots.txt": (
+                200, {}, "User-agent: *\nAllow: /\n"),
+            self.SOURCE_URL: (
+                200, {"Content-Type": "text/html; charset=utf-8"},
+                self.html_bytes),
+        }
+        report = scrape_survivors(
+            [survivor("micron-q1-fy2027", url=self.SOURCE_URL,
+                      outlet="SEC EDGAR (Micron Exhibit 99.1)")],
+            FakeTransport(routes), NullWriter(), now=NOW)
+        self.assertEqual(report["scraped"], 1)
+        self.assertEqual(report["failed"], 0)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["writes_attempted"], 0)
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped")
+        self.assertGreaterEqual(entry["extracted_chars"], MIN_BODY_CHARS)
+
+    def test_div_and_table_cell_layout_extracts(self):
+        # The layout class the fixture exposed, pinned synthetically
+        # so the fix does not depend on one captured page: div and
+        # td/th text is collected exactly once, nested divs do not
+        # duplicate, and skipped furniture stays skipped.
+        html = (
+            "<html><body>"
+            "<nav><div>nav furniture must not appear</div></nav>"
+            "<div><div>Outer lead</div><div>%s</div></div>"
+            "<table><tr><th>Revenue</th><td>$63.61 billion</td></tr>"
+            "</table></body></html>" % LONG)
+        text, method = extract_body(html)
+        self.assertEqual(method, "body")
+        self.assertIn("Outer lead", text)
+        self.assertIn("Revenue", text)
+        self.assertIn("$63.61 billion", text)
+        self.assertNotIn("furniture", text)
+        self.assertEqual(text.count(LONG), 1)
 
 
 if __name__ == "__main__":

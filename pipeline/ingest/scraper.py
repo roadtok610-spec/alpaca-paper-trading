@@ -74,7 +74,7 @@ from html.parser import HTMLParser
 from .caps import CLASS_A_PER_RUN, PUT_PER_RUN, CapExceeded
 from .writer import NullWriter, WritePathUnavailable
 
-EXTRACTOR_VERSION = "body-extractor/v1"
+EXTRACTOR_VERSION = "body-extractor/v2"
 USER_AGENT = "alpaca-paper-trading-news-ingest/1.0"
 # The product token robots.txt groups are matched against.
 ROBOTS_TOKEN = "alpaca-paper-trading-news-ingest"
@@ -245,14 +245,23 @@ def parse_robots(text):
 # Preference order: JSON-LD articleBody when it is at least as long
 # as the DOM extraction (many outlets ship the full text there),
 # else the <article> element, else <main>, else the whole body --
-# collecting paragraph/heading/list/quote text and skipping
+# collecting paragraph/heading/list/quote/div/table-cell text
+# and skipping
 # script/style/nav/header/footer/aside/form furniture.
 
 _SKIP_TAGS = frozenset(
     {"script", "style", "nav", "header", "footer", "aside", "form",
      "noscript", "svg", "button", "select", "textarea"})
+# div/td/th are blocks too (v2): real earnings releases -- the
+# Micron Q1 FY2027 Exhibit 99.1 fixture is the proof -- lay text
+# out in divs and table cells with no p/h/li at all, and a
+# paragraph-only extractor silently returned an empty body for
+# them. Nested divs/cells segment like nested blocks above, so
+# text is kept exactly once; nav/header/footer/aside furniture
+# is still skipped whole via _SKIP_TAGS.
 _BLOCK_TAGS = frozenset(
-    {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre"})
+    {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre",
+     "div", "td", "th"})
 
 
 class _BodyParser(HTMLParser):
