@@ -258,12 +258,29 @@ terms reading).
   decisions only (headline-reject log lines, briefs, body-reject
   records); prior manifests are hash lookup by the decision's own
   run, never proof of curation, so a skipped tick's records
-  resurface. Pure functions, no network/R2/writes; the read
-  surface feeding Data the new-ID list (explicit lookback window,
-  incomplete enumeration fails loud, caps counted by the adapter)
-  is a separate wiring PR (the curation R2 store adapter merged
-  dormant in PR #304; this core adds no wiring to it). Gate on
-  the full pipeline step 3 running.
+  resurface. Pure functions, no network/R2/writes. The wiring is
+  ruled (Primary, Dec 25, 2026, adopting QA's author input) but
+  not yet built — core only on main: enumerate
+  `curated/<date>/` for the current UTC date partition + previous 3
+  UTC dates, exact `(record_id, content_hash)` matches only, and
+  incomplete/truncated enumeration fails loud pre-triage, never a
+  silently shrunk `already_curated` set. A pre-triage dispatch
+  emits a named report/artifact (new-ID list + already_curated
+  count + enumeration page count) that Data consumes before
+  headline triage, with `already_curated` threaded through
+  `triage_actions` validation (disjoint, exact cover) so the
+  completeness arithmetic stays checkable. Enumeration runs on a
+  read-only surface only (read Worker or a dedicated read
+  credential), never the `CURATION_WRITES_ENABLED` write keys;
+  if provisioning that read credential needs a new secret from
+  Ben, that is flagged then, and the wiring codes dormant
+  against the interface + fixtures meanwhile. Pipeline wires it,
+  Data reviews, QA second-checks (QA authored the core, so QA
+  does not wire its own audit surface), sequenced after Data
+  closes the curation canary rerun window (cycle report +
+  `CURATION_WRITES_ENABLED` deleted/dormant verified), alongside
+  QA's `curated/latest` retirement; coordinate rebase order,
+  smaller PR first.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/survivor ID lists (inputs
@@ -391,6 +408,41 @@ terms reading).
   inputs); dry-run/null writer by default, `dry_run=True` refuses
   a writing writer before any fetch, and `dry_run=False` is
   refused unless a real R2 writer is supplied.
+- `gnews_decoder.py` — Google News URL decoder (PR #306, merged
+  Dec 24, 2026). Every Google News survivor URL is an opaque
+  `news.google.com/rss/articles/...` redirect token with no
+  publisher URL embedded, so the scraper robots-checking it
+  scraped 0/16 on the first curation canary. A `news.google.com`
+  survivor is now decoded first, before any robots check, and
+  robots is then checked at the resolved publisher origin,
+  exactly as for a direct publisher link; body provenance
+  records both the Google token URL (`source_url`) and the
+  resolved URL (`decoded_url`). The decoder is a vendored
+  minimal core of SSujitX/google-news-url-decoder v0.2.2 (MIT,
+  Copyright (c) 2024 Sujit Biswas; provenance header + full MIT
+  text in the module) — vendored, not a dependency: stdlib only,
+  injected transport, no new runtime dependency. It reads the
+  signature/timestamp off the article splash page and POSTs one
+  `batchexecute` RPC per survivor; that endpoint is undocumented,
+  and using it is Ben's explicit terms ruling (Dec 24, 2026, via
+  Primary), superseding the direct-outlet-RSS ruling and the
+  earlier mechanism guesses Data BLOCKed after live probes
+  (offline token decode 0/16; the interstitial is the Google
+  News app shell with no publisher link). Decode is
+  per-survivor and sequential so each survivor gets its own
+  counted failure reason — `signature_missing`,
+  `rpc_shape_changed`, `decode_429`, `decode_failed` — never
+  silent and never relabelled `robots_disallowed`; the scrape
+  report carries a decode section (attempted / resolved /
+  failed by reason over survivors only), and 0 resolved is the
+  named `decode_collapse` breakage signal. Throttling backs off
+  5s, then 10s, with a 5s floor between successive survivors'
+  decode starts (elapsed fetch time counts toward the floor);
+  decoder requests are not paced by any publisher's robots
+  Crawl-delay, which applies only at the resolved publisher
+  origin, after decode. Dormant like the rest of the scraper:
+  it runs only inside a dispatched triage run, and writes stay
+  behind the curation gates.
 - `writer.py` — null writer/guard + gated factories + real
   Cloudflare R2 writer (S3-compatible PutObject, stdlib SigV4,
   Standard storage class only, no retries, caps reserved before
@@ -447,7 +499,9 @@ python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-ba
   for agent access to the R2 bucket `paper-alpaca-data` via
   bearer tokens. Agents cannot hold S3 key pairs; the Worker
   reads R2 natively and serves only `raw/`, `normalized/`,
-  `manifests/`, `curated/` (READ_TOKEN). Narrow write routes
+  `manifests/`, `curated/`, `bodies/` (READ_TOKEN; `bodies/`
+  added in PR #306 so scraped survivor bodies are readable
+  through the same allowlist). Narrow write routes
   under `curated/` (WRITE_TOKEN, Data only): create-only PUT
   carries Data's editorial briefs
   (`curated/YYYY-MM-DD/brief.v<N>.json`, corrections increment
