@@ -318,56 +318,30 @@ assert.equal(r.status, 404, "deleted brief no longer readable");
 r = await handle(req(delPath, { method: "DELETE", headers: goodConfirm }), env);
 assert.equal(r.status, 404, "second delete of same key -> 404");
 
-// Latest-brief pointer + versioning convention
-// curated/YYYY-MM-DD/brief.v<N>.json; corrections increment N.
-// Non-convention keys (brief.json above) never count as latest.
+// curated/latest pointer retired (Dec 25, 2026): per-article
+// records under curated/<date>/<run-id>/ are read list-based;
+// there is no single-brief latest route. GET falls through to
+// the curated write-route method check (405), and "latest"
+// stays a reserved suffix so it can never be written as a key.
 r = await handle(req("/v1/curated/latest", { headers: auth }), env);
-assert.equal(r.status, 404, "no convention brief yet -> 404");
-r = await handle(req("/v1/curated/latest"), env);
-assert.equal(r.status, 401, "latest without token -> 401");
-r = await handle(req("/v1/curated/latest",
-  { headers: { authorization: "Bearer write-token" } }), env);
-assert.equal(r.status, 401, "write token does not authorize latest read");
-r = await handle(req("/v1/curated/latest", { method: "HEAD", headers: auth }), env);
-assert.equal(r.status, 405, "HEAD latest -> 405");
-assert.equal(r.headers.get("allow"), "GET");
-
-// Reserved route names are not writable/deletable keys: the
-// routes shadow them (405), and batch items may not use them.
+assert.equal(r.status, 405, "GET curated/latest retired -> 405");
+assert.equal(r.headers.get("allow"), "PUT, DELETE");
 r = await handle(req("/v1/curated/latest",
   { method: "PUT", headers: writeAuth, body: "{}" }), env);
-assert.equal(r.status, 405, "PUT curated/latest is the latest route -> 405");
+assert.equal(r.status, 400, "PUT curated/latest reserved suffix -> 400");
 r = await handle(req("/v1/curated/batch",
   { method: "DELETE", headers: delAuth }), env);
 assert.equal(r.status, 405, "DELETE curated/batch is the batch route -> 405");
 assert.ok(!store.has("curated/latest") && !store.has("curated/batch"),
   "reserved keys never stored");
-
-for (const [path, body] of [
-  ["/v1/curated/2026-12-20/brief.v99.json", '{"day":"20","v":99}'],
-  ["/v1/curated/2026-12-21/brief.v2.json", '{"day":"21","v":2}'],
-  ["/v1/curated/2026-12-21/brief.v10.json", '{"day":"21","v":10}'],
-]) {
-  r = await handle(req(path, { method: "PUT", headers: writeAuth, body }), env);
-  assert.equal(r.status, 201, `seed ${path}`);
-}
-r = await handle(req("/v1/curated/latest", { headers: auth }), env);
-assert.equal(r.status, 200, "latest happy path");
-assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-21/brief.v10.json",
-  "latest = highest numeric version of newest date (v10 > v2, date beats v99)");
-assert.equal(await r.text(), '{"day":"21","v":10}');
-const latestEtag = r.headers.get("etag");
-r = await handle(req("/v1/curated/latest",
-  { headers: { ...auth, "if-none-match": latestEtag } }), env);
-assert.equal(r.status, 304, "latest If-None-Match -> 304");
-assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-21/brief.v10.json");
-
-r = await handle(req("/v1/curated/2026-12-22/brief.v1.json",
-  { method: "PUT", headers: writeAuth, body: '{"day":"22","v":1}' }), env);
-assert.equal(r.status, 201, "seed newer date v1");
-r = await handle(req("/v1/curated/latest", { headers: auth }), env);
-assert.equal(r.headers.get("x-curated-key"), "curated/2026-12-22/brief.v1.json",
-  "newer date wins regardless of version");
+// Batch items may not use reserved names either.
+r = await handle(req("/v1/curated/batch", {
+  method: "PUT",
+  headers: { authorization: "Bearer write-token", "content-type": "application/json" },
+  body: JSON.stringify({ items: [{ key: "latest", body: "{}" }] }),
+}), env);
+assert.equal(r.status, 207, "batch reserved key -> per-item error");
+assert.ok(!store.has("curated/latest"), "batch latest never stored");
 
 // Batch write
 const batchAuth = { authorization: "Bearer write-token", "content-type": "application/json" };

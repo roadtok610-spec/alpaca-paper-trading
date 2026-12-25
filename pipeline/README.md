@@ -503,9 +503,10 @@ python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-ba
   added in PR #306 so scraped survivor bodies are readable
   through the same allowlist). Narrow write routes
   under `curated/` (WRITE_TOKEN, Data only): create-only PUT
-  carries Data's editorial briefs
-  (`curated/YYYY-MM-DD/brief.v<N>.json`, corrections increment
-  N; `GET /v1/curated/latest` resolves the current one), batch
+  carries Data's per-article curated records
+  (`curated/<date>/<run-id>/`, read list-based; the
+  single-brief `curated/latest` pointer was retired
+  Dec 25, 2026), batch
   PUT writes up to 50 objects with per-item results, and
   DELETE (single exact key, If-Match + key-echo confirmation)
   prunes briefs older than ~2 months / undoes mistakes. Deployed

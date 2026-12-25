@@ -19,11 +19,10 @@ const CURATED_CONTENT_TYPES = new Set([
 const MAX_LIST_LIMIT = 1000;
 const MAX_BATCH_ITEMS = 50;
 const MAX_BATCH_BYTES = 4 * 1024 * 1024; // sum of item bodies
-const MAX_LATEST_SCAN_KEYS = 10000; // list pages of 1000; retention keeps us far below
-// Brief versioning convention: curated/YYYY-MM-DD/brief.v<N>.json,
-// corrections increment N (create-only; no conditional overwrite).
-const BRIEF_KEY_RE = /^curated\/(\d{4}-\d{2}-\d{2})\/brief\.v(\d+)\.json$/;
-// Route names under curated/ that are not object keys.
+// Route names under curated/ that are not object keys. "latest"
+// stays reserved after the curated/latest pointer retirement
+// (Dec 25, 2026) so the retired route name can never become a
+// writable object key that readers might mistake for a pointer.
 const RESERVED_CURATED_SUFFIXES = new Set(["latest", "batch"]);
 
 function jsonError(status, code, message, extraHeaders) {
@@ -221,52 +220,6 @@ function curatedSuffixInvalid(suffix, strict = false) {
     return true;
   }
   return strict && (suffix.includes("*") || suffix.includes("?"));
-}
-
-async function handleLatestCurated(request, env) {
-  // Latest = highest brief version of the newest date, by the
-  // versioning convention (numeric version compare: v10 > v2).
-  // Non-convention keys under curated/ are ignored, so a stray
-  // object can never shadow the current brief. Scan cost: listing
-  // is Class A, one op per 1000 keys, capped at
-  // MAX_LATEST_SCAN_KEYS; ~2-month retention keeps real scans to
-  // a single page. R2 list order is not relied on.
-  let cursor;
-  let scanned = 0;
-  let best = null;
-  try {
-    do {
-      const page = await env.BUCKET.list({ prefix: "curated/", limit: 1000, cursor });
-      scanned += page.objects.length;
-      for (const o of page.objects) {
-        const m = o.key.match(BRIEF_KEY_RE);
-        if (!m) continue;
-        const candidate = { key: o.key, date: m[1], version: Number(m[2]) };
-        if (!best || candidate.date > best.date ||
-            (candidate.date === best.date && candidate.version > best.version)) {
-          best = candidate;
-        }
-      }
-      cursor = page.truncated ? page.cursor : undefined;
-      if (cursor && scanned >= MAX_LATEST_SCAN_KEYS) {
-        return jsonError(500, "scan_limit_exceeded",
-          "curated/ scan cap exceeded; prune old briefs");
-      }
-    } while (cursor);
-    if (!best) return jsonError(404, "not_found", "no curated brief yet");
-    const obj = await env.BUCKET.get(best.key);
-    if (!obj) return jsonError(404, "not_found", "latest brief vanished");
-    const headers = objectHeaders(obj);
-    headers.set("x-curated-key", best.key);
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
-    const inm = parseIfNoneMatch(request.headers.get("if-none-match"));
-    if (inm === "*" || (Array.isArray(inm) && inm.includes(obj.etag))) {
-      return new Response(null, { status: 304, headers });
-    }
-    return new Response(obj.body, { status: 200, headers });
-  } catch (e) {
-    return jsonError(500, "internal", "storage read failed");
-  }
 }
 
 async function handlePutCurated(request, env, suffix) {
@@ -502,15 +455,6 @@ export async function handle(request, env) {
 
   if (!path.startsWith("/v1/")) {
     return jsonError(404, "not_found", "unknown route");
-  }
-  if (path === "/v1/curated/latest") {
-    if (request.method !== "GET") {
-      return jsonError(405, "method_not_allowed", "GET only", { allow: "GET" });
-    }
-    if (!authorized(request, env)) {
-      return jsonError(401, "unauthorized", "missing or incorrect bearer token");
-    }
-    return handleLatestCurated(request, env);
   }
   if (path === "/v1/curated/batch") {
     if (request.method !== "PUT") {

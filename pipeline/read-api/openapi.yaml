@@ -23,10 +23,14 @@ info:
     READ_TOKEN never authorizes writes, and no
     agent token can touch `raw/` or `normalized/`.
 
-    Brief versioning convention: `curated/YYYY-MM-DD/brief.v<N>.json`;
-    corrections increment N (no conditional overwrite), and
-    `GET /v1/curated/latest` returns the highest version of the
-    newest date. DELETE is for mistakes/retention only. Account usage
+    Curated records are per-article objects under
+    `curated/<date>/<run-id>/` (briefs, body rejects, and
+    `rejects-headline.txt`); readers enumerate the run folder
+    with `GET /v1/list` and fetch records with
+    `GET /v1/objects/{key}`. There is no single-brief
+    `curated/latest` pointer (retired Dec 25, 2026); `latest`
+    and `batch` stay reserved suffixes, never writable keys.
+    DELETE is for mistakes/retention only. Account usage
     is intentionally NOT
     exposed here — that comes from Cloudflare's GraphQL Analytics API
     via the separate analytics token (usage monitor).
@@ -227,53 +231,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-  /v1/curated/latest:
-    get:
-      summary: Current curated brief (latest-brief pointer)
-      description: |
-        READ_TOKEN. Resolves the brief versioning convention
-        `curated/YYYY-MM-DD/brief.v<N>.json`: highest numeric
-        version of the newest date (v10 > v2). Non-convention
-        keys are ignored. Returns the object body with
-        `X-Curated-Key` naming the resolved key, symmetric with
-        object GET, so readers never list-and-sort. Scan cost:
-        lists `curated/` (Class A, one op per 1000 keys) up to
-        a 10,000-key cap; ~2-month retention keeps real scans
-        to one page. 404 when no convention brief exists.
-      parameters:
-        - name: If-None-Match
-          in: header
-          required: false
-          description: ETag from a previous latest response; 304 on match.
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Latest brief body.
-          headers:
-            X-Curated-Key:
-              description: Resolved key, e.g. `curated/2026-12-21/brief.v2.json`.
-              schema:
-                type: string
-            ETag:
-              $ref: '#/components/headers/ETag'
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        '304':
-          description: Not modified (If-None-Match matched).
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '500':
-          description: Curated scan cap exceeded; prune old briefs.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
   /v1/curated/batch:
     put:
       summary: Write up to 50 curated objects (per-item results)
@@ -355,11 +312,11 @@ paths:
       summary: Write one curated object (Data editorial briefs)
       description: |
         Authorized by WRITE_TOKEN only; READ_TOKEN gets 401.
-        Create-only: existing key is 409. Briefs follow the
-        versioning convention `curated/YYYY-MM-DD/brief.v<N>.json`
-        (key suffix `YYYY-MM-DD/brief.v<N>.json`); corrections
-        increment N, there is no conditional overwrite, and
-        `GET /v1/curated/latest` resolves the current version.
+        Create-only: existing key is 409, and there is no
+        conditional overwrite; corrections are new keys.
+        Per-article records live under
+        `curated/<date>/<run-id>/` and are read list-based
+        (no `curated/latest` pointer; retired Dec 25, 2026).
         Body cap 1 MiB (413). Content-Type must
         be application/json, application/x-ndjson, text/markdown,
         or text/plain (415 otherwise). Fails closed with 503
@@ -606,7 +563,7 @@ components:
               key:
                 type: string
                 description: Key suffix under `curated/`.
-                example: 2026-12-21/brief.v1.json
+                example: 2026-12-24/20261224T215701Z-6bbb35e3/53c6f1bd.txt
               content_type:
                 type: string
                 default: application/json
@@ -626,7 +583,7 @@ components:
             properties:
               key:
                 type: string
-                example: curated/2026-12-21/brief.v1.json
+                example: curated/2026-12-24/20261224T215701Z-6bbb35e3/53c6f1bd.txt
               status:
                 type: string
                 enum: [created, conflict, error]
