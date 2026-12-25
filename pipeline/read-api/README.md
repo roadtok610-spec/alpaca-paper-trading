@@ -52,19 +52,21 @@ destructive with (below).
   read/write) is a separate credential for Actions jobs. This
   Worker never sees it.
 
-## Brief versioning convention
+## Curated record layout (no latest pointer)
 
-Decided Dec 21, 2026 (Data's suggestion, before the first real
-brief): briefs live at `curated/YYYY-MM-DD/brief.v<N>.json`.
-PUT stays create-only — there is no conditional overwrite.
-A corrected brief increments N (`brief.v2.json`, `brief.v3.json`,
-...); the superseded version stays readable until retention
-pruning. `GET /v1/curated/latest` resolves the highest version
-of the newest date (numeric compare, v10 > v2) and returns its
-body with an `X-Curated-Key` header, so readers never list-and-
-sort and never guess which file is current. Non-convention keys
-under `curated/` are ignored by latest. DELETE is for mistakes
-and retention only, not for superseding a brief.
+Per-article curation records live under
+`curated/<date>/<run-id>/`: one brief or `.reject.txt` per
+survivor plus `rejects-headline.txt` for headline rejects.
+Readers enumerate the run folder with `GET /v1/list` and fetch
+records with `GET /v1/objects/{key}`; completeness is checked
+against the run's manifest/survivor list, not a pointer. The
+old single-brief `GET /v1/curated/latest` route (brief
+versioning convention `curated/YYYY-MM-DD/brief.v<N>.json`)
+was retired Dec 25, 2026 by Primary ruling: it resolved a
+convention no writer uses anymore and could only 404 or
+shadow the real records. `latest` and `batch` stay reserved
+suffixes so neither can be written as an object key. PUT
+stays create-only; DELETE is for mistakes and retention only.
 
 ## Threat notes
 
@@ -108,11 +110,6 @@ and retention only, not for superseding a brief.
   one put per item, so the <=80 puts/run guardrail counts batch
   items individually. If per-article curation ever needs op
   savings, the pattern is one NDJSON object per run, not batch.
-- **Latest scan cost:** `GET /v1/curated/latest` lists
-  `curated/` (Class A, one op per 1000 keys) up to a 10,000-key
-  cap (500 `scan_limit_exceeded` beyond it, prune first).
-  ~2-month retention keeps real scans to one page. Same
-  full-scan caveat as `/v1/manifests/latest`.
 - **Prefix allowlist:** only keys under `raw/`, `normalized/`,
   `manifests/`, `curated/`, and `bodies/` are served. All five are included because
   agent audits need raw-vs-normalized comparison (that is the
@@ -156,7 +153,6 @@ under `/v1`.
 | `HEAD /v1/objects/{key}` | Metadata only |
 | `GET /v1/list?prefix=&cursor=&limit=` | Paginated key listing under an allowlisted prefix |
 | `GET /v1/manifests/latest` | Newest per-run manifest (convenience over list+get) |
-| `GET /v1/curated/latest` | Current brief by versioning convention (body + `X-Curated-Key`) |
 | `PUT /v1/curated/{key}` | Create one curated brief (WRITE_TOKEN only, create-only) |
 | `PUT /v1/curated/batch` | Create up to 50 curated objects, per-item results (WRITE_TOKEN only, non-atomic) |
 | `DELETE /v1/curated/{key}` | Delete one curated brief (WRITE_TOKEN only, If-Match + X-Confirm-Delete required) |
