@@ -36,6 +36,19 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("remain Ben-gated", self.note)
         self.assertIn("Merging\nslice 2a enables nothing", self.note)
         self.assertIn("triage_report_put_failed", self.note)
+        # Amended pins (Primary ruling on #312): ID buckets,
+        # report-alone scope, always-Put empty log / 2-Put
+        # projection, existing-report already-complete guard,
+        # slice-4 deferrals stated as deferred-binding.
+        self.assertIn("1798229244.558649", self.note)
+        self.assertIn("the report alone\nproves uniqueness",
+                      self.note)
+        self.assertIn("2\nactual Puts even at zero rejects",
+                      self.note)
+        self.assertIn("valid-but-shifted = already-complete",
+                      self.note)
+        self.assertIn("deferred-binding -- not implemented or\n"
+                      "proven in slice 2a", self.note)
 
     def test_note_carries_cap_arithmetic(self):
         # The merged wiring's finding the index exists to close.

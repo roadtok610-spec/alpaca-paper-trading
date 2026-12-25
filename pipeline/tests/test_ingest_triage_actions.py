@@ -22,6 +22,10 @@ from pipeline.ingest.headline_triage import (  # noqa: E402
     validate_triage,
 )
 from pipeline.ingest import triage_actions  # noqa: E402
+from pipeline.ingest.decision_index import (  # noqa: E402
+    build_triage_report,
+    serialize_triage_report,
+)
 from pipeline.ingest.triage_actions import (  # noqa: E402
     LocalDirectoryStore,
     StoreObjectAbsent,
@@ -135,7 +139,9 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(report["cap_usage"]["put_attempts"], 4)
         self.assertEqual(
             report["cap_usage"]["class_a_attempts"], 1 + 4)
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 2)
+        # Manifest + batch + existing-triage-report read attempt
+        # (absent counts, #312 BLOCK fix).
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
 
     def test_incomplete_triage_fails_before_fetch_or_put(self):
         writer = NullWriter()
@@ -666,6 +672,71 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
             self.dispatch(writer)
         self.assertEqual(type(ctx.exception).__name__,
                          "CapExceeded")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
+
+    def seed_existing_report(self, **overrides):
+        kwargs = dict(
+            run_id="run-1", date_str="2026-12-24",
+            manifest_key="manifests/20261224T110000Z-run-1.json",
+            reject_ids=[A1], survivor_ids=[A2],
+            already_curated_ids=[A3])
+        kwargs.update(overrides)
+        path = os.path.join(
+            self.tmp.name,
+            "curated-index/triage-reports/2026-12-24/run-1.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(serialize_triage_report(
+                build_triage_report(**kwargs)))
+
+    def test_shifted_partition_existing_report_already_complete(self):
+        # #312 BLOCK 1 (Data/QA, Primary ruling): ack-lost rerun
+        # whose partition shifted must read the valid existing
+        # report as already-complete -- no overwrite of log or
+        # report, no re-scrape, attribution stays with the
+        # original run.
+        self.seed_existing_report()
+        writer = NullWriter()
+        report = self.dispatch(
+            writer, reject_ids=[A2], survivor_ids=[A1],
+            already_curated_ids=[A3])
+        self.assertEqual(report["outcome"], "already_complete")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["already_curated_ids"], [A3])
+        self.assertEqual(report["triage_report"]["reject_ids"],
+                         [A1])
+        self.assertEqual(report["triage_report"]["survivor_ids"],
+                         [A2])
+        # Existing-report read counted: manifest + batch + report.
+        self.assertEqual(
+            report["cap_usage"]["class_b_attempts"], 3)
+
+    def test_identical_partition_existing_report_repair_proceeds(self):
+        self.seed_existing_report()
+        writer = NullWriter()
+        report = self.dispatch(writer)
+        self.assertEqual(report["outcome"], "success")
+        keys = [o["key"] for o in writer.would_be]
+        self.assertEqual(keys[:2], [
+            "curated/2026-12-24/run-1/rejects-headline.txt",
+            "curated-index/triage-reports/2026-12-24/run-1.json"])
+        self.assertEqual(report["scrape"]["scraped"], 1)
+
+    def test_corrupt_existing_report_fails_loud_no_put(self):
+        path = os.path.join(
+            self.tmp.name,
+            "curated-index/triage-reports/2026-12-24/run-1.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"not json")
+        writer = NullWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(writer)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_corrupt")
         self.assertEqual(writer.would_be, [])
         self.assertEqual(self.transport.calls, [])
 

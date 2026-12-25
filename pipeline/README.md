@@ -262,8 +262,25 @@ terms reading).
   the existing curation gate -- Put immediately after the
   reject log, before scrape, failure aborts named
   `triage_report_put_failed` with no survivor fetched, cap
-  projection for both Puts checked before the first, same
-  run_id repair byte-identical -- plus a read-only
+  projection for both Puts checked before the first (zero
+  headline rejects still Puts the empty log, so 2 actual
+  Puts even then). Amended pins (Primary ruling on #312,
+  #prs ts 1798229244.558649): ID buckets, not triples/pairs;
+  the report alone proves uniqueness, disjointness across
+  all three buckets, and counts footing (items_seen derived
+  from the buckets) -- exact cover and content_hash/kind
+  joins are close's (2b) manifest join, already_curated
+  never re-indexed. Before the first Put the dispatch reads
+  any existing report for the run_id (one Class B attempt,
+  counted even when absent): identical partition = repair
+  proceeds, sorted buckets making it byte-identical
+  regardless of submitted ID order; valid-but-shifted =
+  `already_complete`, no overwrite of log or report, no
+  re-scrape; invalid/conflicting fails loud named.
+  Fresh-run_id-barred-while-pending and
+  `decision_index_pending_expired` fail-loud are slice-4
+  dedupe behaviour, deferred-binding, not proven here.
+  Plus a read-only
   `curated-index/triage-reports/` read-api allowlist (full
   prefix in slice 4, no write-route widening). Close (2b),
   backfill (3), and the dedupe read-path switch (4) are later

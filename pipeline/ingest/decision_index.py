@@ -287,9 +287,16 @@ def build_triage_report(*, run_id, date_str, manifest_key,
     """The persisted triage report (design note section 3).
 
     Carries at least run_id, date, manifest_key, the three ID
-    buckets and the completeness counts. No timestamp: the
-    content is a pure function of the dispatch inputs, so a
-    same-run_id repair rerun Puts byte-identical bytes.
+    buckets and the completeness counts. Amended pins (Primary
+    ruling on #312, #prs ts 1798229244.558649): ID buckets, not
+    triples/pairs; the report alone proves uniqueness,
+    disjointness across all three buckets, and counts footing
+    (items_seen derived from the buckets) -- exact cover and
+    the content_hash/kind joins are close's (2b) manifest join,
+    and already_curated is never re-indexed. No timestamp and
+    buckets sort, so the content is a pure function of the
+    partition and a same-run_id repair rerun Puts
+    byte-identical bytes regardless of submitted ID order.
     """
     rejects = _check_id_bucket(reject_ids, "reject_ids")
     survivors = _check_id_bucket(survivor_ids, "survivor_ids")
@@ -507,7 +514,10 @@ def _check_id_bucket(ids, label):
                            % (label, record_id))
         seen.add(record_id)
         checked.append(record_id)
-    return checked
+    # Sorted, not caller order (#312 Data/QA nit): triage-report
+    # buckets must serialize byte-identically for a same-run_id
+    # repair regardless of submitted ID order.
+    return sorted(checked)
 
 
 def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,

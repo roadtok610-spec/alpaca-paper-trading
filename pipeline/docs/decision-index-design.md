@@ -41,7 +41,30 @@ reject log, lands immediately after it and before any scrape
 scraper never called; cap projection for both Puts checked
 before the first), and the read-api amendment is read-only
 `curated-index/triage-reports/` subprefix only, no
-write-route widening, full prefix in slice 4.
+write-route widening, full prefix in slice 4. Amended pins
+(Primary ruling on #312, #prs ts 1798229244.558649,
+superseding the earlier Slack pins where they diverged from
+this note): the report schema is ID buckets
+(`reject_ids` / `already_curated_ids` / `survivor_ids`), not
+triples/pairs + manifest_record_count; the report alone
+proves uniqueness, disjointness across all three buckets,
+and counts footing (items_seen derived from the buckets),
+while exact cover and the content_hash/kind joins are
+close's (2b) manifest join and already_curated is never
+re-indexed. Zero headline rejects always Puts the (empty)
+reject log per §3's absent-log rule, so cap projection is 2
+actual Puts even at zero rejects. Before the first Put the
+triage dispatch reads/validates any existing report for the
+same run_id (one Class B attempt counted in the ledger,
+even when absent): identical partition = repair proceeds
+(sorted buckets, byte-identical regardless of submitted ID
+order); valid-but-shifted = already-complete, no overwrite
+of log or report, no re-scrape, attribution stays with the
+original run; invalid/conflicting fails loud named.
+Fresh-run_id-barred-while-pending and
+`decision_index_pending_expired` fail-loud are slice-4
+dedupe behaviour, deferred-binding -- not implemented or
+proven in slice 2a.
 
 ## The problem, in the merged arithmetic
 

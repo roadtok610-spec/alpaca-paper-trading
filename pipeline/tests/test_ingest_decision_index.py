@@ -506,6 +506,27 @@ class TriageReportTestCase(unittest.TestCase):
             "curated-index/triage-reports/%s/%s.json"
             % (DATE, RUN_A))
 
+    def test_permuted_buckets_serialize_byte_identical(self):
+        # Data/QA nit on #312: byte-identical same-run_id repair
+        # must be order-independent, so buckets sort in
+        # build/validate, not preserve caller order.
+        ordered = self.build(
+            reject_ids=[rid(1), rid(4)],
+            survivor_ids=[rid(2), rid(5)],
+            already_curated_ids=[rid(3), rid(6)])
+        permuted = self.build(
+            reject_ids=[rid(4), rid(1)],
+            survivor_ids=[rid(5), rid(2)],
+            already_curated_ids=[rid(6), rid(3)])
+        self.assertEqual(permuted, ordered)
+        self.assertEqual(serialize_triage_report(permuted),
+                         serialize_triage_report(ordered))
+        # A stored report with permuted buckets also parses to
+        # the canonical sorted form.
+        stored = copy.deepcopy(ordered)
+        stored["reject_ids"] = [rid(4), rid(1)]
+        self.assertEqual(parse_triage_report(stored), ordered)
+
     def test_corrupt_reports_fail_loud_named(self):
         good = self.build()
         variants = []

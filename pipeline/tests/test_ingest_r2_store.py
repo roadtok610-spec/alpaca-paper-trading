@@ -424,9 +424,10 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
             % (DATE, RUN), transport.objects)
         # Reject log + triage report + one body Put, all real.
         self.assertEqual(report["writes_attempted"], 3)
-        # Guard read + manifest + batch = 3 Class B; manifest
-        # listing + 3 Puts = 4 Class A.
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
+        # Guard read + manifest + batch + existing-triage-
+        # report read attempt (absent counts, #312 BLOCK fix)
+        # = 4 Class B; manifest listing + 3 Puts = 4 Class A.
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
         self.assertEqual(report["cap_usage"]["class_a_attempts"], 4)
         self.assertEqual(report["cap_usage"]["put_attempts"], 3)
 
