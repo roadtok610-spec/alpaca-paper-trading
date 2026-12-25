@@ -16,7 +16,9 @@ import json
 import unittest
 
 from pipeline.ingest.gnews_decoder import (
-    BATCHEXECUTE_URL, GoogleNewsDecoder, article_id,
+    BACKOFF_BASE_SECONDS, BATCHEXECUTE_URL,
+    INTER_SURVIVOR_PACING_SECONDS, MAX_429_RETRIES,
+    GoogleNewsDecoder, article_id,
     build_batchexecute_body, is_google_news_url,
     parse_batchexecute, parse_signature, params_page_url)
 
@@ -238,7 +240,7 @@ class DecodeTestCase(unittest.TestCase):
         decoder, transport = decoder_for(routes, sleep=sleep)
         resolved, reason = decoder.decode(GOOGLE_URL)
         self.assertEqual((resolved, reason), (PUBLISHER_URL, None))
-        self.assertEqual(sleep.waits, [1.0, 2.0])
+        self.assertEqual(sleep.waits, [5.0, 10.0])
         self.assertEqual(
             sum(1 for call in transport.calls
                 if call[0] == "GET"), 3)
@@ -249,7 +251,7 @@ class DecodeTestCase(unittest.TestCase):
         decoder, _ = decoder_for(routes, sleep=sleep)
         self.assertEqual(decoder.decode(GOOGLE_URL),
                          (None, "decode_429"))
-        self.assertEqual(sleep.waits, [1.0, 2.0])
+        self.assertEqual(sleep.waits, [5.0, 10.0])
 
     def test_rpc_429_persistent_is_decode_429(self):
         sleep = FakeSleep()
@@ -258,7 +260,17 @@ class DecodeTestCase(unittest.TestCase):
         decoder, _ = decoder_for(routes, sleep=sleep)
         self.assertEqual(decoder.decode(GOOGLE_URL),
                          (None, "decode_429"))
-        self.assertEqual(sleep.waits, [1.0, 2.0])
+        self.assertEqual(sleep.waits, [5.0, 10.0])
+
+    def test_pacing_constants_are_the_stated_numbers(self):
+        # Primary's #306 hold: stated numbers in code, pinned.
+        # Backoff waits 5s then 10s; 5s floor between decode
+        # starts. 16 throttled survivors wait at most
+        # 16 * (5 + 10) = 240s, inside the triage job's
+        # 5-minute Actions timeout.
+        self.assertEqual(MAX_429_RETRIES, 2)
+        self.assertEqual(BACKOFF_BASE_SECONDS, 5.0)
+        self.assertEqual(INTER_SURVIVOR_PACING_SECONDS, 5.0)
 
     def test_transport_error_is_decode_failed(self):
         routes = {("GET", PARAMS_URL): ConnectionError("down")}

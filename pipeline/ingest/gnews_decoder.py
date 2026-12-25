@@ -76,6 +76,13 @@ Adaptations from upstream (this is a vendor, not a dependency):
   Google's own page, fetched to obtain the signature the RPC
   needs. The robots check applies to the resolved publisher
   origin, exactly as for a direct publisher link.
+- Decode pacing is sequential + 429 backoff (5s, then 10s)
+  + a 5s floor between successive survivors' decode starts
+  (``INTER_SURVIVOR_PACING_SECONDS``, enforced by the
+  scraper). Decoder requests are NOT paced by any publisher's
+  robots Crawl-delay: crawl-delay applies only at the
+  resolved publisher origin, after decode, to article
+  fetches there.
 """
 import json
 import re
@@ -91,8 +98,24 @@ USER_AGENT = "alpaca-paper-trading-news-ingest/1.0"
 # (upstream follows up to 3).
 MAX_PARAMS_HOPS = 3
 # 429/503 retries per request (initial attempt + 2 retries).
+# Backoff waits are BACKOFF_BASE_SECONDS * 2**attempt: 5s, then
+# 10s. Data's Dec 24 live probe got batchexecute 429 on every
+# attempt (signature extraction OK 4/4); 1s/2s was too short
+# against a Google throttle window, so the base is 5s. The
+# numbers are also bounded by the triage job's 5-minute Actions
+# timeout: 16 survivors all throttled on the RPC wait at most
+# 16 * (5 + 10) = 240s of backoff, so the run still finishes
+# and reports counted decode_429 instead of dying on timeout.
 MAX_429_RETRIES = 2
-BACKOFF_BASE_SECONDS = 1.0
+BACKOFF_BASE_SECONDS = 5.0
+# Floor between decode starts for successive survivors,
+# enforced by the scraper (which owns the clock/sleep): decode
+# starts are at least this far apart, so 16 sequential decodes
+# do not burst at news.google.com. Time already spent fetching
+# the previous survivor counts toward the floor; a backoff
+# longer than the floor adds no extra pacing wait. Success
+# path cost for 16 survivors is at most 15 * 5 = 75s.
+INTER_SURVIVOR_PACING_SECONDS = 5.0
 
 _SG = re.compile(r'data-n-a-sg="([^"]+)"')
 _TS = re.compile(r'data-n-a-ts="([^"]+)"')

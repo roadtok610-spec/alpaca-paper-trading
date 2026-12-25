@@ -81,7 +81,11 @@ body carries ``source_url`` (the Google token URL) and
 a ``decode`` section -- attempted / resolved / failed by reason
 over survivors only -- and a cycle where resolution collapses
 (0 resolved) is a named ``decode_collapse`` breakage signal with
-the dominant reason, not a buried count.
+the dominant reason, not a buried count. Decode pacing is
+sequential with 429 backoff (5s, then 10s) and a 5s floor
+between successive survivors' decode starts; decoder requests
+are not paced by any publisher's robots Crawl-delay, which
+applies only at the resolved publisher origin, after decode.
 """
 import ipaddress
 import json
@@ -93,7 +97,9 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 from .caps import CLASS_A_PER_RUN, PUT_PER_RUN, CapExceeded
-from .gnews_decoder import GoogleNewsDecoder, is_google_news_url
+from .gnews_decoder import (
+    INTER_SURVIVOR_PACING_SECONDS, GoogleNewsDecoder,
+    is_google_news_url)
 from .writer import NullWriter, WritePathUnavailable
 
 EXTRACTOR_VERSION = "body-extractor/v2"
@@ -569,6 +575,7 @@ class _Scraper:
             transport, timeout=timeout, sleep=sleep,
             user_agent=USER_AGENT)
         self._last_request_at = {}  # origin -> monotonic time
+        self._last_decode_started_at = None  # monotonic time
 
     def _get(self, url):
         headers = {"User-Agent": USER_AGENT,
@@ -623,6 +630,27 @@ class _Scraper:
         self.robots_cache[origin] = result
         return result
 
+    def _pace_decode(self):
+        """Enforce the inter-survivor decode pacing floor.
+
+        Successive survivors' decode starts are at least
+        INTER_SURVIVOR_PACING_SECONDS apart; time already spent
+        on the previous survivor (article fetch, backoff)
+        counts toward the floor, so a slow previous survivor
+        adds no wait. The first decode never waits. This is
+        the decoder's own pacing against news.google.com --
+        not a publisher's robots Crawl-delay, which is
+        honoured separately at the resolved origin.
+        """
+        now = self.clock()
+        last = self._last_decode_started_at
+        if last is not None:
+            wait = INTER_SURVIVOR_PACING_SECONDS - (now - last)
+            if wait > 0:
+                self.sleep(wait)
+                now = self.clock()
+        self._last_decode_started_at = now
+
     def scrape_one(self, survivor):
         """Returns a per-article result dict; failures carry a reason
         and never raise (one bad outlet must not kill the batch)."""
@@ -654,6 +682,7 @@ class _Scraper:
             # publisher is even known (the Dec 24 canary failure,
             # 0/16 bodies). A decode failure ends here with its
             # own counted reason, never robots_disallowed.
+            self._pace_decode()
             resolved, decode_reason = self.decoder.decode(url)
             self.decode_attempted += 1
             if resolved is None:

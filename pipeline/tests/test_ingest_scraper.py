@@ -835,7 +835,7 @@ class GoogleNewsDecodeTestCase(unittest.TestCase):
         report, _, _ = self.scrape_google(
             routes, post_routes, sleep=waits.append)
         self.assertEqual(report["scraped"], 1)
-        self.assertEqual(waits, [1.0])
+        self.assertEqual(waits, [5.0])
 
     def test_mixed_batch_decode_stats_no_breakage_when_one_resolves(
             self):
@@ -850,12 +850,17 @@ class GoogleNewsDecodeTestCase(unittest.TestCase):
         routes = self.routes()
         routes[second_params] = (200, {}, no_sig)
         routes.update(ok_routes())
+        waits = []
         report = scrape_survivors(
             [survivor("g1", url=self.GOOGLE_URL, outlet="Kalkine"),
              survivor("g2", url=second_google, outlet="Kalkine"),
              plain],
             FakeTransport(routes, self.post_routes()),
-            NullWriter(), now=NOW)
+            NullWriter(), now=NOW, sleep=waits.append,
+            clock=lambda: 100.0)
+        # Second decode start is paced to the 5s floor (fixed
+        # clock, so the full floor is waited); first never waits.
+        self.assertEqual(waits, [5.0])
         self.assertEqual(report["decode"], {
             "attempted": 2, "resolved": 1, "failed": 1,
             "failures_by_reason": {"signature_missing": 1},
