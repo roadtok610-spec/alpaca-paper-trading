@@ -40,10 +40,12 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("R + D + 1 = 769 Class B reads against the "
                       "500/run cap", self.note)
         self.assertIn("hourly curation (193 Class B", self.note)
-        # Steady state incl. sampled reconciliation, with margin.
-        self.assertIn("**13 Class B of 500**", self.note)
+        # Steady state incl. 4-run/date sampled reconciliation
+        # (Primary ruling ts 1798207550.343269), with margin.
+        self.assertIn("**37 Class B of 500**", self.note)
+        self.assertIn("**39 Class B of 500**", self.note)
         # Backfill is one date per dispatch, never the whole window.
-        self.assertIn("R + D = 192 Class B reads", self.note)
+        self.assertIn("R + D + T + 1 = 289 Class B reads", self.note)
         self.assertIn("backfill is one date per dispatch", self.note)
         # The per-run-summary alternative's margin is stated, not
         # hidden.
@@ -71,10 +73,49 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         # Credential-agnostic: scope differs, format does not.
         self.assertIn("format unchanged either way", self.note)
 
+    def test_note_answers_blockers_and_rulings(self):
+        # Blocker 1: exact-cover includes already_curated, never
+        # re-indexed under the closing run; triage report persisted
+        # as a stated design requirement; absent-log edge handled.
+        self.assertIn("headline-reject IDs +\n   brief keys + "
+                      "body-reject keys + `already_curated` IDs",
+                      self.note)
+        self.assertIn("not** written into this run's", self.note)
+        self.assertIn("curated-index/triage-reports/<date>/<run-id>.json",
+                      self.note)
+        self.assertIn("missing_reject_log", self.note)
+        # Blocker 2: pending is a named state distinct from
+        # disagreement, its headline rejects count, age bound and
+        # repair path stated, first-close absent wording fixed.
+        self.assertIn("decision_index_pending", self.note)
+        self.assertIn("decision_index_pending_expired", self.note)
+        self.assertIn("count toward dedupe", self.note)
+        self.assertIn("**2 hours**", self.note)
+        self.assertNotIn("absent only\n   when the listing proves",
+                         self.note)
+        # Rulings: explicit close, kind conflict fail-loud, sample
+        # 4/date, kept long incl. retention prefix (nit e).
+        self.assertIn("explicit close by Data", self.note)
+        self.assertIn("**4 runs/date**", self.note)
+        self.assertIn("KEPT_LONG_PREFIXES", self.note)
+        # Nits b/c/d/f: backfill partial rule, reconciliation
+        # covers brief/body-reject hashes, own caps ledger per
+        # dispatch, real manifest key shape and ~1.6 MB size.
+        self.assertIn("decision_index_backfill_incomplete", self.note)
+        self.assertIn("brief/body-reject entries against the",
+                      self.note)
+        self.assertIn("its own** per-run `CapCounter`", self.note)
+        self.assertIn("manifests/<compact-ts>-<run-id>.json",
+                      self.note)
+        self.assertIn("~1.6 MB", self.note)
+
     def test_no_index_implementation_yet(self):
-        # The proposed prefix exists only in the note and this test:
-        # no ingest/read-api code or workflow may reference it before
-        # the ruling and the sequenced implementation PRs.
+        # The proposed prefix exists only in the note, README, and
+        # this test: no pipeline/ code may reference it before the
+        # ruling and the sequenced implementation PRs. This walk
+        # covers pipeline/ only; .github/workflows/ lives at the
+        # repo root and is checked separately below when present
+        # (nit a -- the first draft overstated this test's scope).
         for root, _dirs, files in os.walk(PIPELINE_DIR):
             if "docs" in root.split(os.sep):
                 continue
@@ -85,6 +126,19 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                                       ".yml", ".toml", ".json")):
                     continue
                 path = os.path.join(root, name)
+                with open(path, encoding="utf-8",
+                          errors="replace") as fh:
+                    self.assertNotIn(
+                        "curated-index", fh.read(),
+                        "%s references curated-index before the "
+                        "design is ruled" % path)
+        workflows_dir = os.path.join(
+            os.path.dirname(PIPELINE_DIR), ".github", "workflows")
+        if os.path.isdir(workflows_dir):
+            for name in os.listdir(workflows_dir):
+                if not name.endswith((".yaml", ".yml")):
+                    continue
+                path = os.path.join(workflows_dir, name)
                 with open(path, encoding="utf-8",
                           errors="replace") as fh:
                     self.assertNotIn(

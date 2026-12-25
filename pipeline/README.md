@@ -229,11 +229,14 @@ terms reading).
   (merged wiring is R + D + 1 = 769 Class B reads vs the
   500/run cap at q15; hourly 193 fits). Proposal only —
   derived cache at `curated-index/<YYYY-MM-DD>.json`, never
-  the source of truth, written by a close-run step inside the
-  existing curation gate, missing index fails loud distinct
-  from index/folder disagreement, sampled reconciliation,
-  13 Class B steady state at q15 incl. reconciliation,
-  backfill one date per dispatch. Nothing is built or
+  the source of truth, written by an explicit close-run step
+  inside the existing curation gate (exact-cover incl. the
+  `already_curated` bucket, never re-indexed), missing /
+  pending / disagreement as distinct named states with pending
+  headline rejects counting toward dedupe, sampled
+  reconciliation 4 runs/date, 37 Class B steady state at q15
+  (39 with one pending run), backfill one date per dispatch.
+  Nothing is built or
   enabled; Data reviews, QA second-checks, Primary rules,
   and the read-credential choice plus any q15 enablement
   remain Ben's.
