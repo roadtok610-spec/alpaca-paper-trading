@@ -40,16 +40,35 @@ The TTL failsafe sweep is deliberately not wired: its length is
 unruled (design record section 10), and wiring it would smuggle
 in a default.
 
-Dormancy, same shape as triage_actions: there is no real R2
-client in ingest and no repo secrets in the workflow, so a
-workflow dispatch validates its inputs then fails closed with
-``r2_store_unavailable_phase3``. Real deletes are possible only
+Dormancy, same shape as triage_actions: the real R2 store
+adapter exists (writer.R2Store), gated per surface on
+``CURATION_WRITES_ENABLED`` -- separate from ingest's
+``PIPELINE_WRITES_ENABLED``, which stays deleted/absent so
+ingest remains off while curation can enable independently
+(Primary assignment Dec 24, 2026). The workflow wires R2
+secrets only when mode=write AND the variable is truthy,
+exactly like ingest; dry-run dispatches hold no credentials
+and fail closed ``r2_store_unavailable_phase3`` (the decision
+records cannot be read without them, and write-capable keys
+are not handed to a dry-run), write with the variable off
+fails ``writes_not_enabled``. With both gates on, store +
+kill-switch guard share one caps ledger and the guard is read
+before any listing/read/delete: tripped or unreadable aborts
+``kill_switch_tripped``. Real deletes remain possible only
 against ``LocalDirectoryStore`` (fixtures/dev, explicit
-``--store-dir`` plus write mode plus the writes-enabled switch)
-or a future store marked ``is_real_r2_store`` landing with the
-Phase 3 canary under Ben's go-ahead; any other store object is
-refused for ``dry_run=False``. Dry-run is the default and
-deletes nothing.
+``--store-dir`` plus write mode plus the curation switch) or
+a store marked ``is_real_r2_store``; any other store object
+is refused for ``dry_run=False``. Nothing here sets the
+enable variable; Ben gates enablement.
+
+Failure reports carry ``unrequested_reject_ids`` (QA bound
+observation from PR #301): the enumerated list on every
+failure after enumeration completed (decision-record refusal,
+cap refusal, verification failure, store failure mid-delete),
+and ``null`` when enumeration never completed (validation,
+gates, dry-run dormancy, weekend-purge) -- ``[]`` there would
+falsely claim an enumeration found none. Success reports
+keep the stable list (empty for weekend-purge).
 
 Caps: decision-record reads reserve one Class B attempt each,
 listing pages one Class A attempt each (the unrequested-record
@@ -80,6 +99,12 @@ from .triage_actions import (
     LocalDirectoryStore,
     StoreObjectAbsent,
     TriageActionsError,
+)
+from .writer import (
+    R2StoreError,
+    WritePathUnavailable,
+    make_kill_switch_guard,
+    make_r2_store,
 )
 
 OPERATIONS = ("delete-on-reject", "weekend-purge")
@@ -113,11 +138,16 @@ class DeletionActionsError(Exception):
     writes_attempted BLOCK on #300.
     """
 
-    def __init__(self, reason, detail, deletes_attempted=0):
+    def __init__(self, reason, detail, deletes_attempted=0,
+                 unrequested_reject_ids=None):
         super().__init__(detail)
         self.reason = reason
         self.detail = detail
         self.deletes_attempted = deletes_attempted
+        # Enumerated unrequested IDs when enumeration
+        # completed before the failure; None = never
+        # enumerated (QA observation from PR #301).
+        self.unrequested_reject_ids = unrequested_reject_ids
 
 
 class _CountingStore:
@@ -327,7 +357,8 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
 
 def run_deletion_dispatch(store, *, operation, run_id="",
                           date_str="", reject_ids=(),
-                          dry_run=True, caps=None):
+                          dry_run=True, caps=None,
+                          kill_switch_guard=None):
     """One deletion dispatch; returns the counted report.
 
     Order is deliberate: input validation, then the real-delete
@@ -357,12 +388,22 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             "local-directory store nor a real R2 store; enabling "
             "real R2 deletes is Ben's Phase 3 go-ahead")
     caps = caps if caps is not None else CapCounter()
+    if kill_switch_guard is not None \
+            and kill_switch_guard.kill_switch_tripped():
+        raise DeletionActionsError(
+            "kill_switch_tripped",
+            "kill-switch flag is tripped or unreadable; "
+            "refusing before any listing, read, or delete")
     counting = _CountingStore(store)
-    unrequested_reject_ids = []
+    # None until enumeration completes (delete-on-reject);
+    # weekend-purge success reports [] (stable schema), its
+    # failures report None (nothing was enumerated).
+    unrequested_reject_ids = None
     try:
         if operation == "weekend-purge":
             deletion = weekend_purge(counting, dry_run=dry_run,
                                      cap_counter=caps)
+            unrequested_reject_ids = []
         else:
             # Enumerate first: an incomplete enumeration fails
             # loud before any record read or delete, and the
@@ -379,15 +420,40 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             deletion = delete_on_reject(counting, decisions,
                                         dry_run=dry_run,
                                         cap_counter=caps)
-    except DeletionVerificationError:
+    except DeletionVerificationError as exc:
+        # Post-enumeration failure: the alert report carries
+        # the enumerated unrequested IDs too (PR #301 QA).
+        exc.unrequested_reject_ids = unrequested_reject_ids
+        if isinstance(exc.report, dict):
+            exc.report["unrequested_reject_ids"] = \
+                unrequested_reject_ids
+        raise
+    except DeletionError as exc:
+        # Core failure after enumeration (e.g. malformed
+        # snapshot listing): attach the counted fields so the
+        # CLI report carries them (PR #301 QA bound).
+        exc.deletes_attempted = counting.deletes_attempted
+        exc.unrequested_reject_ids = unrequested_reject_ids
         raise
     except (CapExceeded, CounterUnavailable) as exc:
         raise DeletionActionsError(
             "cap_exceeded", str(exc),
-            deletes_attempted=counting.deletes_attempted)
+            deletes_attempted=counting.deletes_attempted,
+            unrequested_reject_ids=unrequested_reject_ids)
     except DeletionActionsError as exc:
         exc.deletes_attempted = counting.deletes_attempted
+        if exc.unrequested_reject_ids is None:
+            exc.unrequested_reject_ids = unrequested_reject_ids
         raise
+    except R2StoreError as exc:
+        # Real-store failure (HTTP/transport/malformed): wrap
+        # with the actual deletes_attempted and enumerated
+        # unrequested IDs, so a failure after deletes began
+        # still emits a counted report, never a traceback.
+        raise DeletionActionsError(
+            exc.reason, str(exc),
+            deletes_attempted=counting.deletes_attempted,
+            unrequested_reject_ids=unrequested_reject_ids)
     except TriageActionsError as exc:
         # Store-layer failure (e.g. LocalDirectoryStore symlink
         # escape on the realpath path): wrap it with the actual
@@ -396,7 +462,8 @@ def run_deletion_dispatch(store, *, operation, run_id="",
         # traceback that leaves the count unreported.
         raise DeletionActionsError(
             exc.reason, exc.detail,
-            deletes_attempted=counting.deletes_attempted)
+            deletes_attempted=counting.deletes_attempted,
+            unrequested_reject_ids=unrequested_reject_ids)
     return {
         "outcome": "success",
         "operation": operation,
@@ -414,8 +481,11 @@ def run_deletion_dispatch(store, *, operation, run_id="",
     }
 
 
-def _writes_enabled_from_env():
-    return os.environ.get("PIPELINE_WRITES_ENABLED", "").strip() \
+def _curation_writes_enabled_from_env():
+    # Curation's own enable variable, separate from ingest's
+    # PIPELINE_WRITES_ENABLED (which stays deleted/absent):
+    # the surfaces enable independently, Ben-gated each.
+    return os.environ.get("CURATION_WRITES_ENABLED", "").strip() \
         .lower() in ("1", "true", "yes")
 
 
@@ -452,26 +522,43 @@ def main(argv=None):
         reject_ids = parse_id_list(args.reject_ids)
         _validate_inputs(args.operation, args.run_id, args.date,
                          reject_ids)
-        if args.mode == "write" and not _writes_enabled_from_env():
+        curation_enabled = _curation_writes_enabled_from_env()
+        if args.mode == "write" and not curation_enabled:
             raise DeletionActionsError(
                 "writes_not_enabled",
-                "write mode but PIPELINE_WRITES_ENABLED is not "
+                "write mode but CURATION_WRITES_ENABLED is not "
                 "set; both switches must be on before any real "
-                "delete, and enabling them is Ben's Phase 3 "
-                "go-ahead. Nothing was read or deleted.")
-        if not args.store_dir:
+                "delete, and enabling them is Ben's call. "
+                "Nothing was read or deleted.")
+        caps = CapCounter()
+        if args.store_dir:
+            # Local fixtures/dev only; the workflow never
+            # passes --store-dir, and local runs hold no
+            # credentials, so no kill-switch guard here.
+            store = LocalDirectoryStore(args.store_dir)
+            guard = None
+        elif args.mode != "write":
             raise DeletionActionsError(
                 "r2_store_unavailable_phase3",
-                "no R2 store adapter exists yet and repo secrets "
-                "are not wired into this workflow; enabling R2 "
-                "reads/deletes is Ben's Phase 3 gate. Dispatch "
-                "inputs were received and validated; nothing was "
-                "read or deleted.")
+                "dry-run dispatch holds no R2 credentials (the "
+                "workflow wires secrets only for mode=write "
+                "with CURATION_WRITES_ENABLED set), so decision "
+                "records cannot be read; dispatch inputs were "
+                "received and validated, nothing was read or "
+                "deleted.")
+        else:
+            # Both gates on: real store + guard on one caps
+            # ledger. Construction fails closed on
+            # missing/invalid R2 config before any request.
+            store = make_r2_store(args.mode, True, caps=caps)
+            guard = make_kill_switch_guard(
+                args.mode, True, caps=caps)
         report = run_deletion_dispatch(
-            LocalDirectoryStore(args.store_dir),
+            store,
             operation=args.operation, run_id=args.run_id,
             date_str=args.date, reject_ids=reject_ids,
-            dry_run=(args.mode == "dry-run"))
+            dry_run=(args.mode == "dry-run"), caps=caps,
+            kill_switch_guard=guard)
         return emit(report, 0)
     except DeletionVerificationError as exc:
         # Deletes were attempted and verification by listing
@@ -481,18 +568,23 @@ def main(argv=None):
             "reason": "deletion_verification_failed",
             "detail": str(exc),
             "operation": args.operation,
+            "unrequested_reject_ids": getattr(
+                exc, "unrequested_reject_ids", None),
             "deletion": exc.report,
             "deletes_attempted": exc.report["deletes_attempted"],
             "writes_attempted": 0,
         }, 1)
     except (TriageError, TriageActionsError, DeletionError,
-            DeletionActionsError,
+            DeletionActionsError, WritePathUnavailable,
+            R2StoreError,
             CapExceeded, CounterUnavailable) as exc:
         return emit({
             "outcome": "failed",
             "reason": getattr(exc, "reason", type(exc).__name__),
             "detail": str(exc),
             "operation": args.operation,
+            "unrequested_reject_ids": getattr(
+                exc, "unrequested_reject_ids", None),
             "deletes_attempted": getattr(
                 exc, "deletes_attempted", 0),
             "writes_attempted": 0,

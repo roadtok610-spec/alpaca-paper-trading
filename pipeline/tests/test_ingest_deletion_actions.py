@@ -20,6 +20,10 @@ from pipeline.ingest.deletion_actions import (  # noqa: E402
     main,
     run_deletion_dispatch,
 )
+from pipeline.ingest.deletion import (  # noqa: E402
+    DeletionError,
+    DeletionVerificationError,
+)
 from pipeline.ingest.triage_actions import (  # noqa: E402
     LocalDirectoryStore,
     TriageActionsError,
@@ -361,7 +365,8 @@ class DeletionCliTestCase(unittest.TestCase):
         code, report = self.run_cli([
             "--operation", "weekend-purge", "--mode", "write",
             "--store-dir", self.root],
-            env={"PIPELINE_WRITES_ENABLED": ""})
+            env={"CURATION_WRITES_ENABLED": "",
+                 "PIPELINE_WRITES_ENABLED": "true"})
         self.assertEqual(code, 1)
         self.assertEqual(report["reason"], "writes_not_enabled")
         self.assertTrue(os.path.exists(body_path(self.root, "a1")))
@@ -417,6 +422,162 @@ class LocalStoreRealpathTestCase(unittest.TestCase):
             with self.assertRaises(TriageActionsError):
                 store.delete_object("link.txt")
             self.assertTrue(os.path.exists(secret))
+
+
+class CurationCliGateTestCase(unittest.TestCase):
+    """CURATION_WRITES_ENABLED gates curation independently;
+    failure reports carry unrequested_reject_ids (QA, PR #301):
+    the enumerated list post-enumeration, null before it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        seed(self.root)
+        self.report = os.path.join(self.root, "report.json")
+
+    def run_cli(self, argv, env):
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("sys.stdout"):
+                code = main(argv + ["--report", self.report])
+        with open(self.report, encoding="utf-8") as fh:
+            return code, json.load(fh)
+
+    def test_dry_run_with_curation_variable_still_no_store(self):
+        code, report = self.run_cli([
+            "--operation", "delete-on-reject", "--run-id", RUN,
+            "--date", DATE, "--reject-ids", "a1"],
+            {"CURATION_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"],
+                         "r2_store_unavailable_phase3")
+        self.assertIsNone(report["unrequested_reject_ids"])
+        self.assertEqual(report["deletes_attempted"], 0)
+
+    def test_write_enabled_missing_r2_config_fails_closed(self):
+        code, report = self.run_cli([
+            "--operation", "weekend-purge", "--mode", "write"],
+            {"CURATION_WRITES_ENABLED": "true"})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"], "WritePathUnavailable")
+        self.assertIsNone(report["unrequested_reject_ids"])
+        self.assertTrue(os.path.exists(body_path(self.root, "a1")))
+
+    def test_write_enabled_constructs_store_and_guard(self):
+        class RealLocalStore(LocalDirectoryStore):
+            is_real_r2_store = True
+
+        class ClearGuard:
+            def kill_switch_tripped(self):
+                return False
+
+        calls = []
+
+        def fake_store(mode, enabled, caps=None):
+            calls.append(("store", mode, enabled))
+            return RealLocalStore(self.root)
+
+        def fake_guard(mode, enabled, caps=None):
+            calls.append(("guard", mode, enabled))
+            return ClearGuard()
+
+        with mock.patch.object(deletion_actions, "make_r2_store",
+                               fake_store), \
+                mock.patch.object(
+                    deletion_actions, "make_kill_switch_guard",
+                    fake_guard):
+            code, report = self.run_cli([
+                "--operation", "delete-on-reject",
+                "--run-id", RUN, "--date", DATE,
+                "--reject-ids", "a1", "--mode", "write"],
+                {"CURATION_WRITES_ENABLED": "yes"})
+        self.assertEqual(code, 0)
+        self.assertEqual(report["deletes_attempted"], 1)
+        self.assertEqual(report["unrequested_reject_ids"], ["a2"])
+        self.assertFalse(os.path.exists(body_path(self.root, "a1")))
+        self.assertTrue(os.path.exists(body_path(self.root, "a2")))
+        self.assertEqual(calls, [("store", "write", True),
+                                 ("guard", "write", True)])
+
+    def test_post_enumeration_failure_carries_unrequested(self):
+        # a3 has no reject record: refusal after enumeration,
+        # so the failure report names unrequested a2 (PR #301).
+        code, report = self.run_cli([
+            "--operation", "delete-on-reject", "--run-id", RUN,
+            "--date", DATE, "--reject-ids", "a1,a3",
+            "--store-dir", self.root], {})
+        self.assertEqual(code, 1)
+        self.assertEqual(report["reason"],
+                         "decision_record_absent")
+        self.assertEqual(report["unrequested_reject_ids"], ["a2"])
+        self.assertEqual(report["deletes_attempted"], 0)
+        self.assertTrue(os.path.exists(body_path(self.root, "a1")))
+
+    def test_verification_failure_carries_unrequested(self):
+        class StubbornStore:
+            is_real_r2_store = True
+
+            def list_page(self, prefix, token=None):
+                if prefix.startswith("curated/"):
+                    keys = ["curated/%s/%s/%s.reject.txt"
+                            % (DATE, RUN, i) for i in ("a1", "a2")]
+                else:
+                    keys = ["bodies/%s/a1.txt" % DATE]
+                return {"objects": [{"key": k} for k in keys],
+                        "continuation_token": None}
+
+            def get_object(self, key):
+                return reject_record("a1").encode("utf-8")
+
+            def delete_object(self, key):
+                return {"key": key, "deleted": True}  # lies
+
+        with self.assertRaises(DeletionVerificationError) as ctx:
+            run_deletion_dispatch(
+                StubbornStore(), operation="delete-on-reject",
+                run_id=RUN, date_str=DATE, reject_ids=["a1"],
+                dry_run=False)
+        self.assertEqual(ctx.exception.unrequested_reject_ids,
+                         ["a2"])
+        self.assertEqual(
+            ctx.exception.report["unrequested_reject_ids"], ["a2"])
+
+    def test_pre_enumeration_failure_unrequested_is_none(self):
+        store = LocalDirectoryStore(self.root)
+        with self.assertRaises(DeletionActionsError) as ctx:
+            run_deletion_dispatch(
+                store, operation="delete-on-reject", run_id=RUN,
+                date_str=DATE, reject_ids=["a1", "a1"])
+        self.assertIsNone(ctx.exception.unrequested_reject_ids)
+
+
+    def test_core_failure_after_enumeration_carries_unrequested(self):
+        class MalformedSnapshotStore:
+            is_real_r2_store = True
+
+            def list_page(self, prefix, token=None):
+                if prefix.startswith("curated/"):
+                    keys = ["curated/%s/%s/%s.reject.txt"
+                            % (DATE, RUN, i) for i in ("a1", "a2")]
+                    return {"objects": [{"key": k} for k in keys],
+                            "continuation_token": None}
+                return {"objects": "not-a-list",
+                        "continuation_token": None}
+
+            def get_object(self, key):
+                return reject_record("a1").encode("utf-8")
+
+            def delete_object(self, key):
+                raise AssertionError("must not be called")
+
+        with self.assertRaises(DeletionError) as ctx:
+            run_deletion_dispatch(
+                MalformedSnapshotStore(),
+                operation="delete-on-reject", run_id=RUN,
+                date_str=DATE, reject_ids=["a1"], dry_run=False)
+        self.assertEqual(ctx.exception.unrequested_reject_ids,
+                         ["a2"])
+        self.assertEqual(ctx.exception.deletes_attempted, 0)
 
 
 if __name__ == "__main__":

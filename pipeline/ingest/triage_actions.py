@@ -12,24 +12,37 @@ false-negative audit. One report covers the whole dispatch, so
 the Actions log records exactly what Data submitted and what
 code did with it.
 
-Dormancy, stated plainly: the real R2 writer exists behind both
-write gates (writer.py), but there is no R2 store adapter for
-reads/deletes yet, and enabling R2 reads/writes with repo secrets
-is Ben's Phase 3 gate. So the store is an injected
-protocol -- ``get_object`` / ``list_page`` / ``delete_object``
-(the deletion lifecycle's client contract, including
+Dormancy, stated plainly: the real R2 store adapter now
+exists (writer.R2Store, same gated client as the writer), but
+enabling it is Ben's call, per surface: curation dispatches
+gate on ``CURATION_WRITES_ENABLED`` -- separate from ingest's
+``PIPELINE_WRITES_ENABLED``, which stays deleted/absent so
+ingest remains off while curation can enable independently
+(Primary assignment Dec 24, 2026). The workflow wires R2
+secrets into the step only when mode=write AND
+``CURATION_WRITES_ENABLED`` is truthy, exactly like ingest;
+every other dispatch (dry-run, or write with the variable off)
+receives no credentials and this CLI fails closed before any
+store read, fetch, or Put -- ``r2_store_unavailable_phase3``
+for dry-run (a dry-run cannot read the manifest without
+credentials, and the write-capable keys are not handed to a
+dry-run), ``writes_not_enabled`` for write with the variable
+off, matching ingest/deletion. With both gates on, the CLI
+constructs store + writer + kill-switch guard on one caps
+ledger and the guard is read before any store read: tripped
+or unreadable aborts ``kill_switch_tripped``. Missing/invalid
+R2 config with both gates on fails closed, never a silent
+dry-run. The store is still an injected protocol --
+``get_object`` / ``list_page`` / ``delete_object`` (the
+deletion lifecycle's client contract, including
 ``delete_object`` as idempotent-success for an absent key,
 S3/R2-style; absence is proven by listing, never inferred from
-a delete error) -- and the only implementation shipped here is
-``LocalDirectoryStore`` for offline fixtures and local dev. The
-CLI without ``--store-dir`` fails closed with
-``r2_store_unavailable_phase3`` rather than pretending: the
-workflow plumbing (inputs, report, artifact) is real, the R2
-adapter lands with the Phase 3 canary PR under Ben's go-ahead.
-Writes go through the writer factory like ingest: dry-run/null
-writer by default (``writes_attempted`` stays 0), and write mode
-plus the writes-enabled switch constructs the real writer --
-which still cannot run here without the store adapter.
+a delete error) -- with ``LocalDirectoryStore`` for offline
+fixtures/dev (explicit ``--store-dir``, which the workflow
+never passes; local dry-run needs no gates and reads no
+credentials) and ``writer.R2Store`` for the gated real path.
+Nothing in this module sets the enable variable or dispatches
+anything; Ben gates enablement.
 
 Caps: store listings reserve one Class A attempt per page and
 object reads one Class B attempt each, reserve-before-request
@@ -45,7 +58,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from .caps import CapCounter
+from .caps import CapCounter, CapExceeded, CounterUnavailable
 from .fetcher import NoFollowTransport
 from .headline_triage import (
     TriageError,
@@ -56,8 +69,17 @@ from .headline_triage import (
     parse_id_list,
     validate_triage,
 )
-from .scraper import scrape_survivors
-from .writer import NullWriter, WritePathUnavailable, make_writer
+from .scraper import ScraperError, scrape_survivors
+from .writer import (
+    NullWriter,
+    R2StoreError,
+    R2WriteError,
+    StoreObjectAbsent,
+    WritePathUnavailable,
+    make_kill_switch_guard,
+    make_r2_store,
+    make_writer,
+)
 
 MANIFESTS_PREFIX = "manifests/"
 NORMALIZED_PREFIX = "normalized/"
@@ -73,8 +95,10 @@ class TriageActionsError(Exception):
         self.detail = detail
 
 
-class StoreObjectAbsent(Exception):
-    """get_object for a key that is not in the store."""
+# StoreObjectAbsent is defined in writer.py (the real store's
+# module) and imported above; re-exported here so existing
+# callers/tests importing it from triage_actions keep working
+# and local/real stores raise the one type cores catch.
 
 
 class LocalDirectoryStore:
@@ -267,12 +291,16 @@ def _validate_audit_sample_size(audit_sample_size):
 def run_triage_dispatch(store, transport, *, run_id, date_str,
                         reject_ids, survivor_ids,
                         audit_sample_size=0, writer=None,
-                        dry_run=True, now=None):
+                        dry_run=True, now=None,
+                        kill_switch_guard=None):
     """One headline-triage dispatch; returns the counted report.
 
     Order is deliberate: dormancy check before any store read,
-    completeness validation before any Put or fetch, reject log
-    before scraping (both charge the same caps ledger).
+    kill-switch guard (when supplied, i.e. the gated real R2
+    path) before any store read, completeness validation
+    before any Put or fetch, reject log before scraping (both
+    charge the same caps ledger). A cap refusal from the guard
+    read propagates (fail closed, zero store requests).
     """
     if not isinstance(dry_run, bool):
         raise WritePathUnavailable(
@@ -292,6 +320,12 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # Validate the curated key shape before touching the store:
     # a malformed date/run_id is a loud refusal, not a read.
     rejects_key = curated_rejects_key(date_str, run_id)
+    if kill_switch_guard is not None \
+            and kill_switch_guard.kill_switch_tripped():
+        raise TriageActionsError(
+            "kill_switch_tripped",
+            "kill-switch flag is tripped or unreadable; "
+            "refusing before any store read, fetch, or Put")
     caps = writer.caps
     manifest_key, manifest, records = _load_run(store, run_id, caps)
     started = manifest.get("started_at")
@@ -358,8 +392,11 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     }
 
 
-def _writes_enabled_from_env():
-    return os.environ.get("PIPELINE_WRITES_ENABLED", "").strip() \
+def _curation_writes_enabled_from_env():
+    # Curation's own enable variable, separate from ingest's
+    # PIPELINE_WRITES_ENABLED (which stays deleted/absent):
+    # the surfaces enable independently, Ben-gated each.
+    return os.environ.get("CURATION_WRITES_ENABLED", "").strip() \
         .lower() in ("1", "true", "yes")
 
 
@@ -395,30 +432,60 @@ def main(argv=None):
         reject_ids = parse_id_list(args.reject_ids)
         survivor_ids = parse_id_list(args.survivor_ids)
         _validate_audit_sample_size(args.audit_sample_size)
-        # Writer factory first: write mode + writes-enabled fails
-        # closed before any store read or fetch, like ingest.
-        writer = make_writer(
-            args.mode, _writes_enabled_from_env(),
-            caps=CapCounter())
-        if not args.store_dir:
+        curation_enabled = _curation_writes_enabled_from_env()
+        caps = CapCounter()
+        if args.store_dir:
+            # Local fixtures/dev only; the workflow never
+            # passes --store-dir. Writer factory first: write
+            # mode + curation enabled fails closed on missing
+            # R2 config before any store read or fetch, like
+            # ingest. No kill-switch guard locally: it reads
+            # real R2 and local runs hold no credentials.
+            writer = make_writer(
+                args.mode, curation_enabled, caps=caps)
+            store = LocalDirectoryStore(args.store_dir)
+            guard = None
+        elif args.mode == "write" and not curation_enabled:
+            raise TriageActionsError(
+                "writes_not_enabled",
+                "write mode but CURATION_WRITES_ENABLED is not "
+                "set; both switches must be on before any real "
+                "R2 read or Put, and enabling them is Ben's "
+                "call. Nothing was read, fetched, or written.")
+        elif args.mode != "write":
             raise TriageActionsError(
                 "r2_store_unavailable_phase3",
-                "no R2 store adapter exists yet and repo secrets "
-                "are not wired into this workflow; enabling R2 "
-                "reads/writes is Ben's Phase 3 gate. Dispatch "
-                "inputs were received and validated; nothing was "
-                "read, fetched, or written.")
+                "dry-run dispatch holds no R2 credentials (the "
+                "workflow wires secrets only for mode=write "
+                "with CURATION_WRITES_ENABLED set), so the run "
+                "manifest cannot be read; dispatch inputs were "
+                "received and validated, nothing was read, "
+                "fetched, or written.")
+        else:
+            # Both gates on: real store + writer + guard on
+            # one caps ledger. Construction fails closed on
+            # missing/invalid R2 config before any request.
+            writer = make_writer(args.mode, True, caps=caps)
+            store = make_r2_store(args.mode, True, caps=caps)
+            guard = make_kill_switch_guard(
+                args.mode, True, caps=caps)
         report = run_triage_dispatch(
-            LocalDirectoryStore(args.store_dir),
+            store,
             NoFollowTransport(),
             run_id=args.run_id, date_str=args.date,
             reject_ids=reject_ids, survivor_ids=survivor_ids,
             audit_sample_size=args.audit_sample_size,
             writer=writer, dry_run=(args.mode == "dry-run"),
-            now=datetime.now(timezone.utc))
+            now=datetime.now(timezone.utc),
+            kill_switch_guard=guard)
         return emit(report, 0)
-    except (TriageError, TriageActionsError,
-            WritePathUnavailable) as exc:
+    except (TriageError, TriageActionsError, ScraperError,
+            WritePathUnavailable, R2StoreError, R2WriteError,
+            CapExceeded, CounterUnavailable) as exc:
+        # R2WriteError included now that the real writer can
+        # be constructed here: a failed reject-log/body Put
+        # must emit the counted report (actual
+        # writes_attempted), never a bare traceback.
         return emit({
             "outcome": "failed",
             "reason": getattr(exc, "reason", type(exc).__name__),

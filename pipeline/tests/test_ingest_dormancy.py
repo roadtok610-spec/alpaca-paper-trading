@@ -15,6 +15,11 @@ not by reading the code and hoping:
   (mode=write AND the PIPELINE_WRITES_ENABLED repo variable), so
   dry-run/scheduled ticks never receive write credentials; the
   real R2 client lives only in writer.py, behind those gates;
+- the curation workflows (triage/deletion) wire the same R2
+  secrets only behind mode=write AND their own separate
+  CURATION_WRITES_ENABLED variable -- never ingest's
+  PIPELINE_WRITES_ENABLED, which stays deleted/absent so the
+  surfaces enable independently;
 - production ingest does not pass a fresh MockR2 as its
   kill-switch store: with both gates on it must read the real
   flag through writer.py's gated guard.
@@ -109,8 +114,10 @@ class WorkflowDormancyTestCase(unittest.TestCase):
 class TriageWorkflowDormancyTestCase(unittest.TestCase):
     """The headline-triage dispatch workflow (design record
     section 8) is dormant like ingest: dispatch-only, no
-    schedule/push, no secrets, dry-run default, and inputs
-    reach the CLI through env (never shell interpolation)."""
+    schedule/push, dry-run default, R2 secrets only behind
+    mode=write AND CURATION_WRITES_ENABLED (never ingest's
+    variable), and inputs reach the CLI through env (never
+    shell interpolation)."""
 
     def read(self):
         path = os.path.join(REPO_ROOT, ".github", "workflows",
@@ -127,13 +134,33 @@ class TriageWorkflowDormancyTestCase(unittest.TestCase):
                 re.match(r"\s*(schedule|push)\s*:", line),
                 "trigger found: %r" % line)
 
-    def test_no_secrets_and_dry_run_default(self):
+    def test_secrets_only_behind_both_curation_gates(self):
         text = self.read()
-        self.assertNotIn("secrets.", text)
-        self.assertNotIn("R2_ACCESS_KEY_ID", text)
-        self.assertNotIn("R2_SECRET_ACCESS_KEY", text)
         self.assertIn('default: "dry-run"', text)
         self.assertIn("contents: read", text)
+        # The analytics token never belongs in curation either.
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
+        # Curation gates on its OWN variable; ingest's variable
+        # is never referenced as a var/env here, so setting one
+        # surface's variable cannot enable the other.
+        self.assertNotIn("vars.PIPELINE_WRITES_ENABLED", text)
+        self.assertNotIn("PIPELINE_WRITES_ENABLED:", text)
+        self.assertIn(
+            "CURATION_WRITES_ENABLED: "
+            "${{ vars.CURATION_WRITES_ENABLED }}", text)
+        # Every secrets.* reference must be on a line gated by
+        # mode=write AND a truthy CURATION_WRITES_ENABLED, so a
+        # dry-run/disabled dispatch receives empty credentials.
+        secret_lines = [line for line in text.splitlines()
+                        if "secrets." in line]
+        self.assertEqual(len(secret_lines), 3)
+        for line in secret_lines:
+            self.assertIn("inputs.mode == 'write'", line)
+            self.assertIn("vars.CURATION_WRITES_ENABLED", line)
+            self.assertNotIn("PIPELINE_WRITES_ENABLED", line)
+        for name in ("CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID",
+                     "R2_SECRET_ACCESS_KEY"):
+            self.assertIn("secrets.%s" % name, text)
 
     def test_inputs_via_env_not_shell_interpolation(self):
         text = self.read()
@@ -146,7 +173,9 @@ class DeletionWorkflowDormancyTestCase(unittest.TestCase):
     """The body-deletion dispatch workflow (design record
     section 6) is dormant like triage: dispatch-only (scheduling
     the weekend purge is a later Ben-gated step), no
-    schedule/push, no secrets, dry-run default, inputs via env."""
+    schedule/push, dry-run default, R2 secrets only behind
+    mode=write AND CURATION_WRITES_ENABLED (never ingest's
+    variable), inputs via env."""
 
     def read(self):
         path = os.path.join(REPO_ROOT, ".github", "workflows",
@@ -163,13 +192,33 @@ class DeletionWorkflowDormancyTestCase(unittest.TestCase):
                 re.match(r"\s*(schedule|push)\s*:", line),
                 "trigger found: %r" % line)
 
-    def test_no_secrets_and_dry_run_default(self):
+    def test_secrets_only_behind_both_curation_gates(self):
         text = self.read()
-        self.assertNotIn("secrets.", text)
-        self.assertNotIn("R2_ACCESS_KEY_ID", text)
-        self.assertNotIn("R2_SECRET_ACCESS_KEY", text)
         self.assertIn('default: "dry-run"', text)
         self.assertIn("contents: read", text)
+        # The analytics token never belongs in curation either.
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
+        # Curation gates on its OWN variable; ingest's variable
+        # is never referenced as a var/env here, so setting one
+        # surface's variable cannot enable the other.
+        self.assertNotIn("vars.PIPELINE_WRITES_ENABLED", text)
+        self.assertNotIn("PIPELINE_WRITES_ENABLED:", text)
+        self.assertIn(
+            "CURATION_WRITES_ENABLED: "
+            "${{ vars.CURATION_WRITES_ENABLED }}", text)
+        # Every secrets.* reference must be on a line gated by
+        # mode=write AND a truthy CURATION_WRITES_ENABLED, so a
+        # dry-run/disabled dispatch receives empty credentials.
+        secret_lines = [line for line in text.splitlines()
+                        if "secrets." in line]
+        self.assertEqual(len(secret_lines), 3)
+        for line in secret_lines:
+            self.assertIn("inputs.mode == 'write'", line)
+            self.assertIn("vars.CURATION_WRITES_ENABLED", line)
+            self.assertNotIn("PIPELINE_WRITES_ENABLED", line)
+        for name in ("CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID",
+                     "R2_SECRET_ACCESS_KEY"):
+            self.assertIn("secrets.%s" % name, text)
 
     def test_inputs_via_env_not_shell_interpolation(self):
         text = self.read()
