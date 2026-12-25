@@ -245,6 +245,25 @@ terms reading).
   store adapter (manifest/normalized reads + deletes) exist
   behind their gates; what remains is enablement itself.
   Enabling any R2 write stays Ben's call, per surface (below).
+- `cross_tick_dedupe.py` — cross-tick dedupe core (Ben ruling
+  Dec 24, 2026 via Primary; QA build slice): code, not Data,
+  filters already-curated records before headline triage, since
+  the same latest-100 window re-fetches q15. Deterministic set
+  difference keyed by `(record_id, content_hash)` — an exact
+  prior curated-decision pair is filtered into the explicit
+  `already_curated` completeness bucket (rejects + survivors +
+  already_curated = items seen, disjoint; completeness extended,
+  never loosened), and the same ID with a changed hash resurfaces
+  as an edited version. Prior-decision source of truth is curated
+  decisions only (headline-reject log lines, briefs, body-reject
+  records); prior manifests are hash lookup by the decision's own
+  run, never proof of curation, so a skipped tick's records
+  resurface. Pure functions, no network/R2/writes; the read
+  surface feeding Data the new-ID list (explicit lookback window,
+  incomplete enumeration fails loud, caps counted by the adapter)
+  is a separate wiring PR (the curation R2 store adapter merged
+  dormant in PR #304; this core adds no wiring to it). Gate on
+  the full pipeline step 3 running.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/survivor ID lists (inputs

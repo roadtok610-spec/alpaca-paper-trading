@@ -129,37 +129,58 @@ def _check_list(ids, label):
     return ids
 
 
-def validate_triage(manifest, *, reject_ids, survivor_ids):
-    """Enforce rejects + survivors = items seen, exactly.
+def validate_triage(manifest, *, reject_ids, survivor_ids,
+                    already_curated_ids=()):
+    """Enforce rejects + survivors (+ already_curated) = items seen.
 
     Returns the completeness report. Unknown IDs (not in the
-    manifest), IDs in both lists, duplicates within a list, and
-    missing IDs (limbo) all raise TriageError naming the offenders.
+    manifest), IDs in more than one list, duplicates within a list,
+    and missing IDs (limbo) all raise TriageError naming the
+    offenders.
+
+    ``already_curated_ids`` is the cross-tick dedupe bucket (Ben
+    ruling Dec 24, 2026; cross_tick_dedupe.py): records code
+    filtered before headline triage because an exact
+    (record_id, content_hash) pair was curated in a prior tick.
+    It extends the partition, never loosens it -- the three lists
+    must be disjoint and cover the manifest exactly, so a repeat
+    tick neither fails completeness nor drops repeats silently.
+    The default empty bucket keeps the original two-list invariant
+    for runs with no dedupe filtering.
     """
     items = manifest_record_ids(manifest)
     item_set = set(items)
     rejects = _check_list(reject_ids, "reject list")
     survivors = _check_list(survivor_ids, "survivor list")
-    unknown = [i for i in rejects + survivors if i not in item_set]
+    already_curated = _check_list(
+        already_curated_ids, "already_curated list")
+    submitted = rejects + survivors + already_curated
+    unknown = [i for i in submitted if i not in item_set]
     if unknown:
         raise TriageError(
             "submitted IDs not in the run manifest: %s"
             % ", ".join(sorted(set(unknown))))
-    overlap = sorted(set(rejects) & set(survivors))
+    seen = set()
+    overlap = set()
+    for article_id in submitted:
+        if article_id in seen:
+            overlap.add(article_id)
+        seen.add(article_id)
     if overlap:
         raise TriageError(
-            "article_ids in both reject and survivor lists: %s"
-            % ", ".join(overlap))
-    missing = [i for i in items
-               if i not in set(rejects) and i not in set(survivors)]
+            "article_ids in more than one of reject, survivor, "
+            "and already_curated lists: %s"
+            % ", ".join(sorted(overlap)))
+    missing = [i for i in items if i not in seen]
     if missing:
         raise TriageError(
-            "completeness broken: %d item(s) in neither list "
+            "completeness broken: %d item(s) in no list "
             "(limbo): %s" % (len(missing), ", ".join(missing)))
     return {
         "items_seen": len(items),
         "headline_rejects": len(rejects),
         "survivors": len(survivors),
+        "already_curated": len(already_curated),
         "complete": True,
     }
 
