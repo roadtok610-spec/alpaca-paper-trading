@@ -1,0 +1,990 @@
+"""Per-date decision index core (slice 1: pure, dormant).
+
+Design: ``pipeline/docs/decision-index-design.md`` (#310, merged).
+Slicing ruling: Primary, #pipeline ts 1798214721.744649, adopting
+Data ts 1798213561.825079 and QA ts 1798214150.999339. This module
+is slice 1 only -- schema v1 parse/validate/build/merge, exact-cover
+footing, kind-conflict validation, pending/missing/disagreement
+classification, deterministic probabilistic sampling, and cap
+projection. It is pure: no R2, no network, no workflow wiring, no
+writer. Nothing here reads or writes an index object; the close
+dispatch (2b), triage-report persistence (2a), backfill (3), and
+the dedupe read-path switch (4) are later slices, and every write
+or enablement stays behind the existing Ben gates.
+
+The index is a derived cache at ``curated-index/<YYYY-MM-DD>.json``
+(schema ``decision-index/v1``), never the source of truth. A corrupt
+index must fail loud with a named reason, never degrade into a
+smaller ``already_curated`` set: unknown schema, a date that does
+not match the key, counts that do not foot, malformed
+record_id/content_hash/kind, a duplicate run_id, or the same
+``(record_id, content_hash)`` pair under two kinds all raise
+:class:`DecisionIndexError`. Exact duplicate pairs under the same
+kind collapse (union semantics, as in ``cross_tick_dedupe``) and
+are counted in the report. ``already_curated`` records are never
+re-indexed under the closing run -- only ``already_curated_count``
+is recorded, so ``len(entries) + already_curated_count`` foots to
+the run manifest's record count.
+
+Age-provenance contract (nit (b), pinned here for slice 4): a
+pending run's age comes from the **R2-adapter listing** -- the
+``list_page`` object shape ``writer.R2Store`` already returns,
+``{"key", "size"?, "last_modified"?}`` with ``last_modified`` an
+aware datetime parsed from ListObjectsV2 ``LastModified`` -- taking
+the earliest object in the run folder, per the design note's
+"earliest object last-modified time in the listing". The read-api
+Worker listing carries no ``last_modified`` field (it carries
+``uploaded``), so slice 4's read surface must present this adapter
+shape (a dedicated read-only R2 credential listing, or an adapter
+that normalizes the Worker's ``uploaded`` to ``last_modified``
+before calling this core); it must not hand this core a listing
+with no age and hope. Missing, naive, or unparseable age is a
+named fail of the whole dedupe tick
+(``decision_index_pending_age_missing`` / ``..._age_invalid``):
+never default-young, never silently ignore the pending folder,
+no decisions that tick.
+
+Sampling (nit (d) / ruling item 6): deterministic probabilistic
+sampling, seed derived from date + dispatch id, no persisted
+state. It is *not* guaranteed rotation -- coverage is
+probabilistic, and the dispatch report must record the seed and
+sampled run_ids this helper returns so a sample is reproducible
+after the fact.
+
+Cap arithmetic (nit (a)): steady state 37 Class B of 500 at q15
+(4 index + 1 current manifest + 4 sampled runs/date x 4 dates x
+log+manifest); one pending run worst case 40 (37 + log + manifest
++ the +1 triage-report read the absent-log zero rule needs);
+sampled worst case 53 (37 + 16 triage-report reads, one per
+sampled run whose log is absent). :func:`project_class_b_reads`
+carries the report reads explicitly so no caller tests against
+the stale pre-nit 39.
+"""
+import hashlib
+import json
+import re
+from datetime import date, datetime, timedelta, timezone
+
+SCHEMA = "decision-index/v1"
+INDEX_PREFIX = "curated-index/"
+TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
+DECISION_KINDS = ("headline_reject", "brief", "body_reject")
+
+# Pending bound (design note section 4): 2 hours from the folder's
+# earliest listing last_modified -- 8 q15 ticks, long enough for
+# Data's read/decide/close cycle, short enough that an abandoned
+# run surfaces the same day. Named, reported with each pending
+# run's age; past it is a named operational failure, not a cap one.
+PENDING_AGE_BOUND = timedelta(hours=2)
+PENDING_AGE_BOUND_SECONDS = int(PENDING_AGE_BOUND.total_seconds())
+
+# Sampled reconciliation: 4 indexed runs per date per dispatch
+# (Primary ruling, design note section 6), 4-date lookback window.
+SAMPLE_RUNS_PER_DATE = 4
+LOOKBACK_DATES = 4
+
+# Age provenance, named so slice 4 and its fixtures test against
+# the contract in the module docstring, not against a guess.
+AGE_PROVENANCE = "r2_adapter_listing_last_modified"
+
+_RECORD_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTENT_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MANIFEST_KEY_RE = re.compile(
+    r"^manifests/(\d{8}T\d{6}Z)-([A-Za-z0-9][A-Za-z0-9._-]*)\.json$")
+
+_INDEX_KEYS = frozenset({"schema", "date", "generated_at", "runs"})
+_RUN_KEYS = frozenset({
+    "run_id", "manifest_key", "counts", "already_curated_count",
+    "entries",
+})
+
+
+class DecisionIndexError(Exception):
+    """The index/pending input cannot be trusted; fail loudly.
+
+    ``reason`` is the machine-readable named state
+    (``decision_index_missing``, ``decision_index_disagreement``,
+    ``decision_index_pending_expired``, ...); ``detail`` names the
+    run(s)/values involved for the dispatch report.
+    """
+
+    def __init__(self, reason, detail):
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _corrupt(detail):
+    return DecisionIndexError("decision_index_corrupt", detail)
+
+
+def _check_date(value, label="date"):
+    if not isinstance(value, str) or not _DATE_RE.match(value):
+        raise _corrupt("%s %r is not a YYYY-MM-DD date" % (label, value))
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise _corrupt("%s %r is not a real calendar date"
+                       % (label, value))
+    return value
+
+
+def _check_run_id(value):
+    if not isinstance(value, str) or not _RUN_ID_RE.match(value) \
+            or ".." in value:
+        raise _corrupt("run_id %r is not well-formed" % (value,))
+    return value
+
+
+def _check_record_id(value, label="record_id"):
+    if not isinstance(value, str) or not _RECORD_ID_RE.match(value):
+        raise _corrupt(
+            "%s %r is not a 64-char hex record_id; refusing rather "
+            "than guessing which record was decided" % (label, value))
+    return value
+
+
+def _check_content_hash(value):
+    if not isinstance(value, str) \
+            or not _CONTENT_HASH_RE.match(value):
+        raise _corrupt(
+            "content_hash %r is not sha256:<64 hex>; refusing "
+            "rather than guessing the curated version" % (value,))
+    return value
+
+
+def _check_kind(value):
+    if value not in DECISION_KINDS:
+        raise _corrupt(
+            "kind %r is not one of %s" % (value, list(DECISION_KINDS)))
+    return value
+
+
+def _check_count(value, label):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < 0:
+        raise _corrupt("%s %r is not a non-negative int"
+                       % (label, value))
+    return value
+
+
+def index_key(date_str):
+    """``curated-index/<YYYY-MM-DD>.json`` for a date partition."""
+    return "%s%s.json" % (INDEX_PREFIX, _check_date(date_str))
+
+
+def triage_report_key(date_str, run_id):
+    """Persisted triage-report key (design note section 3).
+
+    Pure key shape only; persisting the report is slice 2a, inside
+    the existing curation gate. Nothing here writes it.
+    """
+    return "%s%s/%s.json" % (
+        TRIAGE_REPORT_PREFIX, _check_date(date_str),
+        _check_run_id(run_id))
+
+
+def _check_manifest_key(value, *, run_id, date_str=None):
+    if not isinstance(value, str):
+        raise _corrupt("manifest_key %r is not a string" % (value,))
+    match = _MANIFEST_KEY_RE.match(value)
+    if not match or ".." in value:
+        raise _corrupt(
+            "manifest_key %r is not "
+            "manifests/<compact-ts>-<run-id>.json" % (value,))
+    compact, key_run_id = match.groups()
+    if key_run_id != run_id:
+        raise _corrupt(
+            "manifest_key %r names run %r, not %r"
+            % (value, key_run_id, run_id))
+    try:
+        datetime.strptime(compact, "%Y%m%dT%H%M%SZ")
+    except ValueError:
+        raise _corrupt(
+            "manifest_key %r carries an unparseable compact "
+            "timestamp" % (value,))
+    if date_str is not None \
+            and compact[:8] != date_str.replace("-", ""):
+        raise _corrupt(
+            "manifest_key %r is not filed under date partition %s"
+            % (value, date_str))
+    return value
+
+
+def _parse_generated_at(value):
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str):
+        try:
+            moment = datetime.fromisoformat(
+                value.replace("Z", "+00:00"))
+        except ValueError:
+            raise _corrupt("generated_at %r is not ISO-8601"
+                           % (value,))
+    else:
+        raise _corrupt("generated_at %r is not a timestamp"
+                       % (value,))
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise _corrupt(
+            "generated_at %r is naive; index timestamps are UTC"
+            % (value,))
+    return moment.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _validate_triple(entry, label="entry"):
+    if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+        raise _corrupt(
+            "%s %r is not a [record_id, content_hash, kind] triple"
+            % (label, entry))
+    record_id, content_hash, kind = entry
+    return [_check_record_id(record_id),
+            _check_content_hash(content_hash),
+            _check_kind(kind)]
+
+
+def _validate_run(run, *, date_str=None, manifest_record_count=None):
+    """One run object, normalized (entries sorted, counts footed)."""
+    if not isinstance(run, dict):
+        raise _corrupt("run %r is not an object" % (run,))
+    if set(run) != _RUN_KEYS:
+        raise _corrupt(
+            "run keys %s are not exactly %s; unknown/missing fields "
+            "in a derived cache are corruption, not extensibility"
+            % (sorted(run), sorted(_RUN_KEYS)))
+    run_id = _check_run_id(run["run_id"])
+    manifest_key = _check_manifest_key(
+        run["manifest_key"], run_id=run_id, date_str=date_str)
+    already = _check_count(
+        run["already_curated_count"], "already_curated_count")
+    counts_in = run["counts"]
+    if not isinstance(counts_in, dict) \
+            or set(counts_in) != set(DECISION_KINDS):
+        raise _corrupt(
+            "run %s counts keys %r are not exactly the decision "
+            "kinds %s" % (run_id,
+                          sorted(counts_in)
+                          if isinstance(counts_in, dict) else counts_in,
+                          list(DECISION_KINDS)))
+    counts = {kind: _check_count(counts_in[kind],
+                                  "counts[%s]" % kind)
+              for kind in DECISION_KINDS}
+    entries_in = run["entries"]
+    if not isinstance(entries_in, list):
+        raise _corrupt("run %s entries is not a list" % run_id)
+    entries = []
+    seen_ids = set()
+    actual = {kind: 0 for kind in DECISION_KINDS}
+    for entry in entries_in:
+        triple = _validate_triple(entry, label="run %s entry" % run_id)
+        if triple[0] in seen_ids:
+            raise _corrupt(
+                "run %s indexes record_id %s twice; exact-cover "
+                "buckets are disjoint, so one run decides a record "
+                "at most once" % (run_id, triple[0]))
+        seen_ids.add(triple[0])
+        actual[triple[2]] += 1
+        entries.append(triple)
+    if actual != counts:
+        raise _corrupt(
+            "run %s counts %s do not foot to its entries %s"
+            % (run_id, counts, actual))
+    if manifest_record_count is not None:
+        _check_count(manifest_record_count, "manifest_record_count")
+        if len(entries) + already != manifest_record_count:
+            raise _corrupt(
+                "run %s does not foot to its manifest: %d entries "
+                "+ %d already_curated_count != %d manifest records"
+                % (run_id, len(entries), already,
+                   manifest_record_count))
+    entries.sort(key=lambda t: (t[0], t[1], t[2]))
+    return {
+        "run_id": run_id,
+        "manifest_key": manifest_key,
+        "counts": counts,
+        "already_curated_count": already,
+        "entries": entries,
+    }
+
+
+def build_run_entry(*, run_id, manifest_key, entries,
+                    already_curated_count,
+                    manifest_record_count=None, date_str=None):
+    """A validated schema-v1 run object from decision triples.
+
+    ``entries`` are the run's own decisions only -- headline
+    rejects, briefs, body rejects. ``already_curated`` records get
+    no entries here (the prior run owns their kind attribution);
+    only their count is recorded, and when the manifest count is
+    known the footing is checked here, at build time.
+    """
+    if isinstance(entries, (str, bytes, dict)) or entries is None:
+        raise _corrupt("entries must be an iterable of triples, "
+                       "not %r" % (entries,))
+    triples = [_validate_triple(e) for e in entries]
+    counts = {kind: 0 for kind in DECISION_KINDS}
+    for triple in triples:
+        counts[triple[2]] += 1
+    return _validate_run(
+        {"run_id": run_id, "manifest_key": manifest_key,
+         "counts": counts,
+         "already_curated_count": already_curated_count,
+         "entries": triples},
+        date_str=date_str,
+        manifest_record_count=manifest_record_count)
+
+
+def _check_id_bucket(ids, label):
+    if isinstance(ids, (str, bytes, dict)) or ids is None:
+        raise _corrupt("%s must be an iterable of record_ids, "
+                       "not %r" % (label, ids))
+    checked = []
+    seen = set()
+    for record_id in ids:
+        _check_record_id(record_id, label=label)
+        if record_id in seen:
+            raise _corrupt("%s lists record_id %s twice"
+                           % (label, record_id))
+        seen.add(record_id)
+        checked.append(record_id)
+    return checked
+
+
+def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
+                         brief_ids, body_reject_ids,
+                         already_curated_ids):
+    """The four-bucket exact cover close/backfill must prove.
+
+    Headline-reject IDs + brief IDs + body-reject IDs +
+    already_curated IDs = the manifest's record IDs exactly, all
+    four buckets disjoint (design note section 3 step 2). Returns
+    the counts; any overlap, unknown ID, or limbo record raises
+    ``decision_index_exact_cover_mismatch`` naming the offenders.
+    """
+    manifest_ids = _check_id_bucket(
+        manifest_record_ids, "manifest record_ids")
+    buckets = {
+        "headline_reject": _check_id_bucket(
+            headline_reject_ids, "headline_reject_ids"),
+        "brief": _check_id_bucket(brief_ids, "brief_ids"),
+        "body_reject": _check_id_bucket(
+            body_reject_ids, "body_reject_ids"),
+        "already_curated": _check_id_bucket(
+            already_curated_ids, "already_curated_ids"),
+    }
+    manifest_set = set(manifest_ids)
+    submitted = [rid for ids in buckets.values() for rid in ids]
+    unknown = sorted(set(submitted) - manifest_set)
+    seen = set()
+    overlap = set()
+    for record_id in submitted:
+        if record_id in seen:
+            overlap.add(record_id)
+        seen.add(record_id)
+    missing = sorted(manifest_set - seen)
+    if unknown or overlap or missing:
+        raise DecisionIndexError(
+            "decision_index_exact_cover_mismatch",
+            "exact cover broken: unknown=%s overlap=%s missing=%s; "
+            "headline rejects + briefs + body rejects + "
+            "already_curated must partition the manifest exactly"
+            % (unknown, sorted(overlap), missing))
+    return {
+        "manifest_records": len(manifest_ids),
+        "headline_reject": len(buckets["headline_reject"]),
+        "brief": len(buckets["brief"]),
+        "body_reject": len(buckets["body_reject"]),
+        "already_curated": len(buckets["already_curated"]),
+        "complete": True,
+    }
+
+
+def build_closed_run(*, run_id, manifest_key, manifest_records,
+                     headline_reject_ids, brief_ids, body_reject_ids,
+                     already_curated_ids, date_str=None):
+    """Run entry for a closing run, exact-cover verified.
+
+    ``manifest_records`` is an iterable of (record_id,
+    content_hash) pairs (or dicts with those keys) from the run's
+    own manifest -- the hash join, lookup only. Entries are built
+    for the three decision buckets; ``already_curated_ids``
+    contribute only ``already_curated_count``, never entries, so
+    kind attribution is not double-counted. The result foots:
+    entries + already_curated_count = manifest record count.
+    """
+    if isinstance(manifest_records, (str, bytes, dict)) \
+            or manifest_records is None:
+        raise _corrupt("manifest_records must be an iterable of "
+                       "(record_id, content_hash) pairs")
+    hashes = {}
+    for record in manifest_records:
+        if isinstance(record, dict):
+            pair = (record.get("record_id"),
+                    record.get("content_hash"))
+        elif isinstance(record, (list, tuple)) and len(record) == 2:
+            pair = tuple(record)
+        else:
+            raise _corrupt("manifest record %r is not a "
+                           "(record_id, content_hash) pair"
+                           % (record,))
+        record_id = _check_record_id(pair[0], label="manifest record")
+        if record_id in hashes:
+            raise _corrupt("manifest lists record_id %s twice"
+                           % record_id)
+        hashes[record_id] = _check_content_hash(pair[1])
+    cover = validate_exact_cover(
+        manifest_record_ids=list(hashes),
+        headline_reject_ids=headline_reject_ids,
+        brief_ids=brief_ids,
+        body_reject_ids=body_reject_ids,
+        already_curated_ids=already_curated_ids)
+    entries = []
+    for kind, ids in (("headline_reject", headline_reject_ids),
+                      ("brief", brief_ids),
+                      ("body_reject", body_reject_ids)):
+        for record_id in ids:
+            entries.append([record_id, hashes[record_id], kind])
+    return build_run_entry(
+        run_id=run_id, manifest_key=manifest_key, entries=entries,
+        already_curated_count=cover["already_curated"],
+        manifest_record_count=cover["manifest_records"],
+        date_str=date_str)
+
+
+def combine_decision_triples(index, pending_triples=()):
+    """Union of indexed + pending triples, kind conflicts loud.
+
+    Nit (d): kind-conflict validation applies to the combined
+    index+pending set, not the index alone -- a pending folder
+    deciding a pair under a different kind than the index holds
+    is the same audit falsification as two indexed runs doing it.
+    Exact duplicate pairs under the same kind collapse and are
+    counted. Returns unique triples (sorted), the pair set as a
+    sorted list for ``filter_already_curated``, counts by kind
+    over unique triples, and the collapsed-duplicate count.
+    """
+    triples = []
+    if index is not None:
+        parsed = parse_index(index)
+        for run in parsed["runs"]:
+            triples.extend(run["entries"])
+    if isinstance(pending_triples, (str, bytes, dict)) \
+            or pending_triples is None:
+        raise _corrupt("pending_triples must be an iterable of "
+                       "triples, not %r" % (pending_triples,))
+    for entry in pending_triples:
+        triples.append(_validate_triple(entry, label="pending entry"))
+    return _combine_triples(triples)
+
+
+def _combine_triples(triples):
+    """Union already-validated triples; kind conflict fails loud."""
+    kind_by_pair = {}
+    duplicates = 0
+    for record_id, content_hash, kind in triples:
+        pair = (record_id, content_hash)
+        existing = kind_by_pair.get(pair)
+        if existing is None:
+            kind_by_pair[pair] = kind
+        elif existing != kind:
+            raise DecisionIndexError(
+                "decision_index_kind_conflict",
+                "record_id %s (%s) is decided as both %s and %s; "
+                "kind attribution is audit data and silently "
+                "picking one would falsify it"
+                % (record_id, content_hash, existing, kind))
+        else:
+            duplicates += 1
+    unique = sorted(
+        [rid, chash, kind]
+        for (rid, chash), kind in kind_by_pair.items())
+    counts = {kind: 0 for kind in DECISION_KINDS}
+    for triple in unique:
+        counts[triple[2]] += 1
+    return {
+        "triples": unique,
+        "pairs": [[rid, chash] for rid, chash, _kind in unique],
+        "counts_by_kind": counts,
+        "duplicate_pairs_collapsed": duplicates,
+    }
+
+
+def parse_index(payload, *, expected_date=None):
+    """Parse + strictly validate a schema-v1 index object.
+
+    ``payload`` is bytes, str, or an already-decoded dict.
+    ``expected_date`` is the date from the key the object was read
+    under; a mismatch is corruption (the wrong date's cache must
+    never answer for this date). Returns the normalized index
+    (runs sorted by run_id, entries sorted) -- a fresh dict, so
+    callers cannot mutate the input through the result.
+    """
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = bytes(payload).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _corrupt("index object is not UTF-8: %s" % exc)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            raise _corrupt("index object is not readable JSON: %s"
+                           % exc)
+    if not isinstance(payload, dict):
+        raise _corrupt("index %r is not a JSON object" % (payload,))
+    if set(payload) != _INDEX_KEYS:
+        raise _corrupt(
+            "index keys %s are not exactly %s"
+            % (sorted(payload), sorted(_INDEX_KEYS)))
+    if payload["schema"] != SCHEMA:
+        raise _corrupt(
+            "index schema %r is not %r; an unknown schema must "
+            "never degrade into a smaller decided set"
+            % (payload["schema"], SCHEMA))
+    date_str = _check_date(payload["date"], label="index date")
+    if expected_date is not None:
+        _check_date(expected_date, label="expected_date")
+        if date_str != expected_date:
+            raise _corrupt(
+                "index date %s does not match its key date %s"
+                % (date_str, expected_date))
+    generated_at = _parse_generated_at(payload["generated_at"])
+    runs_in = payload["runs"]
+    if not isinstance(runs_in, list):
+        raise _corrupt("index runs is not a list")
+    runs = []
+    seen_run_ids = set()
+    for run in runs_in:
+        validated = _validate_run(run, date_str=date_str)
+        if validated["run_id"] in seen_run_ids:
+            raise _corrupt("index lists run_id %s twice"
+                           % validated["run_id"])
+        seen_run_ids.add(validated["run_id"])
+        runs.append(validated)
+    runs.sort(key=lambda r: r["run_id"])
+    index = {"schema": SCHEMA, "date": date_str,
+             "generated_at": generated_at, "runs": runs}
+    # Kind conflicts across runs are corruption at parse time,
+    # not something a later reader may trip over silently.
+    _combine_triples(
+        [entry for run in runs for entry in run["entries"]])
+    return index
+
+
+def build_index(*, date_str, generated_at, runs):
+    """A validated schema-v1 index from run objects."""
+    if isinstance(runs, (str, bytes, dict)) or runs is None:
+        raise _corrupt("runs must be an iterable of run objects")
+    return parse_index(
+        {"schema": SCHEMA, "date": _check_date(date_str),
+         "generated_at": _parse_generated_at(generated_at),
+         "runs": list(runs)},
+        expected_date=date_str)
+
+
+def serialize_index(index):
+    """Deterministic compact bytes for the index object.
+
+    Compact separators are the size arithmetic in the design note
+    (~1.6 MB at a full q15 date); sort_keys + the normalized
+    run/entry order make re-serializing the same index
+    byte-identical, which is what close idempotence compares.
+    """
+    parsed = parse_index(index)
+    return (json.dumps(parsed, separators=(",", ":"),
+                       sort_keys=True) + "\n").encode("utf-8")
+
+
+def merge_run(index, *, date_str, generated_at, run):
+    """Append one closed run to a date's index (pure).
+
+    ``index`` is the existing index (dict/bytes/str) or None when
+    absent -- creating it is the caller's first-close decision
+    (design note section 3: only when every other listed folder
+    is young pending; that listing check is the close dispatch's,
+    slice 2b). Returns ``(new_index, report)``. Re-merging the
+    identical run is an idempotent no-op returning the index
+    unchanged; the same run_id with different entries fails loud
+    ``decision_index_disagreement``, never overwrites; a kind
+    conflict with an existing run fails loud before any merge.
+    """
+    _check_date(date_str)
+    validated_run = _validate_run(run, date_str=date_str)
+    if index is None:
+        created = build_index(date_str=date_str,
+                              generated_at=generated_at,
+                              runs=[validated_run])
+        return created, {"outcome": "created",
+                         "run_id": validated_run["run_id"],
+                         "runs": 1}
+    parsed = parse_index(index, expected_date=date_str)
+    for existing in parsed["runs"]:
+        if existing["run_id"] == validated_run["run_id"]:
+            if existing == validated_run:
+                return parsed, {"outcome": "idempotent_noop",
+                                "run_id": validated_run["run_id"],
+                                "runs": len(parsed["runs"])}
+            raise DecisionIndexError(
+                "decision_index_disagreement",
+                "run %s is already indexed with different entries; "
+                "refusing to overwrite indexed decisions"
+                % validated_run["run_id"])
+    # Kind-conflict check on the would-be combined set, before
+    # the merged index exists anywhere.
+    combine_decision_triples(
+        parsed, pending_triples=validated_run["entries"])
+    merged = build_index(
+        date_str=date_str, generated_at=generated_at,
+        runs=parsed["runs"] + [validated_run])
+    return merged, {"outcome": "appended",
+                    "run_id": validated_run["run_id"],
+                    "runs": len(merged["runs"])}
+
+
+def pending_run_age_seconds(listing_objects, *, now, run_id=None):
+    """Age of a pending folder from its listing objects.
+
+    Age provenance (module docstring): ``listing_objects`` are
+    R2-adapter listing objects for the one run folder, each
+    ``{"key", "last_modified": aware datetime, ...}``; age is
+    ``now`` minus the earliest ``last_modified``. An empty
+    listing, or any object missing ``last_modified``, raises
+    ``decision_index_pending_age_missing`` -- never default-young
+    (a folder of unknown age treated as young would keep an
+    abandoned run pending forever). A naive or future
+    ``last_modified`` raises ``decision_index_pending_age_invalid``.
+    Either is a named fail of the whole dedupe tick (ruling
+    item 3); the caller must not decide that tick.
+    """
+    label = "pending run %s" % run_id if run_id else "pending run"
+    if not isinstance(now, datetime) or now.tzinfo is None \
+            or now.utcoffset() is None:
+        raise DecisionIndexError(
+            "decision_index_pending_age_invalid",
+            "%s age needs an aware 'now', got %r" % (label, now))
+    if isinstance(listing_objects, (str, bytes, dict)) \
+            or listing_objects is None:
+        raise DecisionIndexError(
+            "decision_index_pending_age_missing",
+            "%s has no listing objects to age from (%s contract); "
+            "failing the whole dedupe tick rather than defaulting "
+            "young" % (label, AGE_PROVENANCE))
+    objects = list(listing_objects)
+    if not objects:
+        raise DecisionIndexError(
+            "decision_index_pending_age_missing",
+            "%s listing is empty; no last_modified to age from "
+            "(%s contract); failing the whole dedupe tick rather "
+            "than defaulting young" % (label, AGE_PROVENANCE))
+    earliest = None
+    for obj in objects:
+        if not isinstance(obj, dict) \
+                or obj.get("last_modified") is None:
+            raise DecisionIndexError(
+                "decision_index_pending_age_missing",
+                "%s listing object %r carries no last_modified "
+                "(%s contract); failing the whole dedupe tick "
+                "rather than defaulting young"
+                % (label, obj.get("key") if isinstance(obj, dict)
+                   else obj, AGE_PROVENANCE))
+        modified = obj["last_modified"]
+        if not isinstance(modified, datetime) \
+                or modified.tzinfo is None \
+                or modified.utcoffset() is None:
+            raise DecisionIndexError(
+                "decision_index_pending_age_invalid",
+                "%s listing object %r last_modified %r is not an "
+                "aware datetime (%s contract)"
+                % (label, obj.get("key"), modified, AGE_PROVENANCE))
+        if earliest is None or modified < earliest:
+            earliest = modified
+    age = (now - earliest).total_seconds()
+    if age < 0:
+        raise DecisionIndexError(
+            "decision_index_pending_age_invalid",
+            "%s earliest last_modified %s is in the future "
+            "relative to now %s; refusing to read clock skew as "
+            "young" % (label, earliest.isoformat(),
+                       now.isoformat()))
+    return age
+
+
+def classify_index_date(*, date_str, index, listed_runs, now):
+    """Partition one date's listed folders: indexed vs pending.
+
+    ``listed_runs`` is what the slice-4 listing proved, one dict
+    per run folder: ``{"run_id", "objects" (R2-adapter listing
+    objects for the folder, the age source), "brief_ids",
+    "body_reject_ids"}`` -- brief/body-reject IDs from the listing
+    keys, required (possibly empty) so the cross-check below can
+    never be silently skipped. ``index`` is the parsed index,
+    raw payload, or None when the index object is absent.
+
+    Returns the classification report for the dispatch:
+    ``state`` is ``empty`` (no folders; the listing proves
+    emptiness), ``indexed`` (every folder indexed), or
+    ``decision_index_pending`` (young unindexed folders whose
+    decisions still count, read folder-by-folder by the caller).
+    Raises, distinctly: ``decision_index_missing`` (folders
+    listed, index absent, any folder past the pending bound --
+    a missing index never reads as "nothing curated yet"),
+    ``decision_index_pending_expired`` (index present, a pending
+    folder past the bound), ``decision_index_disagreement``
+    (indexed run no longer listed, or listing brief/body-reject
+    keys disagreeing with the index), and the pending-age
+    reasons from :func:`pending_run_age_seconds`.
+    """
+    _check_date(date_str)
+    parsed = None
+    if index is not None:
+        parsed = parse_index(index, expected_date=date_str)
+    if isinstance(listed_runs, (str, bytes, dict)) \
+            or listed_runs is None:
+        raise _corrupt("listed_runs must be an iterable of folder "
+                       "dicts, not %r" % (listed_runs,))
+    folders = {}
+    for folder in listed_runs:
+        if not isinstance(folder, dict):
+            raise _corrupt("listed run %r is not an object"
+                           % (folder,))
+        for field in ("run_id", "objects", "brief_ids",
+                      "body_reject_ids"):
+            if field not in folder:
+                raise _corrupt(
+                    "listed run %r lacks %r; the classification "
+                    "cross-checks must not be silently skipped"
+                    % (folder.get("run_id"), field))
+        run_id = _check_run_id(folder["run_id"])
+        if run_id in folders:
+            raise _corrupt("run folder %s listed twice" % run_id)
+        prefix = "curated/%s/%s/" % (date_str, run_id)
+        objects = folder["objects"]
+        if isinstance(objects, (list, tuple)):
+            for obj in objects:
+                if isinstance(obj, dict) \
+                        and isinstance(obj.get("key"), str) \
+                        and not obj["key"].startswith(prefix):
+                    raise DecisionIndexError(
+                        "decision_index_disagreement",
+                        "listing object %r is not in run folder %s; "
+                        "the adapter mixed folders"
+                        % (obj["key"], prefix))
+        folders[run_id] = {
+            "objects": objects,
+            "brief_ids": _check_id_bucket(
+                folder["brief_ids"], "brief_ids"),
+            "body_reject_ids": _check_id_bucket(
+                folder["body_reject_ids"], "body_reject_ids"),
+        }
+    indexed = {}
+    if parsed is not None:
+        indexed = {run["run_id"]: run for run in parsed["runs"]}
+    # Cross-check before trusting the index (design note s4):
+    # every indexed run still listed, and the listing's
+    # brief/body-reject keys match the index entries of those
+    # kinds. Headline rejects are the sampled part -- the listing
+    # cannot check them, reconciliation does.
+    for run_id, run in sorted(indexed.items()):
+        if run_id not in folders:
+            raise DecisionIndexError(
+                "decision_index_disagreement",
+                "indexed run %s is no longer listed under "
+                "curated/%s/; the index and the folders disagree"
+                % (run_id, date_str))
+        for kind, field in (("brief", "brief_ids"),
+                            ("body_reject", "body_reject_ids")):
+            indexed_ids = {t[0] for t in run["entries"]
+                           if t[2] == kind}
+            listed_ids = set(folders[run_id][field])
+            if indexed_ids != listed_ids:
+                raise DecisionIndexError(
+                    "decision_index_disagreement",
+                    "run %s %s keys in the listing %s disagree "
+                    "with the index %s"
+                    % (run_id, kind, sorted(listed_ids),
+                       sorted(indexed_ids)))
+    pending = []
+    for run_id in sorted(set(folders) - set(indexed)):
+        age = pending_run_age_seconds(
+            folders[run_id]["objects"], now=now, run_id=run_id)
+        pending.append({
+            "run_id": run_id,
+            "age_seconds": age,
+            "age_bound_seconds": PENDING_AGE_BOUND_SECONDS,
+            "within_bound": age <= PENDING_AGE_BOUND_SECONDS,
+        })
+    expired = [p["run_id"] for p in pending if not p["within_bound"]]
+    if expired and parsed is None:
+        raise DecisionIndexError(
+            "decision_index_missing",
+            "run folders %s are listed for %s past the %ds pending "
+            "bound but no index object exists; a missing index "
+            "must never read as nothing curated yet -- repair is "
+            "backfill, not a fallback to folder reads"
+            % (expired, date_str, PENDING_AGE_BOUND_SECONDS))
+    if expired:
+        raise DecisionIndexError(
+            "decision_index_pending_expired",
+            "pending run(s) %s for %s are past the %ds pending "
+            "bound; treated as abandoned until Data closes them "
+            "or backfill re-derives the date"
+            % (expired, date_str, PENDING_AGE_BOUND_SECONDS))
+    if not folders:
+        state = "empty"
+    elif pending:
+        state = "decision_index_pending"
+    else:
+        state = "indexed"
+    return {
+        "date": date_str,
+        "state": state,
+        "index_present": parsed is not None,
+        "indexed_run_ids": sorted(indexed),
+        "pending_runs": pending,
+        "age_bound_seconds": PENDING_AGE_BOUND_SECONDS,
+        "age_provenance": AGE_PROVENANCE,
+    }
+
+
+def probabilistic_sample_runs(*, date_str, dispatch_id, run_ids,
+                              sample_size=SAMPLE_RUNS_PER_DATE):
+    """Deterministic probabilistic sample of indexed runs.
+
+    Seed = sha256 over date + dispatch id (ruling item 6); runs
+    are ranked by sha256(seed, run_id) and the lowest
+    ``sample_size`` are sampled (all of them if fewer exist).
+    No persisted state, so this is probabilistic sampling, not
+    guaranteed rotation -- the same run can be sampled on
+    consecutive dispatches and another skipped; the report
+    fields returned here (seed + sampled run_ids) are what the
+    dispatch records so the sample is reproducible after the
+    fact. Hash ranking, not ``random``, so the sample does not
+    depend on a Python version's sampling algorithm.
+    """
+    _check_date(date_str)
+    if isinstance(dispatch_id, bool) \
+            or not isinstance(dispatch_id, (str, int)) \
+            or not str(dispatch_id).strip():
+        raise _corrupt("dispatch_id %r cannot seed a sample"
+                       % (dispatch_id,))
+    dispatch_id = str(dispatch_id)
+    if isinstance(sample_size, bool) \
+            or not isinstance(sample_size, int) or sample_size < 1:
+        raise _corrupt("sample_size %r is not a positive int"
+                       % (sample_size,))
+    if isinstance(run_ids, (str, bytes, dict)) or run_ids is None:
+        raise _corrupt("run_ids must be an iterable of run_ids")
+    candidates = []
+    seen = set()
+    for run_id in run_ids:
+        _check_run_id(run_id)
+        if run_id in seen:
+            raise _corrupt("run_id %s listed twice for sampling"
+                           % run_id)
+        seen.add(run_id)
+        candidates.append(run_id)
+    seed = hashlib.sha256(
+        ("decision-index-sample/v1\x00%s\x00%s"
+         % (date_str, dispatch_id)).encode("utf-8")).hexdigest()
+    ranked = sorted(
+        candidates,
+        key=lambda rid: hashlib.sha256(
+            ("%s\x00%s" % (seed, rid)).encode("utf-8")).hexdigest())
+    sampled = sorted(ranked[:sample_size])
+    return {
+        "sampling": "probabilistic",
+        "guaranteed_rotation": False,
+        "seed": seed,
+        "date": date_str,
+        "dispatch_id": dispatch_id,
+        "sample_size": sample_size,
+        "candidate_runs": len(candidates),
+        "sampled_run_ids": sampled,
+    }
+
+
+def _check_projection_count(value, label):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value < 0:
+        raise _corrupt("%s %r is not a non-negative int"
+                       % (label, value))
+    return value
+
+
+def project_class_b_reads(*, dates=LOOKBACK_DATES,
+                          sampled_runs_per_date=SAMPLE_RUNS_PER_DATE,
+                          pending_runs=0,
+                          pending_absent_log_report_reads=0,
+                          sampled_absent_log_report_reads=0,
+                          current_manifest_reads=1):
+    """Class B read projection for one dedupe dispatch (nit (a)).
+
+    Steady state (defaults): 4 index objects + 1 current manifest
+    + 4 sampled runs/date x 4 dates x (log + manifest) = **37**.
+    Each pending run adds log + manifest (2), plus the +1
+    triage-report read when its reject log is absent and the
+    zero rule needs the report to prove zero headline rejects --
+    one pending worst case **40**, not the stale pre-nit 39.
+    Each sampled run with an absent log likewise adds its +1
+    report read -- sampled worst case 37 + 16 = **53**. Report
+    reads are explicit parameters, bounded by the runs they
+    belong to, so a projection cannot quietly omit or invent
+    them. Listing pages are Class A and not counted here.
+    """
+    dates = _check_projection_count(dates, "dates")
+    sampled_runs_per_date = _check_projection_count(
+        sampled_runs_per_date, "sampled_runs_per_date")
+    pending_runs = _check_projection_count(
+        pending_runs, "pending_runs")
+    pending_reports = _check_projection_count(
+        pending_absent_log_report_reads,
+        "pending_absent_log_report_reads")
+    sampled_reports = _check_projection_count(
+        sampled_absent_log_report_reads,
+        "sampled_absent_log_report_reads")
+    current_manifest_reads = _check_projection_count(
+        current_manifest_reads, "current_manifest_reads")
+    if dates < 1:
+        raise _corrupt("dates must be at least 1")
+    if pending_reports > pending_runs:
+        raise _corrupt(
+            "pending_absent_log_report_reads %d exceeds pending "
+            "runs %d" % (pending_reports, pending_runs))
+    sampled_runs = dates * sampled_runs_per_date
+    if sampled_reports > sampled_runs:
+        raise _corrupt(
+            "sampled_absent_log_report_reads %d exceeds sampled "
+            "runs %d" % (sampled_reports, sampled_runs))
+    breakdown = {
+        "index_reads": dates,
+        "current_manifest_reads": current_manifest_reads,
+        "sampled_reconciliation_reads": sampled_runs * 2,
+        "sampled_absent_log_report_reads": sampled_reports,
+        "pending_reads": pending_runs * 2,
+        "pending_absent_log_report_reads": pending_reports,
+    }
+    breakdown["total_class_b_reads"] = sum(breakdown.values())
+    return breakdown
+
+
+def cap_projection_scenarios():
+    """The three pinned q15 numbers, from the projection helper.
+
+    37 steady / 40 one pending (worst, incl. its triage-report
+    read) / 53 sampled worst (every sampled log absent, 16
+    report reads). Tests and docs pin these, never stale 39.
+    """
+    return {
+        "steady_state": project_class_b_reads(
+        )["total_class_b_reads"],
+        "one_pending_worst": project_class_b_reads(
+            pending_runs=1,
+            pending_absent_log_report_reads=1,
+        )["total_class_b_reads"],
+        "sampled_worst": project_class_b_reads(
+            sampled_absent_log_report_reads=(
+                LOOKBACK_DATES * SAMPLE_RUNS_PER_DATE),
+        )["total_class_b_reads"],
+    }
