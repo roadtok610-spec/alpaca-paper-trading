@@ -2,8 +2,13 @@
 
 Settled retention (design Draft v1.2): raw/ expires after 14 days
 with visible holds for curated-linked or incident items;
-normalized/ and curated/ are kept long under tiered decay, and
-manifests/ are long/permanent. The plan ships the decay job
+normalized/ and curated/ are kept long under tiered decay,
+manifests/ are long/permanent, and curated-index/ (the per-date
+decision index + triage reports) is kept long alongside curated/
+(decision-index design note section 1/6, Primary ruling
+#pipeline ts 1798214721.744649 item 1: retention cover lands in
+slice 1, before the first gated write under the prefix in 2a, so
+no index object ever flags unknown-prefix). The plan ships the decay job
 dormant and dry-run-only, like everything else: a tombstone is
 written before any delete, and a dry-run report comes before the
 first real deletion or any policy change.
@@ -24,7 +29,8 @@ Fail-closed rules:
   days old is still inside the window.
 - An unparseable raw partition, an unknown prefix, or a held key
   is kept and flagged with its reason — never expired on a guess.
-- normalized/, manifests/, curated/ are kept_long here; tiered
+- normalized/, manifests/, curated/, curated-index/ are
+  kept_long here; tiered
   decay of the stub layer is a separate policy, not this planner.
 - Naive `now` is rejected (UTC partition pin, PR #277 nit):
   age is computed on UTC dates only.
@@ -39,7 +45,8 @@ import re
 from datetime import date, timezone
 
 RAW_RETENTION_DAYS = 14
-KEPT_LONG_PREFIXES = ("normalized/", "manifests/", "curated/")
+KEPT_LONG_PREFIXES = (
+    "normalized/", "manifests/", "curated/", "curated-index/")
 _RAW_PARTITION_RE = re.compile(r"^raw/(\d{4}-\d{2}-\d{2})/")
 
 

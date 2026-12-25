@@ -190,7 +190,9 @@ terms reading).
   expire candidates with a tombstone
   (`manifests/tombstones/<original key>.json`, Primary's layout
   ruling on #286 — inside the read-Worker allowlist, kept long);
-  normalized/manifests/curated are kept long, holds (exact key or
+  normalized/manifests/curated/curated-index are kept long
+  (curated-index/ added in decision-index slice 1, before the
+  first gated write under the prefix), holds (exact key or
   path-segment-boundary prefix) and unparseable/unknown/
   future-dated keys are kept and flagged.
   Pure planner over a listing — `dry_run: true`,
@@ -227,19 +229,35 @@ terms reading).
   curation is not proposed for enablement until a per-date
   decision index or equivalent is designed and reviewed
   (merged wiring is R + D + 1 = 769 Class B reads vs the
-  500/run cap at q15; hourly 193 fits). Proposal only —
-  derived cache at `curated-index/<YYYY-MM-DD>.json`, never
-  the source of truth, written by an explicit close-run step
-  inside the existing curation gate (exact-cover incl. the
-  `already_curated` bucket, never re-indexed), missing /
-  pending / disagreement as distinct named states with pending
-  headline rejects counting toward dedupe, sampled
-  reconciliation 4 runs/date, 37 Class B steady state at q15
-  (39 with one pending run), backfill one date per dispatch.
-  Nothing is built or
-  enabled; Data reviews, QA second-checks, Primary rules,
-  and the read-credential choice plus any q15 enablement
-  remain Ben's.
+  500/run cap at q15; hourly 193 fits). Derived cache at
+  `curated-index/<YYYY-MM-DD>.json`, never the source of truth,
+  written by an explicit close-run step inside the existing
+  curation gate (exact-cover incl. the `already_curated`
+  bucket, never re-indexed), missing / pending / disagreement
+  as distinct named states with pending headline rejects
+  counting toward dedupe, sampled reconciliation 4 runs/date
+  (deterministic probabilistic sampling, seed from date +
+  dispatch id, not guaranteed rotation), 37 Class B steady
+  state at q15 (40 one pending worst case incl. the +1
+  triage-report read, 53 sampled worst), backfill one date per
+  dispatch. Slice 1 (pure core, below) is built dormant;
+  nothing is enabled or written, and the read-credential
+  choice plus any q15/recurring enablement remain Ben's.
+- `decision_index.py` — per-date decision index core (slice 1,
+  Primary slicing ruling #pipeline ts 1798214721.744649): pure
+  schema-v1 parse/validate/build/merge for
+  `curated-index/<date>.json`, four-bucket exact cover with
+  `already_curated` count-only (never re-indexed), kind-conflict
+  validation on the combined index+pending set,
+  pending/missing/disagreement classification with the 2h
+  pending bound, age provenance pinned to the R2-adapter
+  listing `last_modified` (missing age = named fail of the whole
+  dedupe tick, never default-young), deterministic probabilistic
+  sampling (seed + sampled run_ids for the dispatch report),
+  and cap projection pinning 37/40/53. No R2/workflow imports,
+  no writer; triage-report persistence (2a), close (2b),
+  backfill (3), and the dedupe read-path switch (4) are later
+  dormant slices.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still
@@ -317,8 +335,8 @@ terms reading).
   curated runs/day — Primary ruled Dec 25, 2026 that q15
   curation is not proposed for enablement until a per-date
   decision index or equivalent is designed and reviewed
-  (`docs/decision-index-design.md` is that design proposal;
-  nothing built or enabled). Enumeration runs on
+  (`docs/decision-index-design.md` is that design; slice 1 pure
+  core built dormant, nothing enabled or written). Enumeration runs on
   a read-only surface only (read Worker or a dedicated read
   credential), never the `CURATION_WRITES_ENABLED` write keys;
   no read credential is wired into Actions yet — provisioning

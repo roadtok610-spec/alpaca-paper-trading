@@ -1,12 +1,13 @@
-"""Guard tests for the per-date decision index design note.
+"""Guard tests for the per-date decision index design + slice 1.
 
-The note is a proposal, not an implementation: these tests pin that
-(a) it carries Primary's Dec 25, 2026 cap ruling and the Data/QA
-audit bar (derived cache, missing != empty, disagreement named,
-kind counts preserved, q15 arithmetic incl. backfill and
-reconciliation), and (b) no index-shaped code, prefix, or workflow
-has leaked in before Data review, QA second-check, and Primary's
-ruling -- and that the enabled set is unchanged.
+Slice 1 (Primary slicing ruling #pipeline ts 1798214721.744649):
+these tests pin that (a) the note carries the cap ruling and the
+Data/QA audit bar (derived cache, missing != empty, disagreement
+named, kind counts preserved, q15 arithmetic 37/40/53 incl. nit
+(a)'s triage-report read, backfill and reconciliation), (b) the
+curated-index prefix appears only in the pure core, retention
+cover, and tests -- never in workflows or any write path before
+2a -- and (c) the enabled set is unchanged.
 """
 import json
 import os
@@ -25,15 +26,15 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         with open(NOTE_PATH, encoding="utf-8") as fh:
             cls.note = fh.read()
 
-    def test_note_states_proposal_and_gates(self):
-        self.assertIn("proposal for Data review, QA second-check, and "
-                      "Primary\nruling", self.note)
-        self.assertIn("Nothing here builds, enables, or writes an "
-                      "index", self.note)
+    def test_note_states_slice1_and_gates(self):
+        self.assertIn("slice 1 (pure core)", self.note)
+        self.assertIn("1798214721.744649", self.note)
+        self.assertIn("Nothing here enables or writes an\nindex",
+                      self.note)
         self.assertIn("fail-loud stands with no silent narrowing",
                       self.note)
         self.assertIn("remain Ben-gated", self.note)
-        self.assertIn("Merging this note\nenables nothing", self.note)
+        self.assertIn("enables nothing and writes nothing", self.note)
 
     def test_note_carries_cap_arithmetic(self):
         # The merged wiring's finding the index exists to close.
@@ -43,7 +44,13 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         # Steady state incl. 4-run/date sampled reconciliation
         # (Primary ruling ts 1798207550.343269), with margin.
         self.assertIn("**37 Class B of 500**", self.note)
-        self.assertIn("**39 Class B of 500**", self.note)
+        # Nit (a): one pending worst case incl. the +1 triage-
+        # report read is 40, sampled worst 53; the pre-nit figure
+        # must not survive anywhere in this context (QA item 4).
+        self.assertIn("**40 Class B of\n500**", self.note)
+        self.assertIn("**53 Class\nB of 500**", self.note)
+        self.assertNotIn("39 Class B", self.note)
+        self.assertNotIn("(39 with", self.note)
         # Backfill is one date per dispatch, never the whole window.
         self.assertIn("R + D + T + 1 = 289 Class B reads", self.note)
         self.assertIn("backfill is one date per dispatch", self.note)
@@ -108,30 +115,50 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("manifests/<compact-ts>-<run-id>.json",
                       self.note)
         self.assertIn("~1.6 MB", self.note)
+        # Slicing ruling items 3/6: age provenance pinned to the
+        # R2-adapter listing, missing age a named whole-tick fail;
+        # sampling is probabilistic, not guaranteed rotation.
+        self.assertIn("**R2-adapter listing** supplies age", self.note)
+        self.assertIn("decision_index_pending_age_missing", self.note)
+        self.assertIn("never default-young", self.note)
+        self.assertIn("**probabilistic sampling**", self.note)
+        self.assertIn("not guaranteed rotation", self.note)
 
-    def test_no_index_implementation_yet(self):
-        # The proposed prefix exists only in the note, README, and
-        # this test: no pipeline/ code may reference it before the
-        # ruling and the sequenced implementation PRs. This walk
-        # covers pipeline/ only; .github/workflows/ lives at the
-        # repo root and is checked separately below when present
-        # (nit a -- the first draft overstated this test's scope).
+    def test_slice1_core_only_no_workflow_or_write_paths(self):
+        # Slice 1 guard (QA): allowing curated-index in core code
+        # does not blanket-allow write paths. The prefix may
+        # appear only in the pure core, retention cover, and the
+        # decision-index tests; every other pipeline/ code file
+        # (read-api included) and every workflow stays clean
+        # until 2a. This walk covers pipeline/ only;
+        # .github/workflows/ lives at the repo root and is
+        # checked separately below when present.
+        allowed = {
+            os.path.join(PIPELINE_DIR, "ingest", "decision_index.py"),
+            os.path.join(PIPELINE_DIR, "ingest", "retention.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_decision_index_design.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_decision_index.py"),
+        }
+        for path in allowed:
+            self.assertTrue(os.path.exists(path), path)
         for root, _dirs, files in os.walk(PIPELINE_DIR):
             if "docs" in root.split(os.sep):
                 continue
             for name in files:
-                if name == os.path.basename(__file__):
-                    continue
                 if not name.endswith((".py", ".js", ".mjs", ".yaml",
                                       ".yml", ".toml", ".json")):
                     continue
                 path = os.path.join(root, name)
+                if path in allowed:
+                    continue
                 with open(path, encoding="utf-8",
                           errors="replace") as fh:
                     self.assertNotIn(
                         "curated-index", fh.read(),
-                        "%s references curated-index before the "
-                        "design is ruled" % path)
+                        "%s references curated-index outside the "
+                        "slice 1 core/retention/tests" % path)
         workflows_dir = os.path.join(
             os.path.dirname(PIPELINE_DIR), ".github", "workflows")
         if os.path.isdir(workflows_dir):
@@ -143,18 +170,23 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                           errors="replace") as fh:
                     self.assertNotIn(
                         "curated-index", fh.read(),
-                        "%s references curated-index before the "
-                        "design is ruled" % path)
+                        "%s references curated-index before 2a"
+                        % path)
         with open(REGISTRY_PATH, encoding="utf-8") as fh:
             registry = json.load(fh)
         enabled = [s["id"] for s in registry["sources"]
                    if s["enabled"]]
         self.assertEqual(enabled, ["google-news-earnings-guidance"])
 
-    def test_readme_links_the_note(self):
+    def test_readme_links_the_note_and_numbers(self):
         with open(README_PATH, encoding="utf-8") as fh:
             readme = fh.read()
         self.assertIn("docs/decision-index-design.md", readme)
+        self.assertIn("decision_index.py", readme)
+        self.assertIn("40 one pending worst case", readme)
+        self.assertIn("53 sampled worst", readme)
+        self.assertNotIn("39 Class B", readme)
+        self.assertNotIn("(39 with", readme)
 
 
 if __name__ == "__main__":

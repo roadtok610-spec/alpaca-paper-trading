@@ -1,7 +1,15 @@
 # Per-date decision index — design note (q15 dedupe cap)
 
-Status: **proposal for Data review, QA second-check, and Primary
-ruling. Nothing here builds, enables, or writes an index.** Primary
+Status: **design ruled (#310 merged); slice 1 (pure core) is the
+PR carrying this update. Nothing here enables or writes an
+index.** Primary's slicing ruling (#pipeline
+ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
+ts 1798214150.999339) cut implementation into slice 1 core
+(`ingest/decision_index.py`, pure, fixture-tested, dormant),
+2a triage-report persistence, 2b close dispatch, 3 bounded
+backfill, 4 dedupe read-path switch -- each dormant, Data
+reviews, QA second-checks, Primary merges. This note remains
+the design of record for the later slices. Primary
 ruled on Dec 25, 2026 (#prs ts 1798200602.211779, merging #308 and
 #309) that fail-loud stands with no silent narrowing: q15 curation
 does not get proposed for enablement until a per-date decision index
@@ -24,8 +32,8 @@ Data's correction (ts 1798206453.517329); the verdicts of record are
 the Data BLOCK and QA concurrence. The read-credential choice and
 the 2-body purge authorization remain Ben decisions via Primary in
 waking hours; Phase 4 scheduled writes, recurring curation, and any
-q15 enablement remain Ben-gated exactly as before. Merging this note
-enables nothing.
+q15 enablement remain Ben-gated exactly as before. Merging the
+slice 1 core enables nothing and writes nothing.
 
 ## The problem, in the merged arithmetic
 
@@ -73,10 +81,11 @@ keeps `curated/` purely decisions. Consequences, stated plainly:
   store, never through the Worker's curated-write route, so no
   manual or editorial write path can forge or truncate it.
 - Retention (ruled, §6): the index is kept long alongside
-  `curated/`. The implementation PR must add `curated-index/` to
-  retention's `KEPT_LONG_PREFIXES` (today `normalized/`,
-  `manifests/`, `curated/`), or every index object flags
-  unknown-prefix in the retention plan — kept, but noisy (nit e).
+  `curated/`. Slice 1 adds `curated-index/` to retention's
+  `KEPT_LONG_PREFIXES` (alongside `normalized/`, `manifests/`,
+  `curated/`), before the first gated write under the prefix
+  (2a's triage report), so no index or report object ever flags
+  unknown-prefix in the retention plan (nit e).
   Deleting an index for a date still inside the 4-date lookback
   would (correctly) fail dedupe loud (§4), so any future expiry
   must be ruled together with the lookback, not by the
@@ -92,7 +101,7 @@ keeps `curated/` purely decisions. Consequences, stated plainly:
   surface, counted as one Class B read per date regardless of
   size.
 
-## 2. Format (schema v1, proposed)
+## 2. Format (schema v1; core in `ingest/decision_index.py`)
 
 One JSON object per date, compact arrays rather than per-entry
 objects (the size arithmetic above is why):
@@ -257,8 +266,10 @@ decided, so a folder legitimately exists pre-close):
   `decision_index_pending`, distinct from disagreement. A pending
   run's decisions **count toward dedupe** (ruled): the dispatch
   reads its `rejects-headline.txt` and its manifest (2 Class B
-  reads per pending run, in the §5 arithmetic) and counts its
-  headline rejects plus any brief/body-reject keys already in the
+  reads per pending run, plus the +1 triage-report read when the
+  log is absent and the §3 zero rule needs the report to prove
+  zero headline rejects -- nit (a), in the §5 arithmetic) and
+  counts its headline rejects plus any brief/body-reject keys already in the
   listing, hash-joined from that manifest — exempt-and-ignore
   would shrink the set (repeat triage, sizing contamination).
   An absent index with only pending folders listed is this same
@@ -271,9 +282,20 @@ decided, so a folder legitimately exists pre-close):
   last-modified time in the listing (8 q15 ticks — long enough
   for Data's read/decide/close cycle, short enough that an
   abandoned run surfaces the same day); the bound is a named
-  constant in the implementation, reported with each pending
-  run's age. Sequencing constraint that follows: close is
-  expected well before the bound, and a run still pending at the
+  constant in the implementation (`PENDING_AGE_BOUND`), reported
+  with each pending run's age. Age provenance, pinned in slice 1
+  (nit (b)): the **R2-adapter listing** supplies age -- the
+  `list_page` object shape `writer.R2Store` returns, earliest
+  `last_modified` (aware datetime from ListObjectsV2) in the
+  folder. The read-api Worker listing carries no `last_modified`
+  field (it carries `uploaded`), so slice 4's read surface must
+  present the adapter shape (dedicated read-only R2 listing, or
+  an adapter normalizing `uploaded` to `last_modified` first).
+  Missing/naive/future age is a named fail of the whole dedupe
+  tick (`decision_index_pending_age_missing` /
+  `..._age_invalid`), never default-young and never a silently
+  ignored pending folder. Sequencing constraint that follows:
+  close is expected well before the bound, and a run still pending at the
   bound is treated as abandoned until repaired. Repair path,
   named: Data completes and closes the run, or backfill (§5)
   re-derives the date once the folder exact-covers; an incomplete
@@ -302,10 +324,15 @@ decided, so a folder legitimately exists pre-close):
 - **Sampled reconciliation**: headline-reject IDs and hashes are
   the part the listing cannot cross-check, so each dedupe
   dispatch re-reads **4 indexed runs per date** in the window
-  (ruled, §6; all of them if a date has fewer) on a deterministic
-  rotation — each sampled run's `rejects-headline.txt` (absent
-  only under the §3 zero-reject rule) + its manifest via the
-  stored `manifest_key`, 2 Class B reads per sampled run — and
+  (ruled, §6; all of them if a date has fewer) by deterministic
+  **probabilistic sampling** -- seed derived from date + dispatch
+  id, no persisted state, seed + sampled run_ids recorded in the
+  dispatch report; not guaranteed rotation, so coverage claims
+  stay honest -- each sampled run's `rejects-headline.txt`
+  (absent only under the §3 zero-reject rule, which then costs
+  the +1 triage-report read, nit (a)) + its manifest via the
+  stored `manifest_key`, 2 Class B reads per sampled run (3
+  worst case with the report read) -- and
   compares entry-for-entry against the index: headline entries
   against the log, **brief/body-reject entries against the
   listing keys joined to manifest hashes** (nit c — otherwise
@@ -328,14 +355,20 @@ Steady state, full q15 curation, 4-date window, no pending runs:
 | **Total** | **37 Class B of 500** |
 
 Each pending run in the window adds 2 Class B reads (its log +
-manifest, §4), so one pending run — the expected steady state
-while Data is mid-cycle — is **39 Class B of 500**, stated as
-37 + 2 × (pending runs) in the report, with the existing
-projection check failing loud pre-triage if pending accumulation
+manifest, §4), plus the +1 triage-report read when its log is
+absent (nit (a)), so one pending run worst case -- the expected
+steady state while Data is mid-cycle -- is **40 Class B of
+500**, stated in the report with the report reads explicit
+(`project_class_b_reads` in the core; the pre-nit figure is
+stale and must not be tested against). The sampled worst case,
+every sampled log absent, is 37 + 16 report reads = **53 Class
+B of 500**. The existing projection check fails loud pre-triage
+if pending accumulation
 ever threatened the cap (the §4 age bound makes that a named
 operational failure long before it is a cap failure). Class A is
 P ≈ 43 listing pages of 100, plus up to 4 manifest-location pages
-for pending runs' manifests. The margin (~461 Class B) is the
+for pending runs' manifests. The margin (~460 Class B at one
+pending worst case, ~447 sampled worst) is the
 point: the lookback could double to 8 dates or the reconciliation
 sample could grow several-fold without approaching the cap, so
 the next cadence or audit decision is a policy call, not another
@@ -375,15 +408,19 @@ report, staying pending; a folder past the pending bound that
 does not exact-cover blocks the write entirely until repaired —
 backfill never papers over an abandoned run.
 
-Migration order, so no dispatch ever faces a half-indexed window:
-(1) index core + format validation (pure, fixture-tested), plus
-triage-report persistence and the retention prefix (nit e);
-(2) close-run dispatch, dormant behind the existing gate;
+Migration order, so no dispatch ever faces a half-indexed window
+(slicing ruling ts 1798214721.744649):
+(1) index core + format validation (pure, fixture-tested) and
+the retention prefix -- this slice; (2a) triage-report
+persistence (first gated writer under `curated-index/`, read-only
+allowlist amendment lands here, no write-route widening);
+(2b) close-run dispatch, dormant behind the existing gate;
 (3) backfill for the dates then in the window, under a bounded
 Ben-authorized write window; (4) dedupe read path switches to the
-index with the §4 checks. Until step 4 merges, the merged R + D
-path stands and hourly curation (193) remains the only cadence
-that fits — the switch is a reviewed PR, not a flag flip.
+index with the §4 checks, age provenance enforced end-to-end
+against the R2-adapter listing shape pinned in slice 1. Until
+step 4 merges, the merged R + D path stands and hourly
+curation (193) remains the only cadence that fits — the switch is a reviewed PR, not a flag flip.
 
 ## 6. Alternatives considered, and rulings
 
@@ -426,10 +463,11 @@ The first draft's four open questions, ruled by Primary
 
 ## Gates, restated
 
-Design only. Implementation is sequenced PRs after Primary rules,
-each dormant, each reviewed (Data reviews, QA second-checks,
-Primary merges). Writing any index object — close or backfill —
-needs the same Ben-authorized curation write window as any other
+Slice 1 is core only: pure, dormant, no workflow change, no
+writer, no allowlist amendment yet (2a). Implementation remains
+sequenced PRs, each dormant, each reviewed (Data reviews, QA
+second-checks, Primary merges). Writing any index object -- close or
+backfill -- needs the same Ben-authorized curation write window as any other
 curation write; enabling q15 curation needs Ben's go-ahead on top
 of the index existing and the read credential being provisioned.
 Nothing in this note changes the enabled set, any workflow, or any
