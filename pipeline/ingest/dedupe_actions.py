@@ -103,7 +103,7 @@ from .caps import (
 from .cross_tick_dedupe import (
     DedupeError,
     filter_already_curated,
-    parse_curated_decision_key,
+    classify_curated_key,
     parse_headline_reject_log,
     resolve_decision_keys,
 )
@@ -393,6 +393,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
     reject_logs = []  # (date, run_id, key)
     run_folders = set()  # (date, run_id) with any curated key
     log_folders = set()  # (date, run_id) with a reject log
+    folder_layouts = {}  # (date, run_id) -> {"flat"|"split"}
+    folder_record_ids = {}  # (date, run_id) -> {record_id: kind}
     curated_pages = 0
     curated_keys = 0
     for partition in dates:
@@ -401,17 +403,44 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
         curated_pages += pages
         curated_keys += len(keys)
         for key in sorted(keys):
-            entry = parse_curated_decision_key(key)
-            if entry is None:
-                # rejects-headline.txt: IDs live in the body.
-                log_run_id = key.split("/")[2]
-                reject_logs.append((partition, log_run_id, key))
-                run_folders.add((partition, log_run_id))
-                log_folders.add((partition, log_run_id))
+            entry = classify_curated_key(key)
+            folder = (partition, entry["run_id"])
+            run_folders.add(folder)
+            layouts = folder_layouts.setdefault(folder, set())
+            layouts.add(entry["layout"])
+            if len(layouts) > 1:
+                # Transition rule (layout ruling Dec 25, 2026):
+                # a flat run and a split run on the same date
+                # both enumerate, but one run folder holding
+                # both layouts is ambiguous -- which partition
+                # is authoritative cannot be guessed.
+                raise DedupeActionsError(
+                    "mixed_curated_layout",
+                    "curated run folder %s/%s holds both flat "
+                    "and accepted/rejected layout keys (e.g. "
+                    "%r); refusing to merge two layouts "
+                    "silently" % (folder[0], folder[1], key))
+            if entry["kind"] == "headline_log":
+                # rejects-headline.txt: IDs live in the body;
+                # the log itself is never an article record.
+                reject_logs.append((partition, entry["run_id"], key))
+                log_folders.add(folder)
             else:
+                seen_ids = folder_record_ids.setdefault(folder, {})
+                if entry["record_id"] in seen_ids:
+                    raise DedupeActionsError(
+                        "duplicate_decision_record",
+                        "article_id %r has both %s and %s "
+                        "decision records in curated run folder "
+                        "%s/%s; accepted/rejected partition is "
+                        "not disjoint, refusing to guess which "
+                        "decision stands"
+                        % (entry["record_id"],
+                           seen_ids[entry["record_id"]],
+                           entry["kind"], folder[0], folder[1]))
+                seen_ids[entry["record_id"]] = entry["kind"]
                 decisions.append(entry)
                 decision_counts[entry["kind"]] += 1
-                run_folders.add((partition, entry["run_id"]))
 
     # Projection after enumeration, before triage reads
     # (Pipeline commitment #pipeline ts 1798190687.945679,
@@ -445,7 +474,19 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
         reject_log_reads += 1
         entries = parse_headline_reject_log(
             text, run_id=log_run_id)
+        seen_ids = folder_record_ids.setdefault(
+            (_partition, log_run_id), {})
         for entry in entries:
+            if entry["record_id"] in seen_ids:
+                raise DedupeActionsError(
+                    "duplicate_decision_record",
+                    "article_id %r is headline-rejected and "
+                    "also has a %s record in curated run "
+                    "folder %s/%s; partition is not disjoint"
+                    % (entry["record_id"],
+                       seen_ids[entry["record_id"]],
+                       _partition, log_run_id))
+            seen_ids[entry["record_id"]] = "headline_reject"
             entry["date"] = _partition
         decisions.extend(entries)
         decision_counts["headline_reject"] += len(entries)

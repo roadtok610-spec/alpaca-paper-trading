@@ -220,6 +220,18 @@ class LocalDirectoryStore:
         return {"objects": [{"key": k} for k in page],
                 "continuation_token": token}
 
+    def put_object(self, key, body):
+        # Move-on-reject copy target (layout ruling Dec 25,
+        # 2026). Local fixtures only, like the rest of this
+        # store; traversal refused via _path.
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        path = self._path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(body)
+        return {"key": key, "size": len(body)}
+
     def delete_object(self, key):
         # Idempotent-success for an absent key (pinned contract).
         try:

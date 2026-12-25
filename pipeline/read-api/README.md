@@ -55,8 +55,11 @@ destructive with (below).
 ## Curated record layout (no latest pointer)
 
 Per-article curation records live under
-`curated/<date>/<run-id>/`: one brief or `.reject.txt` per
-survivor plus `rejects-headline.txt` for headline rejects.
+`curated/<date>/<run-id>/accepted/<article_id>.txt` (briefs)
+and `curated/<date>/<run-id>/rejected/` (`.reject.txt`
+records plus `rejects-headline.txt`), layout ruling
+Dec 25, 2026. Legacy flat run-folder keys stay readable and
+DELETE-able during transition; PUT/batch refuse flat keys.
 Readers enumerate the run folder with `GET /v1/list` and fetch
 records with `GET /v1/objects/{key}`; completeness is checked
 against the run's manifest/survivor list, not a pointer. The
@@ -111,7 +114,8 @@ stays create-only; DELETE is for mistakes and retention only.
   items individually. If per-article curation ever needs op
   savings, the pattern is one NDJSON object per run, not batch.
 - **Prefix allowlist:** only keys under `raw/`, `normalized/`,
-  `manifests/`, `curated/`, and `bodies/` are served. All five are included because
+  `manifests/`, `curated/`, `bodies/`, and `bodies-rejected/`
+  are served. All are included because
   agent audits need raw-vs-normalized comparison (that is the
   point of the 14-day raw retention window) and manifests are
   the recall-gap record; `bodies/` is included so Data can

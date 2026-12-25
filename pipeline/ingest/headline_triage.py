@@ -225,12 +225,7 @@ def build_headline_reject_log(records, reject_ids):
     return "".join(line + "\n" for line in lines)
 
 
-def curated_rejects_key(date_str, run_id):
-    """curated/<YYYY-MM-DD>/<run-id>/rejects-headline.txt.
-
-    Date and run_id are validated, never sanitised: a traversal
-    attempt is a loud refusal, not a rewritten key.
-    """
+def _check_curated_parts(date_str, run_id):
     if not isinstance(date_str, str) or not _DATE_RE.match(date_str):
         raise TriageError("date %r is not YYYY-MM-DD" % (date_str,))
     try:
@@ -240,7 +235,38 @@ def curated_rejects_key(date_str, run_id):
     if not isinstance(run_id, str) or not _RUN_ID_RE.match(run_id) \
             or ".." in run_id:
         raise TriageError("run_id %r is not well-formed" % (run_id,))
-    return "curated/%s/%s/rejects-headline.txt" % (date_str, run_id)
+    return date_str, run_id
+
+
+def curated_rejects_key(date_str, run_id):
+    """curated/<date>/<run-id>/rejected/rejects-headline.txt.
+
+    Layout ruling Dec 25, 2026 (Ben via Primary, #pipeline
+    ts 1798229914.044189): new writes file under accepted/ vs
+    rejected/ so listing a folder says what passed. Readers
+    still accept the legacy flat layout during transition
+    (cross_tick_dedupe); writers never emit it again. Date and
+    run_id are validated, never sanitised.
+    """
+    _check_curated_parts(date_str, run_id)
+    return "curated/%s/%s/rejected/rejects-headline.txt" % (
+        date_str, run_id)
+
+
+def curated_accepted_key(date_str, run_id, article_id):
+    """curated/<date>/<run-id>/accepted/<article_id>.txt (brief)."""
+    _check_curated_parts(date_str, run_id)
+    _check_id(article_id)
+    return "curated/%s/%s/accepted/%s.txt" % (
+        date_str, run_id, article_id)
+
+
+def curated_rejected_key(date_str, run_id, article_id):
+    """curated/<date>/<run-id>/rejected/<article_id>.reject.txt."""
+    _check_curated_parts(date_str, run_id)
+    _check_id(article_id)
+    return "curated/%s/%s/rejected/%s.reject.txt" % (
+        date_str, run_id, article_id)
 
 
 def audit_sample(reject_ids, sample_size, *, run_id):
