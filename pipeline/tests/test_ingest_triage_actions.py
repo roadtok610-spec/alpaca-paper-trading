@@ -36,6 +36,9 @@ from pipeline.ingest.writer import (  # noqa: E402
 )
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+# Real record_ids are sha256 hexdigests (64 hex); the persisted
+# triage report (slice 2a) validates that shape strictly.
+A1, A2, A3 = "a1" * 32, "a2" * 32, "a3" * 32
 BODY = ("<html><body><article>" + "<p>" + "word " * 80
         + "</p></article></body></html>")
 
@@ -51,7 +54,7 @@ def record(article_id, outlet="Example Wire"):
 
 
 def seed_store(root, run_id="run-1", date="2026-12-24",
-               ids=("a1", "a2", "a3")):
+               ids=(A1, A2, A3)):
     manifest = {
         "run_id": run_id,
         "outcome": "success",
@@ -99,7 +102,7 @@ class DispatchTestCase(unittest.TestCase):
 
     def dispatch(self, **overrides):
         kwargs = dict(run_id="run-1", date_str="2026-12-24",
-                      reject_ids=["a1"], survivor_ids=["a2", "a3"],
+                      reject_ids=[A1], survivor_ids=[A2, A3],
                       audit_sample_size=1, now=NOW)
         kwargs.update(overrides)
         return run_triage_dispatch(
@@ -117,22 +120,27 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(
             report["rejects_key"],
             "curated/2026-12-24/run-1/rejects-headline.txt")
-        self.assertEqual(report["audit_sample_ids"], ["a1"])
+        self.assertEqual(report["audit_sample_ids"], [A1])
         self.assertEqual(report["scrape"]["scraped"], 2)
         keys = [o["key"] for o in report["would_be_objects"]]
         self.assertEqual(keys[0], report["rejects_key"])
-        self.assertIn("bodies/2026-12-24/a2.txt", keys)
-        # One ledger: log Put + 2 body Puts; listing Class A,
-        # manifest + batch reads Class B.
-        self.assertEqual(report["cap_usage"]["put_attempts"], 3)
+        # Slice 2a: triage report Put immediately after the log.
         self.assertEqual(
-            report["cap_usage"]["class_a_attempts"], 1 + 3)
+            report["triage_report_key"],
+            "curated-index/triage-reports/2026-12-24/run-1.json")
+        self.assertEqual(keys[1], report["triage_report_key"])
+        self.assertIn("bodies/2026-12-24/%s.txt" % A2, keys)
+        # One ledger: log Put + triage-report Put + 2 body
+        # Puts; listing Class A, manifest + batch reads Class B.
+        self.assertEqual(report["cap_usage"]["put_attempts"], 4)
+        self.assertEqual(
+            report["cap_usage"]["class_a_attempts"], 1 + 4)
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 2)
 
     def test_incomplete_triage_fails_before_fetch_or_put(self):
         writer = NullWriter()
         with self.assertRaises(TriageError):
-            self.dispatch(survivor_ids=["a2"], writer=writer)
+            self.dispatch(survivor_ids=[A2], writer=writer)
         self.assertEqual(self.transport.calls, [])
         self.assertEqual(writer.would_be, [])
 
@@ -151,8 +159,8 @@ class DispatchTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report_path = os.path.join(tmp, "report.json")
             code = main(["--run-id", "run-1", "--date",
-                         "2026-12-24", "--reject-ids", "a1",
-                         "--survivor-ids", "a2,a3",
+                         "2026-12-24", "--reject-ids", A1,
+                         "--survivor-ids", A2 + "," + A3,
                          "--audit-sample-size", "-1",
                          "--store-dir", self.tmp.name,
                          "--report", report_path])
@@ -189,16 +197,17 @@ class DispatchTestCase(unittest.TestCase):
                         triage_actions, "scrape_survivors",
                         side_effect=TriageError("boom after Put")):
                 code = main(["--run-id", "run-1", "--date",
-                             "2026-12-24", "--reject-ids", "a1",
-                             "--survivor-ids", "a2,a3",
+                             "2026-12-24", "--reject-ids", A1,
+                             "--survivor-ids", A2 + "," + A3,
                              "--store-dir", self.tmp.name,
                              "--report", report_path])
             self.assertEqual(code, 1)
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
-            # Reject-log Put happened before the failure.
-            self.assertEqual(writer.attempts, 1)
-            self.assertEqual(report["writes_attempted"], 1)
+            # Reject-log + triage-report Puts happened before
+            # the failure (slice 2a ordering).
+            self.assertEqual(writer.attempts, 2)
+            self.assertEqual(report["writes_attempted"], 2)
 
     def test_unknown_run_id_fails_loudly(self):
         with self.assertRaises(TriageActionsError) as ctx:
@@ -219,8 +228,8 @@ class DispatchTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report_path = os.path.join(tmp, "report.json")
             code = main(["--run-id", "run-1", "--date",
-                         "2026-12-24", "--reject-ids", "a1",
-                         "--survivor-ids", "a2,a3",
+                         "2026-12-24", "--reject-ids", A1,
+                         "--survivor-ids", A2 + "," + A3,
                          "--report", report_path])
             self.assertEqual(code, 1)
             with open(report_path, encoding="utf-8") as fh:
@@ -236,7 +245,7 @@ class DispatchTestCase(unittest.TestCase):
             # transport; keep survivors empty and reject all.
             code = main(["--run-id", "run-1", "--date",
                          "2026-12-24",
-                         "--reject-ids", "a1,a2,a3",
+                         "--reject-ids", ",".join([A1, A2, A3]),
                          "--survivor-ids", "",
                          "--store-dir", self.tmp.name,
                          "--report", report_path])
@@ -433,7 +442,7 @@ class CurationCliGateTestCase(unittest.TestCase):
 
     def argv(self, mode):
         return ["--run-id", "run-1", "--date", "2026-12-24",
-                "--reject-ids", "a1,a2,a3", "--survivor-ids", "",
+                "--reject-ids", ",".join([A1, A2, A3]), "--survivor-ids", "",
                 "--mode", mode]
 
     def test_write_without_curation_variable_fails_closed(self):
@@ -509,7 +518,7 @@ class CurationCliGateTestCase(unittest.TestCase):
                 "CURATION_WRITES_ENABLED": "yes"})
         self.assertEqual(code, 0)
         self.assertEqual(report["outcome"], "success")
-        self.assertEqual(report["writes_attempted"], 1)
+        self.assertEqual(report["writes_attempted"], 2)
         self.assertEqual(calls, [("writer", "write", True),
                                  ("store", "write", True),
                                  ("guard", "write", True)])
@@ -587,6 +596,99 @@ class CurationCliGateTestCase(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(report["reason"], "r2_http_500")
         self.assertEqual(report["writes_attempted"], 1)
+
+
+class TriageReportPersistenceTestCase(unittest.TestCase):
+    """Slice 2a (ruling item 5): report Put after the reject
+    log, before scrape; failure aborts named; cap projection
+    includes the report Put before the first Put; same-run_id
+    repair is idempotent, new run_id cannot re-decide a
+    manifest."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        seed_store(self.tmp.name)
+        self.store = LocalDirectoryStore(self.tmp.name)
+        self.transport = FakeTransport()
+
+    def dispatch(self, writer, **overrides):
+        kwargs = dict(run_id="run-1", date_str="2026-12-24",
+                      reject_ids=[A1], survivor_ids=[A2],
+                      already_curated_ids=[A3], now=NOW,
+                      writer=writer)
+        kwargs.update(overrides)
+        return run_triage_dispatch(
+            self.store, self.transport, **kwargs)
+
+    def test_report_persisted_shape_and_order(self):
+        writer = NullWriter()
+        report = self.dispatch(writer)
+        keys = [o["key"] for o in writer.would_be]
+        self.assertEqual(keys[:2], [
+            "curated/2026-12-24/run-1/rejects-headline.txt",
+            "curated-index/triage-reports/2026-12-24/run-1.json"])
+        self.assertEqual(report["triage_report_key"], keys[1])
+
+    def test_report_put_failure_aborts_before_scrape(self):
+        class ReportFailingWriter(NullWriter):
+            @property
+            def writes_attempted(self):
+                return len(self.would_be)
+
+            def put(self, key, body, content_type=None):
+                if key.startswith("curated-index/"):
+                    self.caps.reserve(class_a=1, put=1,
+                                      bytes_=len(body))
+                    raise R2WriteError(
+                        "boom", reason="r2_http_500")
+                return super().put(key, body,
+                                   content_type=content_type)
+
+        writer = ReportFailingWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(writer)
+        self.assertEqual(ctx.exception.reason,
+                         "triage_report_put_failed")
+        # Scraper/fetcher never called; reject-log Put counted.
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(writer.writes_attempted, 1)
+        self.assertEqual(
+            [o["key"] for o in writer.would_be],
+            ["curated/2026-12-24/run-1/rejects-headline.txt"])
+
+    def test_cap_projection_refuses_before_first_put(self):
+        writer = NullWriter()
+        # Leave room for exactly one Put: log+report projection
+        # must refuse before either Put lands.
+        writer.caps.reserve(class_a=99, put=79)
+        with self.assertRaises(Exception) as ctx:
+            self.dispatch(writer)
+        self.assertEqual(type(ctx.exception).__name__,
+                         "CapExceeded")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
+
+    def test_same_run_repair_idempotent_new_run_refused(self):
+        bodies = []
+
+        class CapturingWriter(NullWriter):
+            def put(self, key, body, content_type=None):
+                if key.startswith("curated-index/"):
+                    bodies.append((key, body))
+                return super().put(key, body,
+                                   content_type=content_type)
+
+        self.dispatch(CapturingWriter())
+        self.dispatch(CapturingWriter())
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(bodies[0], bodies[1])
+        # A new run_id cannot name the same manifest, so its
+        # decisions cannot double-count under a second run.
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(NullWriter(), run_id="run-2")
+        self.assertEqual(ctx.exception.reason,
+                         "manifest_not_found")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ const store = new Map([
   ["manifests/2026-12-21T1400.json", { body: '{"run":1}', etag: "m1", size: 9, httpMetadata: {} }],
   ["manifests/2026-12-21T1500.json", { body: '{"run":2}', etag: "m2", size: 9, httpMetadata: {} }],
   ["bodies/2026-12-24/abc123.txt", { body: "article_id: abc123\n---\nbody text", etag: "b1", size: 31, httpMetadata: { contentType: "text/plain" } }],
+  ["curated-index/triage-reports/2026-12-25/run-1.json", { body: '{"schema":"triage-report/v1"}', etag: "t1", size: 29, httpMetadata: { contentType: "application/json" } }],
+  ["curated-index/2026-12-25.json", { body: '{"schema":"decision-index/v1"}', etag: "i1", size: 31, httpMetadata: { contentType: "application/json" } }],
   ["secret/keys.txt", { body: "nope", etag: "s", size: 4, httpMetadata: {} }],
 ]);
 
@@ -187,6 +189,32 @@ assert.equal(await r.text(), "article_id: abc123\n---\nbody text");
 r = await handle(req("/v1/list?prefix=bodies/", { headers: auth }), env);
 assert.equal(r.status, 200, "bodies/ listable");
 assert.equal((await r.json()).keys.length, 1);
+
+// curated-index/triage-reports/ is allowlisted read-only
+// (decision-index slice 2a): independent read-back of persisted
+// triage reports. The full curated-index/ prefix (index
+// objects) stays denied until slice 4, and no write route is
+// widened -- PUT/batch/DELETE construct curated/ keys only.
+r = await handle(req("/v1/objects/curated-index%2Ftriage-reports%2F2026-12-25%2Frun-1.json", { headers: auth }), env);
+assert.equal(r.status, 200, "triage report readable with READ_TOKEN");
+assert.equal(await r.text(), '{"schema":"triage-report/v1"}');
+r = await handle(req("/v1/list?prefix=curated-index/triage-reports/", { headers: auth }), env);
+assert.equal(r.status, 200, "triage-reports/ listable");
+assert.equal((await r.json()).keys.length, 1);
+r = await handle(req("/v1/objects/curated-index%2F2026-12-25.json", { headers: auth }), env);
+assert.equal(r.status, 403, "index object not allowlisted until slice 4");
+r = await handle(req("/v1/list?prefix=curated-index/", { headers: auth }), env);
+assert.equal(r.status, 403, "full curated-index/ list denied until slice 4");
+r = await handle(req("/v1/curated/../curated-index/triage-reports/2026-12-25/run-1.json",
+  { method: "PUT", headers: writeAuth, body: "{}" }), env);
+assert.notEqual(r.status, 201, "curated PUT cannot escape into curated-index/");
+assert.equal(store.get("curated-index/triage-reports/2026-12-25/run-1.json").body,
+  '{"schema":"triage-report/v1"}', "triage report unmodified by write attempt");
+r = await handle(req("/v1/curated/batch",
+  { method: "PUT", headers: writeAuth,
+    body: JSON.stringify({ items: [{ key: "../curated-index/triage-reports/2026-12-25/run-2.json", body: "{}" }] }) }), env);
+assert.ok(!store.has("curated-index/triage-reports/2026-12-25/run-2.json"),
+  "batch cannot write into curated-index/");
 
 // READ_TOKEN must not authorize writes
 r = await handle(req("/v1/curated/2026-12-21/other.json",

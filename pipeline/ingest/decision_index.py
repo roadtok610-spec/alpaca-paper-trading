@@ -66,6 +66,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 SCHEMA = "decision-index/v1"
+TRIAGE_REPORT_SCHEMA = "triage-report/v1"
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 DECISION_KINDS = ("headline_reject", "brief", "body_reject")
@@ -178,12 +179,169 @@ def index_key(date_str):
 def triage_report_key(date_str, run_id):
     """Persisted triage-report key (design note section 3).
 
-    Pure key shape only; persisting the report is slice 2a, inside
-    the existing curation gate. Nothing here writes it.
+    Deterministic in (date, run_id): a repair rerun of the same
+    run overwrites the same key with byte-identical content
+    (slice 2a rerun identity, Primary ruling ts 1798214721.744649
+    item 5); a new run_id names a different manifest, so the same
+    manifest's decisions cannot be double-counted under two runs.
     """
     return "%s%s/%s.json" % (
         TRIAGE_REPORT_PREFIX, _check_date(date_str),
         _check_run_id(run_id))
+
+
+_TRIAGE_REPORT_KEYS = frozenset({
+    "schema", "run_id", "date", "manifest_key", "reject_ids",
+    "survivor_ids", "already_curated_ids", "counts",
+})
+_TRIAGE_REPORT_COUNT_KEYS = frozenset({
+    "items_seen", "headline_rejects", "survivors",
+    "already_curated",
+})
+
+
+def _validate_triage_report(report, *, expected_date=None,
+                            expected_run_id=None):
+    """Strict triage-report validation; returns the report.
+
+    The report is the only persisted home of the
+    already_curated list close (2b) exact-covers against, so a
+    corrupt or mismatched report must fail loud named, never
+    degrade into a smaller bucket. Buckets must be disjoint
+    record_id lists and counts must foot to them.
+    """
+    if not isinstance(report, dict) \
+            or set(report) != _TRIAGE_REPORT_KEYS:
+        raise _corrupt(
+            "triage report keys %r are not exactly %s"
+            % (sorted(report) if isinstance(report, dict)
+               else report, sorted(_TRIAGE_REPORT_KEYS)))
+    if report["schema"] != TRIAGE_REPORT_SCHEMA:
+        raise _corrupt("triage report schema %r is not %r"
+                       % (report["schema"], TRIAGE_REPORT_SCHEMA))
+    run_id = _check_run_id(report["run_id"])
+    date_str = _check_date(report["date"])
+    if expected_run_id is not None and run_id != expected_run_id:
+        raise _corrupt("triage report run_id %r does not match "
+                       "expected %r" % (run_id, expected_run_id))
+    if expected_date is not None and date_str != expected_date:
+        raise _corrupt("triage report date %r does not match "
+                       "expected %r" % (date_str, expected_date))
+    _check_manifest_key(report["manifest_key"], run_id=run_id,
+                        date_str=date_str)
+    buckets = {
+        "reject_ids": _check_id_bucket(
+            report["reject_ids"], "reject_ids"),
+        "survivor_ids": _check_id_bucket(
+            report["survivor_ids"], "survivor_ids"),
+        "already_curated_ids": _check_id_bucket(
+            report["already_curated_ids"], "already_curated_ids"),
+    }
+    seen = set()
+    overlap = set()
+    for ids in buckets.values():
+        for record_id in ids:
+            if record_id in seen:
+                overlap.add(record_id)
+            seen.add(record_id)
+    if overlap:
+        raise _corrupt(
+            "triage report buckets overlap on %s; rejects, "
+            "survivors and already_curated must be disjoint"
+            % sorted(overlap))
+    counts = report["counts"]
+    if not isinstance(counts, dict) \
+            or set(counts) != _TRIAGE_REPORT_COUNT_KEYS:
+        raise _corrupt("triage report counts keys %r are not "
+                       "exactly %s"
+                       % (sorted(counts)
+                          if isinstance(counts, dict) else counts,
+                          sorted(_TRIAGE_REPORT_COUNT_KEYS)))
+    expected_counts = {
+        "items_seen": len(seen),
+        "headline_rejects": len(buckets["reject_ids"]),
+        "survivors": len(buckets["survivor_ids"]),
+        "already_curated": len(buckets["already_curated_ids"]),
+    }
+    for label, expected in expected_counts.items():
+        if _check_count(counts[label], label) != expected:
+            raise _corrupt(
+                "triage report counts.%s %r does not foot to "
+                "the ID lists (%d)" % (label, counts[label],
+                                       expected))
+    return {
+        "schema": TRIAGE_REPORT_SCHEMA,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": report["manifest_key"],
+        "reject_ids": buckets["reject_ids"],
+        "survivor_ids": buckets["survivor_ids"],
+        "already_curated_ids": buckets["already_curated_ids"],
+        "counts": expected_counts,
+    }
+
+
+def build_triage_report(*, run_id, date_str, manifest_key,
+                        reject_ids, survivor_ids,
+                        already_curated_ids=()):
+    """The persisted triage report (design note section 3).
+
+    Carries at least run_id, date, manifest_key, the three ID
+    buckets and the completeness counts. No timestamp: the
+    content is a pure function of the dispatch inputs, so a
+    same-run_id repair rerun Puts byte-identical bytes.
+    """
+    rejects = _check_id_bucket(reject_ids, "reject_ids")
+    survivors = _check_id_bucket(survivor_ids, "survivor_ids")
+    already = _check_id_bucket(
+        already_curated_ids, "already_curated_ids")
+    return _validate_triage_report({
+        "schema": TRIAGE_REPORT_SCHEMA,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": manifest_key,
+        "reject_ids": rejects,
+        "survivor_ids": survivors,
+        "already_curated_ids": already,
+        "counts": {
+            "items_seen": len(rejects) + len(survivors)
+            + len(already),
+            "headline_rejects": len(rejects),
+            "survivors": len(survivors),
+            "already_curated": len(already),
+        },
+    })
+
+
+def serialize_triage_report(report):
+    """Canonical bytes for the report Put (sorted, compact)."""
+    validated = _validate_triage_report(report)
+    return (json.dumps(validated, sort_keys=True,
+                       separators=(",", ":")) + "\n") \
+        .encode("utf-8")
+
+
+def parse_triage_report(payload, *, expected_date=None,
+                        expected_run_id=None):
+    """Parse + strictly validate a stored triage report.
+
+    Accepts bytes/str/dict. Any corruption raises
+    ``decision_index_corrupt`` named; close (2b) must never
+    trust an unvalidated already_curated bucket.
+    """
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _corrupt("triage report is not UTF-8: %s" % exc)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            raise _corrupt("triage report is not JSON: %s" % exc)
+    return _validate_triage_report(
+        payload, expected_date=expected_date,
+        expected_run_id=expected_run_id)
 
 
 def _check_manifest_key(value, *, run_id, date_str=None):

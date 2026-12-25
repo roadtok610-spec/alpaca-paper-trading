@@ -1,7 +1,8 @@
 # Per-date decision index — design note (q15 dedupe cap)
 
-Status: **design ruled (#310 merged); slice 1 (pure core) is the
-PR carrying this update. Nothing here enables or writes an
+Status: **design ruled (#310 merged); slice 1 (pure core)
+merged as #311; slice 2a (triage-report persistence) is the PR
+carrying this update. Nothing here enables or writes an
 index.** Primary's slicing ruling (#pipeline
 ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
 ts 1798214150.999339) cut implementation into slice 1 core
@@ -32,8 +33,15 @@ Data's correction (ts 1798206453.517329); the verdicts of record are
 the Data BLOCK and QA concurrence. The read-credential choice and
 the 2-body purge authorization remain Ben decisions via Primary in
 waking hours; Phase 4 scheduled writes, recurring curation, and any
-q15 enablement remain Ben-gated exactly as before. Merging the
-slice 1 core enables nothing and writes nothing.
+q15 enablement remain Ben-gated exactly as before. Merging
+slice 2a enables nothing: the triage-report Put rides the
+existing `CURATION_WRITES_ENABLED` gate exactly like the
+reject log, lands immediately after it and before any scrape
+(report-Put failure aborts named `triage_report_put_failed`,
+scraper never called; cap projection for both Puts checked
+before the first), and the read-api amendment is read-only
+`curated-index/triage-reports/` subprefix only, no
+write-route widening, full prefix in slice 4.
 
 ## The problem, in the merged arithmetic
 
@@ -411,9 +419,10 @@ backfill never papers over an abandoned run.
 Migration order, so no dispatch ever faces a half-indexed window
 (slicing ruling ts 1798214721.744649):
 (1) index core + format validation (pure, fixture-tested) and
-the retention prefix -- this slice; (2a) triage-report
+the retention prefix -- merged #311; (2a) triage-report
 persistence (first gated writer under `curated-index/`, read-only
-allowlist amendment lands here, no write-route widening);
+allowlist amendment lands here, no write-route widening) --
+this slice;
 (2b) close-run dispatch, dormant behind the existing gate;
 (3) backfill for the dates then in the window, under a bounded
 Ben-authorized write window; (4) dedupe read path switches to the
@@ -463,8 +472,10 @@ The first draft's four open questions, ruled by Primary
 
 ## Gates, restated
 
-Slice 1 is core only: pure, dormant, no workflow change, no
-writer, no allowlist amendment yet (2a). Implementation remains
+Slice 1 was core only; slice 2a persists the triage report
+inside the existing gate and adds the read-only
+triage-reports/ allowlist, no workflow change, no index
+writer yet (2b). Implementation remains
 sequenced PRs, each dormant, each reviewed (Data reviews, QA
 second-checks, Primary merges). Writing any index object -- close or
 backfill -- needs the same Ben-authorized curation write window as any other

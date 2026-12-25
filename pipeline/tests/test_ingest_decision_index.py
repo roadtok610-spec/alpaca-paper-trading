@@ -36,6 +36,9 @@ from pipeline.ingest.decision_index import (
     probabilistic_sample_runs,
     project_class_b_reads,
     serialize_index,
+    build_triage_report,
+    parse_triage_report,
+    serialize_triage_report,
     triage_report_key,
     validate_exact_cover,
 )
@@ -474,6 +477,63 @@ class PurityTestCase(unittest.TestCase):
                 imported.add((node.module or "").split(".")[0])
         self.assertLessEqual(
             imported, {"hashlib", "json", "re", "datetime"})
+
+
+class TriageReportTestCase(unittest.TestCase):
+    """Slice 2a report schema: strict, deterministic, loud."""
+
+    def build(self, **overrides):
+        kwargs = dict(
+            run_id=RUN_A, date_str=DATE,
+            manifest_key=manifest_key(RUN_A),
+            reject_ids=[rid(1)], survivor_ids=[rid(2)],
+            already_curated_ids=[rid(3)])
+        kwargs.update(overrides)
+        return build_triage_report(**kwargs)
+
+    def test_round_trip_and_deterministic_bytes(self):
+        report = self.build()
+        body = serialize_triage_report(report)
+        self.assertEqual(body, serialize_triage_report(report))
+        parsed = parse_triage_report(
+            body, expected_date=DATE, expected_run_id=RUN_A)
+        self.assertEqual(parsed, report)
+        self.assertEqual(report["counts"], {
+            "items_seen": 3, "headline_rejects": 1,
+            "survivors": 1, "already_curated": 1})
+        self.assertEqual(
+            triage_report_key(DATE, RUN_A),
+            "curated-index/triage-reports/%s/%s.json"
+            % (DATE, RUN_A))
+
+    def test_corrupt_reports_fail_loud_named(self):
+        good = self.build()
+        variants = []
+        bad = copy.deepcopy(good); bad["schema"] = "v0"
+        variants.append(bad)
+        bad = copy.deepcopy(good)
+        bad["counts"]["already_curated"] = 0
+        variants.append(bad)
+        bad = copy.deepcopy(good)
+        bad["survivor_ids"] = [rid(1)]  # overlaps rejects
+        variants.append(bad)
+        bad = copy.deepcopy(good)
+        bad["already_curated_ids"] = ["not-a-record-id"]
+        variants.append(bad)
+        bad = copy.deepcopy(good); del bad["manifest_key"]
+        variants.append(bad)
+        bad = copy.deepcopy(good)
+        bad["manifest_key"] = manifest_key(RUN_B)
+        variants.append(bad)
+        for variant in variants:
+            with self.assertRaises(DecisionIndexError) as ctx:
+                parse_triage_report(variant)
+            self.assertEqual(ctx.exception.reason,
+                             "decision_index_corrupt")
+        with self.assertRaises(DecisionIndexError):
+            parse_triage_report(good, expected_run_id=RUN_B)
+        with self.assertRaises(DecisionIndexError):
+            parse_triage_report(b"not json")
 
 
 if __name__ == "__main__":

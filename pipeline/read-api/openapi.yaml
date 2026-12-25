@@ -9,9 +9,13 @@ info:
     card-provisioned bearer token, without holding S3 key pairs.
 
     Two-token model: READ_TOKEN (agents) authorizes GET/HEAD on
-    `raw/`, `normalized/`, `manifests/`, `curated/`, and `bodies/`
-    (bodies/ so Data can list scraped bodies to verify body
-    deletion). WRITE_TOKEN
+    `raw/`, `normalized/`, `manifests/`, `curated/`, `bodies/`,
+    and `curated-index/triage-reports/` (bodies/ so Data can
+    list scraped bodies to verify body deletion;
+    triage-reports/ read-only so Data/QA can independently
+    read back persisted triage reports -- decision-index
+    slice 2a; the full `curated-index/` prefix is not
+    allowlisted until slice 4 and no write route touches it). WRITE_TOKEN
     (Data only) authorizes the curated write routes under
     `curated/` only: `PUT /v1/curated/{key}` (create-only),
     `PUT /v1/curated/batch` (up to 50 items, per-item results,
@@ -64,7 +68,8 @@ paths:
           Full object key, URL-encoded, e.g.
           `normalized%2F2026-12-21%2Fbrief.json`. Must start with one
           of the allowlisted prefixes `raw/`, `normalized/`,
-          `manifests/`, `curated/`, `bodies/` after decoding.
+          `manifests/`, `curated/`, `bodies/`,
+          `curated-index/triage-reports/` after decoding.
         schema:
           type: string
     get:
@@ -169,7 +174,7 @@ paths:
         - name: prefix
           in: query
           required: true
-          description: Must start with `raw/`, `normalized/`, `manifests/`, `curated/`, or `bodies/`.
+          description: Must start with `raw/`, `normalized/`, `manifests/`, `curated/`, `bodies/`, or `curated-index/triage-reports/`.
           schema:
             type: string
           example: normalized/2026-12-21/

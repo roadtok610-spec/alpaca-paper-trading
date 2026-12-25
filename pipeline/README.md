@@ -255,7 +255,17 @@ terms reading).
   dedupe tick, never default-young), deterministic probabilistic
   sampling (seed + sampled run_ids for the dispatch report),
   and cap projection pinning 37/40/53. No R2/workflow imports,
-  no writer; triage-report persistence (2a), close (2b),
+  no writer in the core. Slice 2a adds the strict
+  triage-report schema (`triage-report/v1`) here and persists
+  it from the triage dispatch at
+  `curated-index/triage-reports/<date>/<run-id>.json` inside
+  the existing curation gate -- Put immediately after the
+  reject log, before scrape, failure aborts named
+  `triage_report_put_failed` with no survivor fetched, cap
+  projection for both Puts checked before the first, same
+  run_id repair byte-identical -- plus a read-only
+  `curated-index/triage-reports/` read-api allowlist (full
+  prefix in slice 4, no write-route widening). Close (2b),
   backfill (3), and the dedupe read-path switch (4) are later
   dormant slices.
 - `headline_triage.py` — headline-first triage core (design record
