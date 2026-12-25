@@ -120,6 +120,14 @@ class ReadmeDedupeWiringRulingTestCase(_ReadmeCase):
         # Named cap finding at full q15 curation, not a silent
         # narrowing of lookback or decision kinds.
         self.assertInReadme("769 Class B reads against the 500/run cap")
+        # Deferred #307 nit pins (Primary ruling): projection,
+        # missing-log edge, by-kind breakdown, guard needles.
+        self.assertInReadme("P + R + D + 1")
+        self.assertInReadme("projected Class B reads are checked")
+        self.assertInReadme("already_curated breakdown by kind")
+        self.assertInReadme("positively declares zero headline "
+                      "rejects")
+        self.assertInReadme("absence vs zero is never conflated")
 
 
 if __name__ == "__main__":

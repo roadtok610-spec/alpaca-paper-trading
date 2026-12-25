@@ -280,8 +280,16 @@ terms reading).
   Read-count arithmetic is reserved before each request and
   carried in the report: Class A = P listing pages (curated
   enumeration + `manifests/<YYYYMMDD>` location pages), Class
-  B = R + D + 1 object reads; an unreadable log/manifest fails
-  loud like truncated enumeration. Named cap finding, stated
+  B = R + D + 1 object reads (full arithmetic P + R + D + 1);
+  an unreadable log/manifest fails loud like truncated
+  enumeration. After enumeration and before log/manifest
+  reads, projected Class B reads are checked against the
+  remaining cap and fail loud named pre-triage if they do not
+  fit; the report carries the projection and the
+  already_curated breakdown by kind. A decision run folder
+  with no `rejects-headline.txt` fails loud unless its
+  manifest positively declares zero headline rejects —
+  absence vs zero is never conflated. Named cap finding, stated
   rather than the lookback or decision kinds silently narrowed:
   at full q15 curation the 4-date window holds 384 run folders,
   so R + D + 1 = 769 Class B reads against the 500/run cap and

@@ -71,6 +71,20 @@ is ~62 curated runs/day. Closing the q15 gap needs a
 Primary ruling (e.g. a per-date decision index object, 4
 reads instead of R + D); it is not built or assumed here.
 
+Projection + missing-log edge (Pipeline commitment
+#pipeline ts 1798190687.945679, Data-endorsed
+ts 1798191982.411089, Primary deferral ruling on #307):
+after enumeration and before log/manifest reads, projected
+Class B reads (R + D, D at every enumerated run folder) are
+checked against the remaining cap and fail loud named
+pre-triage if they do not fit; the report carries the
+projection and the already_curated breakdown by kind. A
+decision run folder with no rejects-headline.txt fails loud
+unless its manifest positively declares zero headline
+rejects (``headline_rejects: 0``) -- absence vs zero is never
+conflated. Listing pages P reserve Class A and reads reserve
+Class B, so the full request arithmetic is P + R + D + 1.
+
 A decision folder for the current run itself, if one already
 exists (re-dispatch after triage), counts like any other:
 its decided records are already_curated, so a re-run triages
@@ -80,7 +94,12 @@ import argparse
 import json
 from datetime import date, timedelta
 
-from .caps import CapCounter, CapExceeded, CounterUnavailable
+from .caps import (
+    CLASS_B_PER_RUN,
+    CapCounter,
+    CapExceeded,
+    CounterUnavailable,
+)
 from .cross_tick_dedupe import (
     DedupeError,
     filter_already_curated,
@@ -331,7 +350,7 @@ class _ManifestLocator:
                         % (manifest_key, record_id))
                 seen.add(record_id)
                 pairs.append((record_id, content_hash))
-        return manifest_key, pairs
+        return manifest_key, pairs, manifest
 
 
 def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
@@ -361,7 +380,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
     caps = caps if caps is not None else CapCounter()
     locator = _ManifestLocator(store, caps)
 
-    manifest_key, current_pairs = locator.load(date_str, run_id)
+    manifest_key, current_pairs, _current_manifest = \
+        locator.load(date_str, run_id)
     current_reads = locator.reads
     current_records = [
         {"record_id": record_id, "content_hash": content_hash}
@@ -371,6 +391,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
     decision_counts = {"headline_reject": 0, "brief": 0,
                        "body_reject": 0}
     reject_logs = []  # (date, run_id, key)
+    run_folders = set()  # (date, run_id) with any curated key
+    log_folders = set()  # (date, run_id) with a reject log
     curated_pages = 0
     curated_keys = 0
     for partition in dates:
@@ -384,9 +406,38 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
                 # rejects-headline.txt: IDs live in the body.
                 log_run_id = key.split("/")[2]
                 reject_logs.append((partition, log_run_id, key))
+                run_folders.add((partition, log_run_id))
+                log_folders.add((partition, log_run_id))
             else:
                 decisions.append(entry)
                 decision_counts[entry["kind"]] += 1
+                run_folders.add((partition, entry["run_id"]))
+
+    # Projection after enumeration, before triage reads
+    # (Pipeline commitment #pipeline ts 1798190687.945679,
+    # Data-endorsed ts 1798191982.411089): R = reject-log
+    # reads, D = decision-run manifest reads (projected at
+    # every enumerated run folder, the worst case), +1
+    # current manifest already read. If the projection does
+    # not fit the remaining Class B cap, fail loud named
+    # pre-triage -- before spending the reads -- rather than
+    # narrowing the lookback or decision kinds. Listing pages
+    # P reserve Class A, reads reserve Class B; the report
+    # carries P + R + D + 1 in full.
+    projected_remaining = len(reject_logs) + len(run_folders)
+    if caps.class_b_attempts + projected_remaining \
+            > CLASS_B_PER_RUN:
+        raise DedupeActionsError(
+            "dedupe_read_cap_exceeded",
+            "projected dedupe reads do not fit the Class B "
+            "cap: %d already reserved + R=%d reject-log reads "
+            "+ D<=%d decision-manifest reads > %d/run; "
+            "failing loud pre-triage as a named finding "
+            "(per-date decision index is the likely fix), "
+            "never silently narrowing the lookback or "
+            "decision kinds"
+            % (caps.class_b_attempts, len(reject_logs),
+               len(run_folders), CLASS_B_PER_RUN))
 
     reject_log_reads = 0
     for _partition, log_run_id, key in sorted(reject_logs):
@@ -414,13 +465,56 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
                    run_date))
         run_dates[decision_run_id] = run_date
     hashes_by_run = {}
+    manifests_by_run = {}
     for run_date, decision_run_id in decision_runs:
-        _key, pairs = locator.load(run_date, decision_run_id)
+        _key, pairs, decision_manifest = locator.load(
+            run_date, decision_run_id)
         hashes_by_run[decision_run_id] = dict(pairs)
+        manifests_by_run[decision_run_id] = decision_manifest
+
+    # Missing-log edge (Pipeline ts 1798190687.945679,
+    # Data-endorsed ts 1798191982.411089): a decision run
+    # folder with no rejects-headline.txt fails loud unless
+    # its manifest positively declares zero headline rejects
+    # (headline_rejects: 0). Absence vs zero must not be
+    # conflated: a missing log silently treated as zero
+    # rejects shrinks already_curated exactly like truncated
+    # enumeration. Triage dispatches always put the log, even
+    # empty, so a folder without one is incomplete/manual.
+    for run_date, folder_run_id in sorted(run_folders):
+        if (run_date, folder_run_id) in log_folders:
+            continue
+        declared = manifests_by_run.get(folder_run_id, {}).get(
+            "headline_rejects")
+        if declared != 0 or isinstance(declared, bool):
+            raise DedupeActionsError(
+                "missing_reject_log",
+                "curated run folder %s/%s has decision records "
+                "but no rejects-headline.txt, and its manifest "
+                "does not positively declare zero headline "
+                "rejects; refusing to treat a missing log as "
+                "zero rejects" % (run_date, folder_run_id))
     decision_manifest_reads = locator.reads - current_reads
 
     prior_pairs = resolve_decision_keys(decisions, hashes_by_run)
     filtered = filter_already_curated(current_records, prior_pairs)
+
+    # already_curated breakdown by kind (Data consumer
+    # addition, ts 1798191982.411089): unique current
+    # already_curated IDs per decision kind, so the
+    # all-three-kinds check is arithmetic. An ID decided
+    # under two kinds in different runs counts in both, so
+    # the breakdown can sum above the already_curated total.
+    current_pair_set = set(current_pairs)
+    kind_ids = {"headline_reject": set(), "brief": set(),
+                "body_reject": set()}
+    for entry in decisions:
+        pair = (entry["record_id"],
+                hashes_by_run[entry["run_id"]][entry["record_id"]])
+        if pair in current_pair_set:
+            kind_ids[entry["kind"]].add(entry["record_id"])
+    already_curated_by_kind = {
+        kind: len(ids) for kind, ids in kind_ids.items()}
 
     pages_total = curated_pages + locator.listing_pages
     reads_total = reject_log_reads + decision_manifest_reads \
@@ -435,9 +529,21 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
             {"date": run_date, "run_id": decision_run_id}
             for run_date, decision_run_id in decision_runs],
         "decision_counts": decision_counts,
+        "already_curated_by_kind": already_curated_by_kind,
+        "projection": {
+            "listing_pages_p": curated_pages
+            + locator.listing_pages,
+            "reject_log_reads_r": reject_log_reads,
+            "decision_manifest_reads_d":
+                decision_manifest_reads,
+            "current_manifest_reads": current_reads,
+            "projected_class_b_reads": reads_total,
+            "class_b_cap": CLASS_B_PER_RUN,
+        },
         "enumeration": {
             "curated_pages": curated_pages,
             "curated_keys": curated_keys,
+            "run_folders": len(run_folders),
             "manifest_listing_pages": locator.listing_pages,
             "pages_total": pages_total,
         },

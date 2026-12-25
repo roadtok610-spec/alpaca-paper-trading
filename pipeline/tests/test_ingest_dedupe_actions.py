@@ -203,6 +203,70 @@ class DedupeDispatchTests(unittest.TestCase):
         self.assertNotIn("curated/2026-12-21/",
                          store.list_calls)
 
+
+    def test_already_curated_breakdown_by_kind(self):
+        # Data consumer addition (#pipeline ts 1798191982.411089):
+        # breakdown by kind alongside the total, so the
+        # all-three-kinds check is arithmetic, not inference.
+        _store, report = self.dispatch()
+        self.assertEqual(report["already_curated_by_kind"], {
+            "headline_reject": 1, "brief": 1, "body_reject": 0})
+        self.assertEqual(report["enumeration"]["run_folders"], 1)
+
+    def test_missing_reject_log_fails_loud(self):
+        # Pipeline edge, Data-endorsed (ts 1798190687.945679 /
+        # 1798191982.411089): a decision run folder with no
+        # rejects-headline.txt is fail-loud unless its manifest
+        # positively declares zero headline rejects -- absence
+        # vs zero must not be conflated.
+        objects = seed_objects()
+        del objects["curated/2026-12-24/run-prior/"
+                    "rejects-headline.txt"]
+        with self.assertRaises(DedupeActionsError) as ctx:
+            self.dispatch(objects)
+        self.assertEqual(ctx.exception.reason,
+                         "missing_reject_log")
+
+    def test_missing_reject_log_zero_declared_ok(self):
+        objects = seed_objects()
+        del objects["curated/2026-12-24/run-prior/"
+                    "rejects-headline.txt"]
+        declared = manifest("run-prior", "2026-12-24",
+                            [("a1", "hash-a"), ("b2", "hash-b"),
+                             ("c3", "hash-c-old")])
+        declared["headline_rejects"] = 0
+        objects[manifest_key("2026-12-24", "run-prior")] = declared
+        _store, report = self.dispatch(objects)
+        # a1 was only headline-rejected; with the log absent
+        # and zero declared, a1 is new again, b2 still briefed.
+        self.assertEqual(report["already_curated_ids"], ["b2"])
+        self.assertIn("a1", report["new_ids"])
+
+    def test_projection_fails_loud_before_log_reads(self):
+        # Projection after enumeration, before triage reads:
+        # if R+D+1 does not fit the remaining Class B cap,
+        # fail loud named, before spending log/manifest reads.
+        caps = CapCounter()
+        caps.reserve(class_b=498)
+        store = FakeReadOnlyStore(seed_objects())
+        with self.assertRaises(DedupeActionsError) as ctx:
+            run_dedupe_dispatch(store, run_id="run-now",
+                                date_str="2026-12-25", caps=caps)
+        self.assertEqual(ctx.exception.reason,
+                         "dedupe_read_cap_exceeded")
+        # Only the current manifest was read; no log/decision
+        # manifest reads were spent discovering the breach.
+        self.assertEqual(len(store.get_calls), 1)
+
+    def test_projection_carried_in_report(self):
+        _store, report = self.dispatch()
+        projection = report["projection"]
+        self.assertEqual(projection["reject_log_reads_r"], 1)
+        self.assertEqual(
+            projection["decision_manifest_reads_d"], 1)
+        self.assertEqual(projection["projected_class_b_reads"], 3)
+        self.assertEqual(projection["class_b_cap"], 500)
+
     def test_no_prior_decisions_everything_new(self):
         objects = {manifest_key("2026-12-25", "run-now"): manifest(
             "run-now", "2026-12-25", [("a1", "hash-a")])}
@@ -303,7 +367,7 @@ class DedupeDispatchTests(unittest.TestCase):
         caps = CapCounter()
         caps.reserve(class_b=499)
         store = FakeReadOnlyStore(seed_objects())
-        with self.assertRaises(CapExceeded):
+        with self.assertRaises(DedupeActionsError):
             run_dedupe_dispatch(store, run_id="run-now",
                                 date_str="2026-12-25", caps=caps)
         # Current manifest read reserved the last slot; the
