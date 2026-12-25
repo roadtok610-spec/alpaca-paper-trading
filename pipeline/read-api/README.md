@@ -114,10 +114,13 @@ and retention only, not for superseding a brief.
   ~2-month retention keeps real scans to one page. Same
   full-scan caveat as `/v1/manifests/latest`.
 - **Prefix allowlist:** only keys under `raw/`, `normalized/`,
-  `manifests/`, and `curated/` are served. All four are included because
+  `manifests/`, `curated/`, and `bodies/` are served. All five are included because
   agent audits need raw-vs-normalized comparison (that is the
   point of the 14-day raw retention window) and manifests are
-  the recall-gap record. Anything else in the bucket — present
+  the recall-gap record; `bodies/` is included so Data can
+  list bodies to verify body deletion (the deletion lifecycle
+  verifies by listing, Dec 24, 2026 curation-canary finding).
+  Anything else in the bucket — present
   or future — is denied by default (403), including `..`
   traversal attempts after URL decoding.
 - **No list-everything abuse:** `/v1/list` requires an

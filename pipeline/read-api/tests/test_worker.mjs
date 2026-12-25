@@ -7,6 +7,7 @@ const store = new Map([
   ["normalized/2026-12-21/brief.json", { body: '{"ok":true}', etag: "abc", size: 11, httpMetadata: { contentType: "application/json" } }],
   ["manifests/2026-12-21T1400.json", { body: '{"run":1}', etag: "m1", size: 9, httpMetadata: {} }],
   ["manifests/2026-12-21T1500.json", { body: '{"run":2}', etag: "m2", size: 9, httpMetadata: {} }],
+  ["bodies/2026-12-24/abc123.txt", { body: "article_id: abc123\n---\nbody text", etag: "b1", size: 31, httpMetadata: { contentType: "text/plain" } }],
   ["secret/keys.txt", { body: "nope", etag: "s", size: 4, httpMetadata: {} }],
 ]);
 
@@ -175,6 +176,17 @@ assert.equal(r.status, 200, "curated readable with READ_TOKEN");
 assert.equal(await r.text(), '{"picks":[]}');
 r = await handle(req("/v1/list?prefix=curated/", { headers: auth }), env);
 assert.equal(r.status, 200, "curated listable");
+
+// bodies/ is allowlisted (Dec 24, 2026 curation-canary finding):
+// Data lists bodies/ to verify body deletion, which 403'd as
+// prefix_denied before. Read-only like the other prefixes;
+// no write route touches bodies/.
+r = await handle(req("/v1/objects/bodies%2F2026-12-24%2Fabc123.txt", { headers: auth }), env);
+assert.equal(r.status, 200, "bodies/ readable with READ_TOKEN");
+assert.equal(await r.text(), "article_id: abc123\n---\nbody text");
+r = await handle(req("/v1/list?prefix=bodies/", { headers: auth }), env);
+assert.equal(r.status, 200, "bodies/ listable");
+assert.equal((await r.json()).keys.length, 1);
 
 // READ_TOKEN must not authorize writes
 r = await handle(req("/v1/curated/2026-12-21/other.json",

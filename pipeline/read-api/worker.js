@@ -2,7 +2,13 @@
 // narrow curated-write endpoint for Data's editorial briefs.
 // Bindings: env.BUCKET (R2), env.READ_TOKEN + env.WRITE_TOKEN (secrets).
 
-const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/"];
+const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/", "bodies/"];
+// bodies/ holds scraped article bodies (bodies/<date>/<id>.txt).
+// Read-only, same token model as the other prefixes: Data needs
+// to list bodies/ to verify body deletion by the deletion
+// lifecycle (Dec 24, 2026 curation canary finding -- the
+// process doc requires list-verification, which 403'd as
+// prefix_denied before this). No write route touches bodies/.
 const MAX_CURATED_BYTES = 1024 * 1024; // 1 MiB
 const CURATED_CONTENT_TYPES = new Set([
   "application/json",
