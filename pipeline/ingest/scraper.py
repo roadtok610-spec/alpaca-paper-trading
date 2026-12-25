@@ -61,6 +61,31 @@ failure (robots, paywall, throttle) uses no Put, so it does not
 consume one either. Robots.txt and article GETs are not R2 operations
 and charge no Class A/B; they are counted separately in the report
 so host load is visible.
+
+Google News decode (Dec 24, 2026; Ben's explicit terms ruling
+via Primary, which supersedes the direct-outlet-RSS ruling and
+the earlier #306 mechanism guesses -- CBMi decode and
+interstitial parse, both BLOCKed by Data after live probes).
+A ``news.google.com`` survivor URL is decoded FIRST, before any
+robots check, with the vendored batchexecute decoder in
+``gnews_decoder.py`` (upstream SSujitX/google-news-url-decoder
+v0.2.2, MIT). Decode requests are not robots-gated -- they fetch
+Google's own splash page for the signature the RPC needs -- and
+the robots check then runs against the resolved publisher URL,
+exactly as for a direct publisher link. A decode failure is a
+counted reason (``signature_missing`` / ``rpc_shape_changed`` /
+``decode_429`` / ``decode_failed``), never relabelled
+``robots_disallowed``. Provenance records both URLs: the stored
+body carries ``source_url`` (the Google token URL) and
+``decoded_url`` (the resolved publisher URL). The report carries
+a ``decode`` section -- attempted / resolved / failed by reason
+over survivors only -- and a cycle where resolution collapses
+(0 resolved) is a named ``decode_collapse`` breakage signal with
+the dominant reason, not a buried count. Decode pacing is
+sequential with 429 backoff (5s, then 10s) and a 5s floor
+between successive survivors' decode starts; decoder requests
+are not paced by any publisher's robots Crawl-delay, which
+applies only at the resolved publisher origin, after decode.
 """
 import ipaddress
 import json
@@ -72,6 +97,9 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 
 from .caps import CLASS_A_PER_RUN, PUT_PER_RUN, CapExceeded
+from .gnews_decoder import (
+    INTER_SURVIVOR_PACING_SECONDS, GoogleNewsDecoder,
+    is_google_news_url)
 from .writer import NullWriter, WritePathUnavailable
 
 EXTRACTOR_VERSION = "body-extractor/v2"
@@ -540,7 +568,14 @@ class _Scraper:
         self.robots_cache = {}  # origin -> RobotsRules | reason str
         self.robots_fetches = 0
         self.article_fetches = 0
+        self.decode_attempted = 0
+        self.decode_resolved = 0
+        self.decode_failures_by_reason = {}
+        self.decoder = GoogleNewsDecoder(
+            transport, timeout=timeout, sleep=sleep,
+            user_agent=USER_AGENT)
         self._last_request_at = {}  # origin -> monotonic time
+        self._last_decode_started_at = None  # monotonic time
 
     def _get(self, url):
         headers = {"User-Agent": USER_AGENT,
@@ -595,6 +630,27 @@ class _Scraper:
         self.robots_cache[origin] = result
         return result
 
+    def _pace_decode(self):
+        """Enforce the inter-survivor decode pacing floor.
+
+        Successive survivors' decode starts are at least
+        INTER_SURVIVOR_PACING_SECONDS apart; time already spent
+        on the previous survivor (article fetch, backoff)
+        counts toward the floor, so a slow previous survivor
+        adds no wait. The first decode never waits. This is
+        the decoder's own pacing against news.google.com --
+        not a publisher's robots Crawl-delay, which is
+        honoured separately at the resolved origin.
+        """
+        now = self.clock()
+        last = self._last_decode_started_at
+        if last is not None:
+            wait = INTER_SURVIVOR_PACING_SECONDS - (now - last)
+            if wait > 0:
+                self.sleep(wait)
+                now = self.clock()
+        self._last_decode_started_at = now
+
     def scrape_one(self, survivor):
         """Returns a per-article result dict; failures carry a reason
         and never raise (one bad outlet must not kill the batch)."""
@@ -619,6 +675,28 @@ class _Scraper:
             result["reason"] = "invalid_url"
             return result
         current = url
+        if is_google_news_url(url):
+            # Decode before any robots check: news.google.com
+            # disallows our token, so robots-checking the Google
+            # URL first would block every survivor before the
+            # publisher is even known (the Dec 24 canary failure,
+            # 0/16 bodies). A decode failure ends here with its
+            # own counted reason, never robots_disallowed.
+            self._pace_decode()
+            resolved, decode_reason = self.decoder.decode(url)
+            self.decode_attempted += 1
+            if resolved is None:
+                self.decode_failures_by_reason[decode_reason] = \
+                    self.decode_failures_by_reason.get(
+                        decode_reason, 0) + 1
+                result["decoded_url"] = None
+                result["decode_reason"] = decode_reason
+                result["reason"] = decode_reason
+                return result
+            self.decode_resolved += 1
+            result["decoded_url"] = resolved
+            result["decode_reason"] = None
+            current = resolved
         for _hop in range(MAX_REDIRECTS + 1):
             result["final_url"] = current
             rules = self._robots_for(current)
@@ -739,17 +817,24 @@ class _Scraper:
         fetched_at = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         key = body_key(self.now.strftime("%Y-%m-%d"),
                        result["article_id"])
-        stored = (
+        decoded_line = ""
+        if result.get("decoded_url"):
+            # Provenance carries both URLs: source_url is the
+            # Google token URL, decoded_url the resolved publisher.
+            decoded_line = "decoded_url: %s\n" % result["decoded_url"]
+        template = (
             "article_id: %s\n"
             "source_url: %s\n"
+            + decoded_line +
             "final_url: %s\n"
             "outlet: %s\n"
             "fetched_at: %s\n"
             "extractor: %s (%s)\n"
-            "---\n%s\n" % (
-                result["article_id"], result["source_url"], final_url,
-                result["outlet"], fetched_at, EXTRACTOR_VERSION,
-                method, text))
+            "---\n%s\n")
+        stored = template % (
+            result["article_id"], result["source_url"], final_url,
+            result["outlet"], fetched_at, EXTRACTOR_VERSION,
+            method, text)
         try:
             put = self.writer.put(key, stored,
                                   content_type="text/plain")
@@ -869,6 +954,21 @@ def scrape_survivors(survivors, transport, writer=None, *,
     failed = sum(1 for r in results if r["status"] == "failed")
     deferred = sum(1 for r in results
                    if r["status"] == "deferred_cap")
+    decode_attempted = scraper.decode_attempted
+    decode_resolved = scraper.decode_resolved
+    decode_failures = scraper.decode_failures_by_reason
+    decode_breakage = None
+    if decode_attempted and decode_resolved == 0:
+        # Resolution collapsed: every Google survivor failed to
+        # decode. Named here so the cycle report surfaces it as
+        # breakage (most plausibly Google changed the page -- the
+        # signature_missing-dominant case) instead of burying it
+        # in per-reason counts.
+        dominant = max(decode_failures,
+                       key=lambda reason: decode_failures[reason])
+        decode_breakage = {"signal": "decode_collapse",
+                           "dominant_reason": dominant,
+                           "failed": decode_attempted}
     return {
         "dry_run": dry_run,
         "extractor": EXTRACTOR_VERSION,
@@ -880,6 +980,13 @@ def scrape_survivors(survivors, transport, writer=None, *,
         "scrape_budget": budget,
         "robots_fetches": scraper.robots_fetches,
         "article_fetches": scraper.article_fetches,
+        "decode": {
+            "attempted": decode_attempted,
+            "resolved": decode_resolved,
+            "failed": decode_attempted - decode_resolved,
+            "failures_by_reason": decode_failures,
+            "breakage": decode_breakage,
+        },
         "failures_by_outlet": failures_by_outlet,
         "failures_by_reason": failures_by_reason,
         "cap_usage": writer.caps.usage(),

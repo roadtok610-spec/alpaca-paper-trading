@@ -39,9 +39,15 @@ class FetchResult:
 
 
 class Transport:
-    """A GET transport. Tests substitute fakes; production uses urllib."""
+    """A GET/POST transport. Tests substitute fakes; production
+    uses urllib (GET) or the pinned no-follow transport (GET+POST
+    for the scraper, which needs a POST for the Google News
+    batchexecute RPC)."""
 
     def get(self, url, headers, timeout):
+        raise NotImplementedError
+
+    def post(self, url, headers, body, timeout):
         raise NotImplementedError
 
 
@@ -213,7 +219,8 @@ def _default_resolver(host, port):
 
 
 class NoFollowTransport(Transport):
-    """GET that never follows redirects, pins DNS, caps body size.
+    """GET/POST that never follows redirects, pins DNS, caps body
+    size.
 
     Returns ``(status, headers, body)`` for the exact URL, 3xx
     included, so the scraper's manual redirect handling sees
@@ -272,6 +279,18 @@ class NoFollowTransport(Transport):
         return _PinnedHTTPConnection(host, ip, port, timeout)
 
     def get(self, url, headers, timeout):
+        return self._request("GET", url, headers, timeout)
+
+    def post(self, url, headers, body, timeout):
+        """POST that never follows redirects, same pinning and
+        size cap as GET. Used only by the Google News decoder
+        for the batchexecute RPC (one POST per survivor)."""
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        return self._request("POST", url, headers, timeout,
+                             body=body)
+
+    def _request(self, method, url, headers, timeout, body=None):
         try:
             parts = urllib.parse.urlparse(url)
             hostname = parts.hostname
@@ -318,17 +337,22 @@ class NoFollowTransport(Transport):
         for ip in self._checked_ips(host, port):
             conn = self._open(parts.scheme, host, ip, port, timeout)
             try:
-                conn.request("GET", path, headers=request_headers)
+                if body is None:
+                    conn.request(method, path,
+                                 headers=request_headers)
+                else:
+                    conn.request(method, path, body=body,
+                                 headers=request_headers)
                 resp = conn.getresponse()
-                body = resp.read(self.max_bytes + 1)
-                if len(body) > self.max_bytes:
+                resp_body = resp.read(self.max_bytes + 1)
+                if len(resp_body) > self.max_bytes:
                     raise FetchError(
                         "response from %s exceeds %d bytes; "
                         "refusing to buffer it"
                         % (host, self.max_bytes),
                         reason="response_too_large")
                 return (resp.status,
-                        dict(resp.getheaders()), body)
+                        dict(resp.getheaders()), resp_body)
             except FetchError:
                 raise
             except Exception as exc:

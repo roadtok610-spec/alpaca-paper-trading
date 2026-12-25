@@ -24,11 +24,17 @@ ARTICLE_HTML = (
 
 
 class FakeTransport:
-    """No-follow transport: exact URL -> (status, headers, body)."""
+    """No-follow transport: exact URL -> (status, headers, body).
 
-    def __init__(self, routes):
+    GET routes are keyed by URL; POST routes by ("POST", url) in
+    post_routes. POSTs are recorded separately in posted.
+    """
+
+    def __init__(self, routes, post_routes=None):
         self.routes = routes
+        self.post_routes = post_routes or {}
         self.requested = []
+        self.posted = []
 
     def get(self, url, headers, timeout):
         self.requested.append(url)
@@ -43,6 +49,22 @@ class FakeTransport:
         if isinstance(body, str):
             body = body.encode("utf-8")
         return status, resp_headers, body
+
+    def post(self, url, headers, body, timeout):
+        self.posted.append((url, body))
+        assert headers["User-Agent"].startswith(
+            "alpaca-paper-trading-news-ingest/")
+        route = self.post_routes.get(url)
+        if route is None:
+            return 404, {}, b""
+        if isinstance(route, list):
+            route = route.pop(0)
+        if isinstance(route, Exception):
+            raise route
+        status, resp_headers, payload = route
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        return status, resp_headers, payload
 
 
 def survivor(article_id="abc123", url="https://example.com/story",
@@ -686,6 +708,173 @@ class RealArticleFixtureTestCase(unittest.TestCase):
         self.assertIn("$63.61 billion", text)
         self.assertNotIn("furniture", text)
         self.assertEqual(text.count(LONG), 1)
+
+
+class RecordingNullWriter(NullWriter):
+    """Null writer that also keeps would-be bodies for assertions."""
+
+    def __init__(self):
+        super().__init__()
+        self.bodies = {}
+
+    def put(self, key, body, content_type=None):
+        put = super().put(key, body, content_type=content_type)
+        self.bodies[key] = body
+        return put
+
+
+class GoogleNewsDecodeTestCase(unittest.TestCase):
+    """Google News URLs decode (vendored batchexecute) before the
+    robots check. Fixtures are SYNTHETIC, shaped from the upstream
+    library's documented live protocol (see
+    test_ingest_gnews_decoder.py) -- not captured live pages."""
+
+    GOOGLE_URL = ("https://news.google.com/rss/articles/"
+                  "CBMiAUyqLtestid?hl=en-US&gl=US&ceid=US%3Aen")
+    PARAMS_URL = ("https://news.google.com/rss/articles/"
+                  "CBMiAUyqLtestid?hl=en-US&gl=US&ceid=US%3Aen")
+    PUBLISHER_URL = "https://www.kalkine.com/article/lly-earnings"
+    SG = "AUyqLsignatureVALUE"
+    TS = "1798160000000"
+    PARAMS_HTML = (
+        "<!DOCTYPE html><html><head><title>Google News</title></head>"
+        "<body><c-wiz><div jscontroller=\"X\" "
+        "data-n-a-sg=\"AUyqLsignatureVALUE\" "
+        "data-n-a-ts=\"1798160000000\">"
+        "</div></c-wiz></body></html>")
+
+    def rpc_response(self, url):
+        import json
+        inner = json.dumps(["garturlres", url],
+                           separators=(",", ":"))
+        row = ["wrb.fr", "Fbv4je", inner, None, None, None, "0"]
+        return ")]}'\n\n" + json.dumps([row], separators=(",", ":"))
+
+    def routes(self, publisher_robots="User-agent: *\nAllow: /\n",
+               params_html=None, rpc_body=None):
+        return {
+            self.PARAMS_URL: (
+                200, {}, params_html or self.PARAMS_HTML),
+            "https://www.kalkine.com/robots.txt": (
+                200, {}, publisher_robots),
+            self.PUBLISHER_URL: (
+                200, {"Content-Type": "text/html; charset=utf-8"},
+                ARTICLE_HTML),
+        }
+
+    def post_routes(self, rpc_body=None):
+        from pipeline.ingest.gnews_decoder import BATCHEXECUTE_URL
+        return {BATCHEXECUTE_URL: (
+            200, {}, rpc_body or self.rpc_response(self.PUBLISHER_URL))}
+
+    def scrape_google(self, routes, post_routes, **kwargs):
+        writer = RecordingNullWriter()
+        transport = FakeTransport(routes, post_routes)
+        report = scrape_survivors(
+            [survivor("g1", url=self.GOOGLE_URL,
+                      outlet="Kalkine")],
+            transport, writer, now=NOW, **kwargs)
+        return report, writer, transport
+
+    def test_google_url_decodes_then_scrapes_at_outlet(self):
+        report, writer, transport = self.scrape_google(
+            self.routes(), self.post_routes())
+        self.assertEqual(report["scraped"], 1)
+        entry = report["results"][0]
+        self.assertEqual(entry["source_url"], self.GOOGLE_URL)
+        self.assertEqual(entry["decoded_url"], self.PUBLISHER_URL)
+        self.assertEqual(entry["final_url"], self.PUBLISHER_URL)
+        self.assertIsNone(entry["decode_reason"])
+        stored = writer.bodies[entry["key"]]
+        self.assertIn("source_url: %s" % self.GOOGLE_URL, stored)
+        self.assertIn("decoded_url: %s" % self.PUBLISHER_URL, stored)
+        self.assertEqual(report["decode"], {
+            "attempted": 1, "resolved": 1, "failed": 0,
+            "failures_by_reason": {}, "breakage": None})
+        # The Google URL is touched only by the decoder's params
+        # fetch (once); the article fetch goes to the publisher.
+        self.assertEqual(
+            transport.requested.count(self.PARAMS_URL), 1)
+        self.assertIn(self.PUBLISHER_URL, transport.requested)
+
+    def test_outlet_robots_disallow_after_decode_is_not_decode_failure(
+            self):
+        report, _, _ = self.scrape_google(
+            self.routes(publisher_robots="User-agent: *\nDisallow: /\n"),
+            self.post_routes())
+        entry = report["results"][0]
+        self.assertEqual(entry["reason"], "robots_disallowed")
+        self.assertEqual(entry["decoded_url"], self.PUBLISHER_URL)
+        self.assertEqual(report["decode"]["resolved"], 1)
+        self.assertIsNone(report["decode"]["breakage"])
+
+    def test_signature_missing_is_counted_collapse_breakage(self):
+        no_sig = ("<!DOCTYPE html><html><body><c-wiz>"
+                  "<div jscontroller=\"X\"></div>"
+                  "</c-wiz></body></html>")
+        report, _, _ = self.scrape_google(
+            self.routes(params_html=no_sig), self.post_routes())
+        entry = report["results"][0]
+        self.assertEqual(entry["reason"], "signature_missing")
+        self.assertIsNone(entry["decoded_url"])
+        self.assertEqual(report["decode"], {
+            "attempted": 1, "resolved": 0, "failed": 1,
+            "failures_by_reason": {"signature_missing": 1},
+            "breakage": {"signal": "decode_collapse",
+                         "dominant_reason": "signature_missing",
+                         "failed": 1}})
+        self.assertEqual(report["scraped"], 0)
+
+    def test_rpc_429_backs_off_then_succeeds(self):
+        from pipeline.ingest.gnews_decoder import BATCHEXECUTE_URL
+        waits = []
+        routes = self.routes()
+        post_routes = {BATCHEXECUTE_URL: [
+            (429, {}, ""), (200, {}, self.rpc_response(
+                self.PUBLISHER_URL))]}
+        report, _, _ = self.scrape_google(
+            routes, post_routes, sleep=waits.append)
+        self.assertEqual(report["scraped"], 1)
+        self.assertEqual(waits, [5.0])
+
+    def test_mixed_batch_decode_stats_no_breakage_when_one_resolves(
+            self):
+        plain = survivor("p1")
+        second_google = ("https://news.google.com/rss/articles/"
+                         "CBMiAUyqLsecond?hl=en-US&gl=US&ceid=US%3Aen")
+        second_params = ("https://news.google.com/rss/articles/"
+                         "CBMiAUyqLsecond?hl=en-US&gl=US&ceid=US%3Aen")
+        no_sig = ("<!DOCTYPE html><html><body><c-wiz>"
+                  "<div jscontroller=\"X\"></div>"
+                  "</c-wiz></body></html>")
+        routes = self.routes()
+        routes[second_params] = (200, {}, no_sig)
+        routes.update(ok_routes())
+        waits = []
+        report = scrape_survivors(
+            [survivor("g1", url=self.GOOGLE_URL, outlet="Kalkine"),
+             survivor("g2", url=second_google, outlet="Kalkine"),
+             plain],
+            FakeTransport(routes, self.post_routes()),
+            NullWriter(), now=NOW, sleep=waits.append,
+            clock=lambda: 100.0)
+        # Second decode start is paced to the 5s floor (fixed
+        # clock, so the full floor is waited); first never waits.
+        self.assertEqual(waits, [5.0])
+        self.assertEqual(report["decode"], {
+            "attempted": 2, "resolved": 1, "failed": 1,
+            "failures_by_reason": {"signature_missing": 1},
+            "breakage": None})
+        self.assertEqual(report["scraped"], 2)
+        self.assertEqual(report["failed"], 1)
+
+    def test_plain_url_has_empty_decode_section(self):
+        report = scrape_survivors(
+            [survivor()], FakeTransport(ok_routes()),
+            NullWriter(), now=NOW)
+        self.assertEqual(report["decode"], {
+            "attempted": 0, "resolved": 0, "failed": 0,
+            "failures_by_reason": {}, "breakage": None})
 
 
 if __name__ == "__main__":
