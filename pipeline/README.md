@@ -221,6 +221,22 @@ terms reading).
   the manifest has no top-level `records` count (only the
   report does; use the per-source sum), and a slow-source 503
   is `throttled_skip` after one attempt, not bounded retries.
+- `docs/decision-index-design.md` — per-date decision index
+  design note (q15 dedupe cap): Primary ruled Dec 25, 2026
+  that fail-loud stands with no silent narrowing and q15
+  curation is not proposed for enablement until a per-date
+  decision index or equivalent is designed and reviewed
+  (merged wiring is R + D + 1 = 769 Class B reads vs the
+  500/run cap at q15; hourly 193 fits). Proposal only —
+  derived cache at `curated-index/<YYYY-MM-DD>.json`, never
+  the source of truth, written by a close-run step inside the
+  existing curation gate, missing index fails loud distinct
+  from index/folder disagreement, sampled reconciliation,
+  13 Class B steady state at q15 incl. reconciliation,
+  backfill one date per dispatch. Nothing is built or
+  enabled; Data reviews, QA second-checks, Primary rules,
+  and the read-credential choice plus any q15 enablement
+  remain Ben's.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still
@@ -295,8 +311,11 @@ terms reading).
   so R + D + 1 = 769 Class B reads against the 500/run cap and
   the dispatch fails loud pre-triage (Class A fits, ~43 of
   100); hourly curation is 193 reads and fits, break-even ~62
-  curated runs/day — closing the q15 gap (e.g. a per-date
-  decision index) needs a Primary ruling. Enumeration runs on
+  curated runs/day — Primary ruled Dec 25, 2026 that q15
+  curation is not proposed for enablement until a per-date
+  decision index or equivalent is designed and reviewed
+  (`docs/decision-index-design.md` is that design proposal;
+  nothing built or enabled). Enumeration runs on
   a read-only surface only (read Worker or a dedicated read
   credential), never the `CURATION_WRITES_ENABLED` write keys;
   no read credential is wired into Actions yet — provisioning
