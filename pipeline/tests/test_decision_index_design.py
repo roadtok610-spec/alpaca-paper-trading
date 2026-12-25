@@ -34,7 +34,21 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("fail-loud stands with no silent narrowing",
                       self.note)
         self.assertIn("remain Ben-gated", self.note)
-        self.assertIn("enables nothing and writes nothing", self.note)
+        self.assertIn("Merging\nslice 2a enables nothing", self.note)
+        self.assertIn("triage_report_put_failed", self.note)
+        # Amended pins (Primary ruling on #312): ID buckets,
+        # report-alone scope, always-Put empty log / 2-Put
+        # projection, existing-report already-complete guard,
+        # slice-4 deferrals stated as deferred-binding.
+        self.assertIn("1798229244.558649", self.note)
+        self.assertIn("the report alone\nproves uniqueness",
+                      self.note)
+        self.assertIn("2\nactual Puts even at zero rejects",
+                      self.note)
+        self.assertIn("valid-but-shifted = already-complete",
+                      self.note)
+        self.assertIn("deferred-binding -- not implemented or\n"
+                      "proven in slice 2a", self.note)
 
     def test_note_carries_cap_arithmetic(self):
         # The merged wiring's finding the index exists to close.
@@ -124,23 +138,46 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("**probabilistic sampling**", self.note)
         self.assertIn("not guaranteed rotation", self.note)
 
-    def test_slice1_core_only_no_workflow_or_write_paths(self):
-        # Slice 1 guard (QA): allowing curated-index in core code
-        # does not blanket-allow write paths. The prefix may
-        # appear only in the pure core, retention cover, and the
-        # decision-index tests; every other pipeline/ code file
-        # (read-api included) and every workflow stays clean
-        # until 2a. This walk covers pipeline/ only;
-        # .github/workflows/ lives at the repo root and is
-        # checked separately below when present.
+    def test_slice2a_surfaces_only_no_workflow_paths(self):
+        # Slice 2a guard (QA, carried from slice 1): allowing
+        # curated-index in the 2a surfaces does not
+        # blanket-allow write paths. The prefix may appear only
+        # in the pure core, retention cover, the triage
+        # dispatch (report Put inside the existing curation
+        # gate), the read-api read-only triage-reports/
+        # allowlist + openapi + worker tests, and the
+        # decision-index/triage tests; every other pipeline/
+        # code file and every workflow stays clean until 2b.
+        # This walk covers pipeline/ only; .github/workflows/
+        # lives at the repo root and is checked separately
+        # below when present.
         allowed = {
             os.path.join(PIPELINE_DIR, "ingest", "decision_index.py"),
             os.path.join(PIPELINE_DIR, "ingest", "retention.py"),
+            os.path.join(PIPELINE_DIR, "ingest",
+                         "triage_actions.py"),
+            os.path.join(PIPELINE_DIR, "read-api", "worker.js"),
+            os.path.join(PIPELINE_DIR, "read-api", "openapi.yaml"),
+            os.path.join(PIPELINE_DIR, "read-api", "tests",
+                         "test_worker.mjs"),
             os.path.join(PIPELINE_DIR, "tests",
                          "test_decision_index_design.py"),
             os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_decision_index.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_triage_actions.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_r2_store.py"),
         }
+        # Read-api allowlist is the triage-reports/ subprefix
+        # only until slice 4 -- never the full prefix, and the
+        # write routes keep constructing curated/ keys only.
+        with open(os.path.join(PIPELINE_DIR, "read-api",
+                               "worker.js"),
+                  encoding="utf-8") as fh:
+            worker = fh.read()
+        self.assertIn('"curated-index/triage-reports/"', worker)
+        self.assertNotIn('"curated-index/"', worker)
         for path in allowed:
             self.assertTrue(os.path.exists(path), path)
         for root, _dirs, files in os.walk(PIPELINE_DIR):
@@ -158,7 +195,7 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                     self.assertNotIn(
                         "curated-index", fh.read(),
                         "%s references curated-index outside the "
-                        "slice 1 core/retention/tests" % path)
+                        "slice 2a surfaces" % path)
         workflows_dir = os.path.join(
             os.path.dirname(PIPELINE_DIR), ".github", "workflows")
         if os.path.isdir(workflows_dir):
@@ -170,8 +207,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                           errors="replace") as fh:
                     self.assertNotIn(
                         "curated-index", fh.read(),
-                        "%s references curated-index before 2a"
-                        % path)
+                        "%s references curated-index in a "
+                        "workflow before 2b" % path)
         with open(REGISTRY_PATH, encoding="utf-8") as fh:
             registry = json.load(fh)
         enabled = [s["id"] for s in registry["sources"]

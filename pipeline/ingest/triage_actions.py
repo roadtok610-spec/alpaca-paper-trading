@@ -51,10 +51,41 @@ anything; Ben gates enablement.
 Caps: store listings reserve one Class A attempt per page and
 object reads one Class B attempt each, reserve-before-request
 on the same counter the writer charges Puts to, so the reject
-log's Put and the scraper's body budget share one ledger (the
-log is put first, so on a fresh counter at most 79 bodies
-scrape in a triage dispatch -- the arithmetic is in the
-report's cap_usage, not hidden).
+log's Put, the triage report's Put and the scraper's body
+budget share one ledger (log + report are put first, so on a
+fresh counter at most 78 bodies scrape in a triage dispatch --
+the arithmetic is in the report's cap_usage, not hidden).
+
+Decision-index slice 2a (Primary slicing ruling #pipeline
+ts 1798214721.744649 item 5): after the reject log, the
+dispatch Puts the persisted triage report at
+``curated-index/triage-reports/<date>/<run-id>.json`` inside
+the same curation gate, charged to this dispatch's ledger --
+it is the only persisted home of the already_curated list
+close (2b) exact-covers against. Ordering is pinned: cap
+projection for both Puts is checked before the first Put, the
+report Put lands immediately after the reject log and before
+any scrape, and a report-Put failure aborts the dispatch
+named ``triage_report_put_failed`` with the scraper/fetcher
+never called -- no survivors are decided without a persisted
+report. Zero headline rejects still Puts the (empty) reject
+log (design section 3 absent-log rule), so cap projection is
+2 actual Puts even at zero rejects. Repair is a same-run_id
+rerun, but never a blind overwrite (#312 BLOCK, Primary
+ruling #prs ts 1798229244.558649): before the first Put the
+dispatch reads any existing triage report for the run_id
+(one Class B attempt on the ledger, counted even when
+absent) and strictly validates it. Identical partition =
+repair proceeds (deterministic key, sorted buckets,
+byte-identical content); valid-but-shifted partition =
+``already_complete`` with no overwrite of log or report and
+no re-scrape, so headline-decision attribution stays with
+the original run; invalid/conflicting = fail loud named. A
+new run_id cannot name the same manifest, so decisions
+cannot double-count under two runs. Fresh-run_id-barred-
+while-pending and ``decision_index_pending_expired``
+fail-loud are slice-4 dedupe behaviour, deferred-binding --
+not implemented or proven in this slice.
 """
 import argparse
 import json
@@ -62,7 +93,21 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from .caps import CapCounter, CapExceeded, CounterUnavailable
+from .caps import (
+    BYTES_PER_RUN,
+    CLASS_A_PER_RUN,
+    PUT_PER_RUN,
+    CapCounter,
+    CapExceeded,
+    CounterUnavailable,
+)
+from .decision_index import (
+    DecisionIndexError,
+    build_triage_report,
+    parse_triage_report,
+    serialize_triage_report,
+    triage_report_key,
+)
 from .fetcher import NoFollowTransport
 from .headline_triage import (
     TriageError,
@@ -300,6 +345,33 @@ def _validate_audit_sample_size(audit_sample_size):
             % (audit_sample_size,))
 
 
+def _read_existing_triage_report(store, report_key, caps, *,
+                                 date_str, run_id):
+    """Validated existing report for this run_id, or None.
+
+    One Class B attempt reserved before the read and counted
+    even when the object is absent (#312 BLOCK fix). A present
+    but invalid report fails loud named
+    (``decision_index_corrupt``) -- never treated as absent,
+    which would let a rerun overwrite it.
+    """
+    caps.reserve(class_b=1)
+    try:
+        body = store.get_object(report_key)
+    except StoreObjectAbsent:
+        return None
+    try:
+        return parse_triage_report(
+            body, expected_date=date_str,
+            expected_run_id=run_id)
+    except DecisionIndexError as exc:
+        raise TriageActionsError(
+            exc.reason,
+            "existing triage report %r is invalid (%s); "
+            "refusing to overwrite it or proceed as if absent"
+            % (report_key, exc.detail)) from exc
+
+
 def run_triage_dispatch(store, transport, *, run_id, date_str,
                         reject_ids, survivor_ids,
                         already_curated_ids=(),
@@ -382,8 +454,94 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             % (sorted(set(item_ids) - set(by_id)),
                sorted(set(by_id) - set(item_ids))))
     log_text = build_headline_reject_log(records, reject_ids)
-    writer.put(rejects_key, log_text.encode("utf-8"),
+    log_body = log_text.encode("utf-8")
+    # Slice 2a: build + serialize the persisted triage report
+    # before any Put, and project BOTH Puts against the caps
+    # ledger before the first one (QA addition, ruling item 5):
+    # a dispatch that cannot afford log + report must refuse
+    # before writing either, never strand a reject log whose
+    # already_curated list exists nowhere persisted.
+    report_key = triage_report_key(date_str, run_id)
+    submitted_report = build_triage_report(
+        run_id=run_id, date_str=date_str,
+        manifest_key=manifest_key, reject_ids=list(reject_ids),
+        survivor_ids=list(survivor_ids),
+        already_curated_ids=list(already_curated_ids))
+    report_body = serialize_triage_report(submitted_report)
+    # Repair-overwrite guard (#312 BLOCK 1): read/validate any
+    # existing report before the first Put. Identical
+    # partition proceeds as repair below; a valid report with
+    # a shifted partition is already-complete -- the original
+    # run owns those headline decisions, so this rerun must
+    # not overwrite the log/report or re-scrape under a new
+    # partition. Invalid/conflicting fails loud in the helper
+    # / here, before any Put or fetch.
+    existing_report = _read_existing_triage_report(
+        store, report_key, caps, date_str=date_str,
+        run_id=run_id)
+    if existing_report is not None:
+        if existing_report["manifest_key"] != manifest_key:
+            raise TriageActionsError(
+                "triage_report_conflict",
+                "existing triage report %r names manifest %r, "
+                "not %r; refusing to overwrite it"
+                % (report_key,
+                   existing_report["manifest_key"],
+                   manifest_key))
+        if existing_report != submitted_report:
+            return {
+                "outcome": "already_complete",
+                "dry_run": dry_run,
+                "run_id": run_id,
+                "date": date_str,
+                "manifest_key": manifest_key,
+                "completeness": dict(
+                    existing_report["counts"], complete=True),
+                "already_curated_ids":
+                    existing_report["already_curated_ids"],
+                "rejects_key": rejects_key,
+                "reject_log_lines":
+                    existing_report["counts"]["headline_rejects"],
+                "triage_report_key": report_key,
+                "triage_report": existing_report,
+                "audit_sample_ids": audit_sample(
+                    existing_report["reject_ids"],
+                    audit_sample_size, run_id=run_id),
+                "scrape": None,
+                "cap_usage": caps.usage(),
+                "would_be_objects": list(
+                    getattr(writer, "would_be", [])),
+                "writes_attempted": writer.writes_attempted,
+            }
+    if caps.class_a_attempts + 2 > CLASS_A_PER_RUN \
+            or caps.put_attempts + 2 > PUT_PER_RUN \
+            or caps.bytes_written + len(log_body) \
+            + len(report_body) > BYTES_PER_RUN:
+        raise CapExceeded(
+            "cap projection refuses before the first Put: "
+            "reject log + triage report (2 Class A / 2 Put / "
+            "%d bytes) do not fit the remaining ledger %s"
+            % (len(log_body) + len(report_body), caps.usage()))
+    writer.put(rejects_key, log_body,
                content_type="text/plain")
+    try:
+        writer.put(report_key, report_body,
+                   content_type="application/json")
+    except Exception as exc:
+        # Abort before scrape (ruling item 5): the reject log
+        # Put already landed and writes_attempted counts it
+        # honestly; survivors must not be fetched/decided
+        # while the report -- the only persisted home of the
+        # already_curated list -- failed to persist. Repair:
+        # rerun the same run_id; the report key/content are
+        # deterministic, so the repair Put is idempotent.
+        raise TriageActionsError(
+            "triage_report_put_failed",
+            "triage report Put to %r failed after the reject "
+            "log Put (%s: %s); aborting before scrape, no "
+            "survivor fetched. Rerun the same run_id to repair "
+            "(deterministic key, byte-identical report)."
+            % (report_key, type(exc).__name__, exc)) from exc
     survivors = []
     for article_id in survivor_ids:
         record = by_id[article_id]
@@ -406,6 +564,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "already_curated_ids": list(already_curated_ids),
         "rejects_key": rejects_key,
         "reject_log_lines": len(reject_ids),
+        "triage_report_key": report_key,
+        "triage_report": submitted_report,
         "audit_sample_ids": audit_sample(
             reject_ids, audit_sample_size, run_id=run_id),
         "scrape": scrape,

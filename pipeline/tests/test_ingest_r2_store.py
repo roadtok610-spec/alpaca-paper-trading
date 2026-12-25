@@ -385,7 +385,7 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
             "run_id": RUN, "outcome": "success",
             "started_at": DATE + "T11:00:00Z",
             "sources": [{"source": "s",
-                         "record_ids": ["a1", "a2", "a3"]}],
+                         "record_ids": ["a1" * 32, "a2" * 32, "a3" * 32]}],
             "objects": [{
                 "key": "normalized/%s/%s/batch-0001.json"
                        % (DATE, RUN),
@@ -396,7 +396,7 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
                 json.dumps(manifest).encode("utf-8"),
             "normalized/%s/%s/batch-0001.json" % (DATE, RUN):
                 json.dumps({"records": [record(i) for i in
-                                        ("a1", "a2", "a3")]})
+                                        ("a1" * 32, "a2" * 32, "a3" * 32)]})
                 .encode("utf-8"),
         })
 
@@ -409,22 +409,27 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
             transport=transport, clock=lambda: NOW)
         report = run_triage_dispatch(
             store, ScrapeTransport(), run_id=RUN, date_str=DATE,
-            reject_ids=["a1", "a3"], survivor_ids=["a2"],
+            reject_ids=["a1" * 32, "a3" * 32], survivor_ids=["a2" * 32],
             writer=writer, dry_run=False, now=NOW,
             kill_switch_guard=guard)
         self.assertEqual(report["outcome"], "success")
         rejects_key = "curated/%s/%s/rejects-headline.txt" % (
             DATE, RUN)
         self.assertIn(rejects_key, transport.objects)
-        self.assertIn("bodies/%s/a2.txt" % DATE,
+        self.assertIn("bodies/%s/%s.txt" % (DATE, "a2" * 32),
                       transport.objects)
-        # Reject log Put + one body Put, both real attempts.
-        self.assertEqual(report["writes_attempted"], 2)
-        # Guard read + manifest + batch = 3 Class B; manifest
-        # listing + 2 Puts = 3 Class A.
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 3)
-        self.assertEqual(report["cap_usage"]["put_attempts"], 2)
+        # Slice 2a: triage report persisted after the log.
+        self.assertIn(
+            "curated-index/triage-reports/%s/%s.json"
+            % (DATE, RUN), transport.objects)
+        # Reject log + triage report + one body Put, all real.
+        self.assertEqual(report["writes_attempted"], 3)
+        # Guard read + manifest + batch + existing-triage-
+        # report read attempt (absent counts, #312 BLOCK fix)
+        # = 4 Class B; manifest listing + 3 Puts = 4 Class A.
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 4)
+        self.assertEqual(report["cap_usage"]["put_attempts"], 3)
 
     def test_triage_kill_switch_tripped_before_any_read(self):
         transport = self.seed_triage()

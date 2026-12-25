@@ -422,12 +422,16 @@ class TriageThreadingTests(unittest.TestCase):
     """already_curated threads through triage_actions: rejects
     + survivors + already_curated = items seen, disjoint."""
 
+    # Real record_ids are 64-hex; the persisted triage
+    # report (slice 2a) validates that shape strictly.
+    A1, A2, A3 = "a1" * 32, "a2" * 32, "a3" * 32
+
     def seed(self, tmp):
         manifest_doc = {
             "run_id": "run-1", "outcome": "success",
             "started_at": "2026-12-24T11:00:00Z",
             "sources": [{"source": "google-news",
-                         "record_ids": ["a1", "a2", "a3"]}],
+                         "record_ids": [self.A1, self.A2, self.A3]}],
             "objects": [{
                 "key": "normalized/2026-12-24/run-1/batch-0001.json",
                 "layer": "normalized", "records": 3}],
@@ -441,7 +445,7 @@ class TriageThreadingTests(unittest.TestCase):
                      "title": "Headline " + i,
                      "published_at_raw": "Thu, 24 Dec 2026",
                      "provenance": {"outlet_name": "Example"}}
-                    for i in ("a1", "a2", "a3")]},
+                    for i in (self.A1, self.A2, self.A3)]},
         }
         for key, payload in files.items():
             path = os.path.join(tmp, key)
@@ -455,14 +459,14 @@ class TriageThreadingTests(unittest.TestCase):
             report = run_triage_dispatch(
                 LocalDirectoryStore(tmp), transport=None,
                 run_id="run-1", date_str="2026-12-24",
-                reject_ids=["a1"], survivor_ids=[],
-                already_curated_ids=["a2", "a3"])
+                reject_ids=[self.A1], survivor_ids=[],
+                already_curated_ids=[self.A2, self.A3])
         self.assertEqual(report["completeness"], {
             "items_seen": 3, "headline_rejects": 1,
             "survivors": 0, "already_curated": 2,
             "complete": True})
         self.assertEqual(report["already_curated_ids"],
-                         ["a2", "a3"])
+                         [self.A2, self.A3])
 
     def test_already_curated_overlap_fails_loud(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -472,7 +476,7 @@ class TriageThreadingTests(unittest.TestCase):
                     LocalDirectoryStore(tmp), transport=None,
                     run_id="run-1", date_str="2026-12-24",
                     reject_ids=["a1"], survivor_ids=["a2"],
-                    already_curated_ids=["a2", "a3"])
+                    already_curated_ids=[self.A2, self.A3])
 
 
 class WorkflowDormancyTests(unittest.TestCase):
