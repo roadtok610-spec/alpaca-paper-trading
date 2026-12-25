@@ -3,7 +3,10 @@ name: Pipeline headline triage (dormant, manual dispatch)
 # option 1): Data dispatches with run_id plus reject/survivor ID
 # lists as workflow_dispatch inputs -- no file uploads to GitHub,
 # nothing committed to the repo. The run log + report artifact
-# record exactly what Data submitted.
+# record exactly what Data submitted. The already_curated_ids
+# input is the cross-tick dedupe bucket from the pre-triage
+# dedupe report (pipeline-dedupe.yml); completeness is
+# rejects + survivors + already_curated = items seen.
 #
 # Dormant by construction: workflow_dispatch only, no schedule or
 # push trigger, dry-run by default. The real R2 store adapter
@@ -38,6 +41,11 @@ name: Pipeline headline triage (dormant, manual dispatch)
         type: string
       survivor_ids:
         description: "Survivor article IDs (comma/space separated)."
+        required: false
+        default: ""
+        type: string
+      already_curated_ids:
+        description: "Cross-tick dedupe bucket IDs from the pre-triage dedupe report (comma/space separated)."
         required: false
         default: ""
         type: string
@@ -84,6 +92,7 @@ jobs:
           TRIAGE_DATE: ${{ inputs.date }}
           TRIAGE_REJECT_IDS: ${{ inputs.reject_ids }}
           TRIAGE_SURVIVOR_IDS: ${{ inputs.survivor_ids }}
+          TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
           TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
           TRIAGE_MODE: ${{ inputs.mode }}
         run: |
@@ -92,6 +101,7 @@ jobs:
             --date "$TRIAGE_DATE" \
             --reject-ids "$TRIAGE_REJECT_IDS" \
             --survivor-ids "$TRIAGE_SURVIVOR_IDS" \
+            --already-curated-ids "$TRIAGE_ALREADY_CURATED_IDS" \
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \
             --report pipeline-triage-report.json

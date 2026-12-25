@@ -245,45 +245,73 @@ terms reading).
   store adapter (manifest/normalized reads + deletes) exist
   behind their gates; what remains is enablement itself.
   Enabling any R2 write stays Ben's call, per surface (below).
-- `cross_tick_dedupe.py` — cross-tick dedupe core (Ben ruling
-  Dec 24, 2026 via Primary; QA build slice): code, not Data,
-  filters already-curated records before headline triage, since
-  the same latest-100 window re-fetches q15. Deterministic set
-  difference keyed by `(record_id, content_hash)` — an exact
-  prior curated-decision pair is filtered into the explicit
-  `already_curated` completeness bucket (rejects + survivors +
-  already_curated = items seen, disjoint; completeness extended,
-  never loosened), and the same ID with a changed hash resurfaces
-  as an edited version. Prior-decision source of truth is curated
-  decisions only (headline-reject log lines, briefs, body-reject
-  records); prior manifests are hash lookup by the decision's own
-  run, never proof of curation, so a skipped tick's records
-  resurface. Pure functions, no network/R2/writes. The wiring is
-  ruled (Primary, Dec 25, 2026, adopting QA's author input) but
-  not yet built — core only on main: enumerate
-  `curated/<date>/` for the current UTC date partition + previous 3
-  UTC dates, exact `(record_id, content_hash)` matches only, and
-  incomplete/truncated enumeration fails loud pre-triage, never a
-  silently shrunk `already_curated` set. A pre-triage dispatch
-  emits a named report/artifact (new-ID list + already_curated
-  count + enumeration page count) that Data consumes before
-  headline triage, with `already_curated` threaded through
-  `triage_actions` validation (disjoint, exact cover) so the
-  completeness arithmetic stays checkable. Enumeration runs on a
-  read-only surface only (read Worker or a dedicated read
+- `cross_tick_dedupe.py` + `dedupe_actions.py` +
+  `.github/workflows/pipeline-dedupe.yml` — cross-tick dedupe
+  (Ben ruling Dec 24, 2026 via Primary; QA core slice, Pipeline
+  wiring per Primary's Dec 25, 2026 ruling adopting QA's author
+  input, after Data closed the curation canary rerun window —
+  cycle report + `CURATION_WRITES_ENABLED` deleted/dormant
+  verified — alongside QA's `curated/latest` retirement,
+  smaller PR first): code, not Data, filters already-curated
+  records before headline triage, since the same latest-100
+  window re-fetches q15. Deterministic set difference keyed by
+  `(record_id, content_hash)` — an exact prior curated-decision
+  pair is filtered into the explicit `already_curated`
+  completeness bucket (rejects + survivors + already_curated =
+  items seen, disjoint; completeness extended, never loosened),
+  and the same ID with a changed hash resurfaces as an edited
+  version. The pre-triage dispatch enumerates `curated/<date>/`
+  for the current UTC date partition + previous 3 UTC dates and
+  emits the named report/artifact Data consumes before headline
+  triage (new-ID list + already_curated count + enumeration page
+  count + object-read breakdown), with `already_curated`
+  threaded through `triage_actions` validation (disjoint, exact
+  cover) so the completeness arithmetic stays checkable;
+  incomplete/truncated enumeration fails loud pre-triage, never
+  a silently shrunk `already_curated` set. Encoding, confirmed
+  Dec 25 (Data's questions, QA's author answer): all three
+  decision kinds count — headline rejects, briefs, and
+  body-reject records; headline-reject IDs live in each run
+  folder's `rejects-headline.txt`, one read per run folder (R),
+  and `content_hash` joins from the decision run's own manifest
+  (parallel `record_ids`/`content_hashes`, lookup only, never
+  proof of curation, so a skipped tick's records resurface), one
+  manifest read per decision run (D) plus the current run's.
+  Read-count arithmetic is reserved before each request and
+  carried in the report: Class A = P listing pages (curated
+  enumeration + `manifests/<YYYYMMDD>` location pages), Class
+  B = R + D + 1 object reads (full arithmetic P + R + D + 1);
+  an unreadable log/manifest fails loud like truncated
+  enumeration. After enumeration and before log/manifest
+  reads, projected Class B reads are checked against the
+  remaining cap and fail loud named pre-triage if they do not
+  fit; the report carries the projection and the
+  already_curated breakdown by kind. A decision run folder
+  with no `rejects-headline.txt` fails loud unless its
+  manifest positively declares zero headline rejects —
+  absence vs zero is never conflated. Named cap finding, stated
+  rather than the lookback or decision kinds silently narrowed:
+  at full q15 curation the 4-date window holds 384 run folders,
+  so R + D + 1 = 769 Class B reads against the 500/run cap and
+  the dispatch fails loud pre-triage (Class A fits, ~43 of
+  100); hourly curation is 193 reads and fits, break-even ~62
+  curated runs/day — closing the q15 gap (e.g. a per-date
+  decision index) needs a Primary ruling. Enumeration runs on
+  a read-only surface only (read Worker or a dedicated read
   credential), never the `CURATION_WRITES_ENABLED` write keys;
-  if provisioning that read credential needs a new secret from
-  Ben, that is flagged then, and the wiring codes dormant
-  against the interface + fixtures meanwhile. Pipeline wires it,
-  Data reviews, QA second-checks (QA authored the core, so QA
-  does not wire its own audit surface), sequenced after Data
-  closes the curation canary rerun window (cycle report +
-  `CURATION_WRITES_ENABLED` deleted/dormant verified), alongside
-  QA's `curated/latest` retirement; coordinate rebase order,
-  smaller PR first.
+  no read credential is wired into Actions yet — provisioning
+  that repo secret is Ben's account decision, flagged in the
+  wiring PR — so the workflow carries no secrets and every
+  dispatch fails closed `read_surface_unavailable` with zero
+  reads/writes until then; the wiring is exercised against the
+  read-only interface (`list_page`/`get_object` only) + local
+  fixtures. Pipeline wires it, Data reviews, QA second-checks
+  (QA authored the core, so QA does not wire its own audit
+  surface).
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
-  Data dispatches `run_id` + reject/survivor ID lists (inputs
+  Data dispatches `run_id` + reject/survivor ID lists plus
+  the dedupe `already_curated_ids` bucket (inputs
   via env, never shell interpolation); code locates the run
   manifest, reads the normalized batches it names, verifies
   completeness before any Put/fetch, generates
