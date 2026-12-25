@@ -12,7 +12,9 @@ upstream + licence + vendor-not-dependency, the undocumented
 endpoint under Ben's explicit terms ruling, decode before the
 robots check, the counted failure reasons, pacing/backoff,
 bodies/ in the read-API prefix list, and the ruled dedupe
-lookback / read-only credential shape / sequencing.
+lookback / read-only credential shape / sequencing, and
+the Dec 25 encoding answers (headline rejects counted,
+manifest hash joins, P+R+D+1 read arithmetic).
 """
 import os
 import re
@@ -95,12 +97,29 @@ class ReadmeDedupeWiringRulingTestCase(_ReadmeCase):
     def test_owner_and_sequencing(self):
         self.assertInReadme("Pipeline wires it, Data reviews, QA "
                       "second-checks")
-        self.assertInReadme("sequenced after Data closes the curation "
-                      "canary rerun window")
+        # Sequencing completed: wiring built after the rerun
+        # window closed, dormant against the read-only
+        # interface until Ben provisions a read secret.
+        self.assertInReadme("after Data closed the curation canary "
+                      "rerun window")
         self.assertInReadme("`CURATION_WRITES_ENABLED` deleted/dormant "
                       "verified")
-        # The wiring is ruled, not built: core only on main.
-        self.assertInReadme("not yet built")
+        self.assertInReadme("read_surface_unavailable")
+        self.assertInReadme("Ben's account decision")
+
+    def test_encoding_answers_recorded(self):
+        # Data's #307 nit: headline rejects in already_curated,
+        # manifest hash joins, P+R+D read counts -- recorded in
+        # README, not deferred unnamed.
+        self.assertInReadme("all three decision kinds count")
+        self.assertInReadme("headline rejects, briefs, and "
+                      "body-reject records")
+        self.assertInReadme("one read per run folder (R)")
+        self.assertInReadme("one manifest read per decision run (D)")
+        self.assertInReadme("Class B = R + D + 1 object reads")
+        # Named cap finding at full q15 curation, not a silent
+        # narrowing of lookback or decision kinds.
+        self.assertInReadme("769 Class B reads against the 500/run cap")
 
 
 if __name__ == "__main__":

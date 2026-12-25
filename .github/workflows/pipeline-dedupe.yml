@@ -1,0 +1,71 @@
+name: Pipeline cross-tick dedupe (dormant, manual dispatch)
+# Pre-triage dedupe dispatch (Primary ruling Dec 25, 2026,
+# #pipeline ts 1798186043.025209): Data dispatches with the
+# current run_id + date before headline triage; the report
+# artifact carries the new-ID list, already_curated IDs/count,
+# enumeration page count, and the P+R+D+1 read breakdown
+# (listing pages Class A; reject-log + decision-manifest +
+# current-manifest reads Class B, reserved on the caps).
+# Lookback is the current UTC date partition + previous 3
+# UTC dates under curated/<date>/, exact (record_id,
+# content_hash) only; incomplete enumeration fails loud.
+#
+# Dormant by construction: workflow_dispatch only, no schedule
+# or push trigger, and NO secrets or enable variables in this
+# workflow at all. Enumeration must run on a read-only surface
+# (read Worker or a dedicated read credential), never the
+# CURATION_WRITES_ENABLED write keys, and no read credential
+# is wired into Actions yet -- provisioning that repo secret
+# is Ben's account decision, flagged in the wiring PR. Until
+# then every dispatch fails closed read_surface_unavailable
+# with zero reads/writes, and the code is exercised against
+# the read-only interface + local fixtures. Inputs reach the
+# CLI through env, never interpolated into the shell script.
+"on":
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Current ingest run_id to dedupe before headline triage."
+        required: true
+        type: string
+      date:
+        description: "Current run date YYYY-MM-DD (UTC); lookback is this partition + previous 3 UTC dates."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-dedupe
+  cancel-in-progress: false
+
+jobs:
+  dedupe:
+    name: Cross-tick dedupe dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cross-tick dedupe (read-only, dormant)
+        env:
+          DEDUPE_RUN_ID: ${{ inputs.run_id }}
+          DEDUPE_DATE: ${{ inputs.date }}
+        run: |
+          python3 -m pipeline.ingest.dedupe_actions \
+            --run-id "$DEDUPE_RUN_ID" \
+            --date "$DEDUPE_DATE" \
+            --report pipeline-dedupe-report.json
+          cat pipeline-dedupe-report.json
+      - name: Upload dedupe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-dedupe-report
+          path: pipeline-dedupe-report.json
+          retention-days: 7

@@ -8,7 +8,11 @@ normalized batches the manifest names, verifies Data's lists
 partition the run exactly (headline_triage), generates
 ``rejects-headline.txt``, scrapes the survivors (scraper core,
 no-follow transport), and samples headline rejects for the
-false-negative audit. One report covers the whole dispatch, so
+false-negative audit. The dispatch also carries the
+cross-tick dedupe bucket (``already_curated_ids``, from the
+dedupe_actions pre-triage report; Primary ruling Dec 25,
+2026): completeness is rejects + survivors + already_curated
+= items seen, disjoint. One report covers the whole dispatch, so
 the Actions log records exactly what Data submitted and what
 code did with it.
 
@@ -146,6 +150,14 @@ class LocalDirectoryStore:
     def list_page(self, prefix, continuation_token=None):
         keys = []
         base = self._path(prefix.rstrip("/") or ".")
+        if not os.path.isdir(base):
+            # R2 list prefixes are string prefixes, not
+            # directories: manifests/20261225 must match
+            # manifests/20261225T110000Z-<run>.json (the
+            # dedupe manifest locator lists by compact date).
+            # Walk the parent directory and let the
+            # startswith filter below apply the prefix.
+            base = os.path.dirname(base)
         if os.path.isdir(base):
             for dirpath, _dirnames, filenames in os.walk(base):
                 for name in filenames:
@@ -290,6 +302,7 @@ def _validate_audit_sample_size(audit_sample_size):
 
 def run_triage_dispatch(store, transport, *, run_id, date_str,
                         reject_ids, survivor_ids,
+                        already_curated_ids=(),
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
                         kill_switch_guard=None):
@@ -336,8 +349,17 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "dispatch date %r does not match manifest "
             "started_at %r; curated keys file under the run date"
             % (date_str, started))
+    # already_curated_ids is the cross-tick dedupe bucket
+    # (dedupe_actions pre-triage report, Primary ruling
+    # Dec 25, 2026): records code filtered before headline
+    # triage. It extends the partition -- rejects + survivors
+    # + already_curated = items seen, disjoint -- never
+    # loosens it, so a repeat tick neither fails completeness
+    # nor drops repeats silently.
     completeness = validate_triage(
-        manifest, reject_ids=reject_ids, survivor_ids=survivor_ids)
+        manifest, reject_ids=reject_ids,
+        survivor_ids=survivor_ids,
+        already_curated_ids=already_curated_ids)
     item_ids = manifest_record_ids(manifest)
     by_id = {}
     for record in records:
@@ -381,6 +403,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "date": date_str,
         "manifest_key": manifest_key,
         "completeness": completeness,
+        "already_curated_ids": list(already_curated_ids),
         "rejects_key": rejects_key,
         "reject_log_lines": len(reject_ids),
         "audit_sample_ids": audit_sample(
@@ -410,6 +433,10 @@ def main(argv=None):
                         help="Comma/whitespace separated IDs.")
     parser.add_argument("--survivor-ids", default="",
                         help="Comma/whitespace separated IDs.")
+    parser.add_argument("--already-curated-ids", default="",
+                        help="Cross-tick dedupe bucket IDs from "
+                             "the pre-triage dedupe report "
+                             "(comma/whitespace separated).")
     parser.add_argument("--audit-sample-size", type=int, default=0)
     parser.add_argument("--mode", choices=("dry-run", "write"),
                         default="dry-run")
@@ -431,6 +458,8 @@ def main(argv=None):
     try:
         reject_ids = parse_id_list(args.reject_ids)
         survivor_ids = parse_id_list(args.survivor_ids)
+        already_curated_ids = parse_id_list(
+            args.already_curated_ids)
         _validate_audit_sample_size(args.audit_sample_size)
         curation_enabled = _curation_writes_enabled_from_env()
         caps = CapCounter()
@@ -474,6 +503,7 @@ def main(argv=None):
             NoFollowTransport(),
             run_id=args.run_id, date_str=args.date,
             reject_ids=reject_ids, survivor_ids=survivor_ids,
+            already_curated_ids=already_curated_ids,
             audit_sample_size=args.audit_sample_size,
             writer=writer, dry_run=(args.mode == "dry-run"),
             now=datetime.now(timezone.utc),
