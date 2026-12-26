@@ -111,6 +111,9 @@ jobs:
             --mode "$TRIAGE_MODE" \
             --report pipeline-triage-report.json
           cat pipeline-triage-report.json
+      - name: Step summary (report readout)
+        if: always()
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-triage-report.json --title "Pipeline headline triage"
       - name: Upload triage report
         if: always()
         uses: actions/upload-artifact@v4

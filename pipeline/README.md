@@ -433,6 +433,17 @@ terms reading).
   size hardened; `LocalDirectoryStore` resolves realpaths, so a
   symlink inside the store root cannot read or delete outside
   it (Data nit from #300, folded in with the deletion wiring).
+  Every report workflow (triage, ingest, dedupe, deletion)
+  also runs `step_summary.py` with `if: always()` after its
+  dispatch step: a capped (8 KiB) allowlisted readout of the
+  report JSON appended to `$GITHUB_STEP_SUMMARY` -- outcome,
+  run_id/date/mode, exact-cover counts, per-survivor
+  decode/scrape outcome with counted failure reasons, usage
+  counters, and the R2 triage-report key for triage; no bodies,
+  no secrets, no full reject ID list, and the readout step
+  never fails the job (Ben ruling Dec 25, 2026: artifact-zip
+  download stays blocked for agents, the run page is the
+  readout).
 - `deletion.py` — deletion lifecycle for scraped bodies (design
   record §6, QA build slice Dec 23, 2026 via Primary): delete-on-
   reject (decision records validated before any delete;
