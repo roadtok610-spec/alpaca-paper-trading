@@ -440,8 +440,12 @@ terms reading).
   run_id/date/mode, exact-cover counts, per-survivor
   decode/scrape outcome with counted failure reasons, usage
   counters, and the R2 triage-report key for triage; no bodies,
-  no secrets, no full reject ID list, and the readout step
-  never fails the job (Ben ruling Dec 25, 2026: artifact-zip
+  no secrets, no full reject ID list, no report `detail`
+  field (it is `str(exc)` at some call sites), completeness
+  and scrape counts equation-checked in the readout
+  (EQUATION MISMATCH when they do not foot), and the readout
+  step never fails the job (`continue-on-error: true`; Ben
+  ruling Dec 25, 2026: artifact-zip
   download stays blocked for agents, the run page is the
   readout).
 - `deletion.py` — deletion lifecycle for scraped bodies (design

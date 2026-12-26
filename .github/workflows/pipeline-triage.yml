@@ -113,6 +113,9 @@ jobs:
           cat pipeline-triage-report.json
       - name: Step summary (report readout)
         if: always()
+        # Readout only (#317 nit): never mask the
+        # dispatch step's outcome.
+        continue-on-error: true
         run: python3 -m pipeline.ingest.step_summary --report pipeline-triage-report.json --title "Pipeline headline triage"
       - name: Upload triage report
         if: always()

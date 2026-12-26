@@ -19,8 +19,13 @@ Contract, pinned by tests:
   triage report's ``reject_ids`` / ``already_curated_ids``, or the
   audit sample IDs) cannot leak into the summary by accident. No
   article bodies, no secrets, no full reject ID list.
-- Untrusted strings (outlet names, failure detail) are sanitized
-  for markdown tables and length-capped per field.
+- Untrusted strings (outlet names, reasons) are sanitized for
+  markdown tables and length-capped per field, link syntax
+  included. The report ``detail`` field never renders: at some
+  call sites it is ``str(exc)``, not clean by construction.
+- Completeness and scrape counts are equation-checked in the
+  readout; counts that do not foot render EQUATION MISMATCH
+  even when the report claims complete.
 - The CLI never fails the job: a missing, unreadable, or malformed
   report renders a named fallback line, and the process exits 0.
   The summary is a readout, not a gate; the dispatch step's own
@@ -35,7 +40,6 @@ import sys
 
 MAX_SUMMARY_BYTES = 8192
 _FIELD_CAP = 120
-_DETAIL_CAP = 400
 
 # Top-level scalar fields rendered for any pipeline report, in
 # display order. Anything not listed (lists, nested report bodies,
@@ -56,7 +60,7 @@ def _clean(value, cap=_FIELD_CAP):
     """One markdown-safe, length-capped field."""
     text = "" if value is None else str(value)
     text = " ".join(text.split())
-    for char in ("|", "`", "<", ">"):
+    for char in ("|", "`", "<", ">", "[", "]", "(", ")"):
         text = text.replace(char, "/")
     if len(text) > cap:
         text = text[:cap - 1] + "…"
@@ -105,7 +109,15 @@ def _completeness_line(report):
         "- exact cover: items_seen=%d = headline_rejects=%d + "
         "survivors=%d + already_curated=%d"
         % tuple(completeness[k] for k in keys))
-    if completeness.get("complete") is True:
+    if completeness["items_seen"] != (
+            completeness["headline_rejects"]
+            + completeness["survivors"]
+            + completeness["already_curated"]):
+        # The equation is checked, not trusted (#317 nit): a
+        # complete=True flag cannot paper over counts that do
+        # not foot.
+        line += " (EQUATION MISMATCH)"
+    elif completeness.get("complete") is True:
         line += " (complete)"
     elif completeness.get("complete") is False:
         line += " (INCOMPLETE)"
@@ -122,7 +134,11 @@ def _scrape_lines(report):
         line = (
             "- scrape: survivors=%d scraped=%d failed=%d "
             "deferred_cap=%d" % tuple(scrape[k] for k in keys))
-        if scrape.get("complete") is True:
+        if scrape["survivors"] != (
+                scrape["scraped"] + scrape["failed"]
+                + scrape["deferred_cap"]):
+            line += " (scrape EQUATION MISMATCH)"
+        elif scrape.get("complete") is True:
             line += " (complete)"
         lines.append(line)
     decode = scrape.get("decode")
@@ -235,9 +251,9 @@ def render_summary(report, title):
             and isinstance(report.get("dry_run"), bool):
         lines.append("- mode: %s" % (
             "dry-run" if report["dry_run"] else "write"))
-    detail = report.get("detail")
-    if isinstance(detail, str) and detail:
-        lines.append("- detail: %s" % _clean(detail, _DETAIL_CAP))
+    # "detail" never renders (#317 follow-up nit): at some call
+    # sites it is str(exc), not clean by construction. The named
+    # reason above is the readout; detail stays in the artifact.
     line = _completeness_line(report)
     if line:
         lines.append(line)

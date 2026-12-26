@@ -123,6 +123,63 @@ class RenderSummaryTests(unittest.TestCase):
         self.assertIn("- reason: writes_not_enabled", text)
         self.assertIn("- writes_attempted: 0", text)
 
+    def test_detail_never_renders(self):
+        # #317 nit: detail is str(exc) at some call sites, not
+        # clean by construction; the named reason is the readout.
+        text = render_summary({
+            "outcome": "failed", "reason": "store_unavailable",
+            "detail": "secret-detail https://example.invalid/x",
+            "writes_attempted": 0,
+        }, "Triage")
+        self.assertIn("- reason: store_unavailable", text)
+        self.assertNotIn("secret-detail", text)
+        self.assertNotIn("- detail:", text)
+
+    def test_markdown_link_chars_stripped(self):
+        report = _triage_report()
+        report["scrape"]["results"][0]["outlet"] = \
+            "[click](https://example.invalid) [x](y)"
+        text = render_summary(report, "Triage")
+        self.assertNotIn("[click]", text)
+        self.assertNotIn("](https://", text)
+        for char in "[]()":
+            self.assertNotIn(char, text.split("| art-0 |")[1]
+                             .split("\n")[0])
+
+    def test_completeness_equation_mismatch_flagged(self):
+        report = _triage_report()
+        report["completeness"] = {
+            "items_seen": 300, "headline_rejects": 292,
+            "survivors": 8, "already_curated": 5,
+            "complete": True,
+        }
+        text = render_summary(report, "Triage")
+        self.assertIn("already_curated=5 (EQUATION MISMATCH)",
+                      text)
+
+    def test_scrape_equation_mismatch_flagged(self):
+        report = _triage_report()
+        report["scrape"]["scraped"] = 5
+        text = render_summary(report, "Triage")
+        self.assertIn("scrape EQUATION MISMATCH", text)
+
+    def test_summary_steps_continue_on_error(self):
+        root = os.path.join(
+            os.path.dirname(__file__), "..", "..",
+            ".github", "workflows")
+        for name in ("pipeline-ingest.yml",
+                     "pipeline-triage.yml",
+                     "pipeline-dedupe.yml",
+                     "pipeline-deletion.yml"):
+            with open(os.path.join(root, name),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            step = text.split(
+                "- name: Step summary (report readout)")[1]
+            step = step.split("- name:")[0]
+            self.assertIn("continue-on-error: true", step, name)
+            self.assertIn("if: always()", step, name)
+
     def test_already_complete_without_scrape(self):
         report = _triage_report()
         report["outcome"] = "already_complete"
