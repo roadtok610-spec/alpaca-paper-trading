@@ -70,6 +70,9 @@ jobs:
             --date "$DEDUPE_DATE" \
             --report pipeline-dedupe-report.json
           cat pipeline-dedupe-report.json
+      - name: Step summary (report readout)
+        if: always()
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-dedupe-report.json --title "Pipeline cross-tick dedupe"
       - name: Upload dedupe report
         if: always()
         uses: actions/upload-artifact@v4
