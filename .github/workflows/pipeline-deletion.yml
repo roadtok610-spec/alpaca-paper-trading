@@ -98,6 +98,9 @@ jobs:
             --mode "$DELETION_MODE" \
             --report pipeline-deletion-report.json
           cat pipeline-deletion-report.json
+      - name: Step summary (report readout)
+        if: always()
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-deletion-report.json --title "Pipeline body deletion"
       - name: Upload deletion report
         if: always()
         uses: actions/upload-artifact@v4
