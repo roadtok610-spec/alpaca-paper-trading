@@ -63,7 +63,7 @@ from .cadence import (
     skip_reason,
     validate_cadence_state,
 )
-from .edgar import parse_atom
+from .edgar import apply_lookback, parse_atom
 from .normalize import (
     build_normalized_record,
     build_raw_observation,
@@ -495,6 +495,18 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                        "feed_parse_error")
                         attempt_recorded = True
                     raise _RunFailed("feed_parse_error", str(exc))
+                # EDGAR first-fetch flood bound: drop filings
+                # older than the registry lookback, counted in
+                # the source report below (items_seen stays the
+                # pre-filter feed count so the report foots:
+                # items_seen = failures + dropped + kept parsed).
+                dropped_stale = 0
+                dropped_unparseable_date = 0
+                if entry["family"] == "edgar":
+                    (parsed.records, dropped_stale,
+                     dropped_unparseable_date) = apply_lookback(
+                        parsed.records, now,
+                        entry["lookback_minutes"])
                 stamp_outlet_provenance(parsed.records, entry)
                 records, duplicates, hints, link_failures = \
                     apply_observations(
@@ -524,7 +536,13 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "family": entry["family"],
                     "feed_url": url,
                     "fetched_at": fetched_at,
-                    "items_seen": len(parsed.records) + len(parsed.failures),
+                    "items_seen": (len(parsed.records)
+                                   + len(parsed.failures)
+                                   + dropped_stale
+                                   + dropped_unparseable_date),
+                    "dropped_stale": dropped_stale,
+                    "dropped_unparseable_date":
+                        dropped_unparseable_date,
                     "records": len(records),
                     "duplicates": duplicates,
                     "failures": source_failures,

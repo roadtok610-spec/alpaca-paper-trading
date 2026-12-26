@@ -157,6 +157,22 @@ def validate_registry(data):
                         "terms_status 'verified' before it may "
                         "poll, got %r"
                         % (entry["id"], entry["terms_status"]))
+                # First-fetch flood bound (pre-registration adopted
+                # Primary #pipeline ts 1798232828.449209; Data/QA
+                # BLOCK #314 @75b527e #prs ts 1798249660.578769 /
+                # 1798250217.148099): the latest-100 window must not
+                # dump days of filings into one tick uncounted.
+                # Lookback is stated here; run.py drops older
+                # filings and counts dropped_stale.
+                lookback = entry.get("lookback_minutes")
+                if (not isinstance(lookback, (int, float))
+                        or isinstance(lookback, bool)
+                        or not math.isfinite(lookback)
+                        or lookback <= 0):
+                    raise RegistryError(
+                        "enabled edgar source %r needs a positive "
+                        "lookback_minutes (first-fetch flood bound)"
+                        % entry["id"])
         if entry["family"] in OUTLET_FAMILIES:
             if entry["kind"] != "rss":
                 raise RegistryError(

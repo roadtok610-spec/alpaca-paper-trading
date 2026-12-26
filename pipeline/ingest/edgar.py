@@ -14,12 +14,15 @@ synthetic fixture landed dormant in PR #278 before any live poll.
 
 Identity: the accession number is the source-native ID — a filing
 is unique by accession, so dedupe/version linking key on it, not on
-the index-page URL. Malformed entries are terminal failures with a
-reason, never silently dropped, same contract as rss.py.
+the index-page URL. An amendment (8-K/A, 6-K/A) carries its own
+accession number, so it is a new item, not a version of the
+original. Malformed entries are terminal failures with a reason,
+never silently dropped, same contract as rss.py.
 """
 import html
 import re
 import xml.etree.ElementTree as ET
+from datetime import timedelta, timezone
 
 from .rss import FeedParseError, ParseResult, RawObservation
 
@@ -98,3 +101,33 @@ def parse_atom(feed_bytes, source_id=None):
                 source_url="https://www.sec.gov/",
             ))
     return result
+
+
+def apply_lookback(observations, now, lookback_minutes):
+    """Bound the first-fetch flood: drop filings older than the
+    registry lookback, counted, never silent.
+
+    Returns (kept, dropped_stale, dropped_unparseable_date). Age
+    is judged on the Atom <updated> stamp (pub_date_raw) against
+    the tick start `now` (timezone-aware). Exactly at the cutoff
+    is kept; future-dated stamps are kept (clock skew is not
+    staleness). An unparseable or naive stamp cannot prove it is
+    inside the window, so it drops under its own count rather
+    than being waved through or mislabelled stale.
+    """
+    from datetime import datetime
+    cutoff = now - timedelta(minutes=lookback_minutes)
+    kept, dropped_stale, dropped_unparseable = [], 0, 0
+    for observation in observations:
+        raw = (observation.pub_date_raw or "").strip()
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            stamp = None
+        if stamp is None or stamp.tzinfo is None:
+            dropped_unparseable += 1
+        elif stamp.astimezone(timezone.utc) < cutoff:
+            dropped_stale += 1
+        else:
+            kept.append(observation)
+    return kept, dropped_stale, dropped_unparseable

@@ -126,8 +126,16 @@ terms reading).
   access: declared contact, ≤10 req/s; registry rate 4/min with
   per-host spacing (15s between the 8-K and 6-K fetches), and
   registry validation rejects a faster cadence, a rate above the
-  fair-access ceiling, a non-`www.sec.gov` host, or a literal
-  contact value. Run dispatch is by registry `kind`
+  fair-access ceiling, a non-`www.sec.gov` host, a literal
+  contact value, or a missing/non-positive lookback. First-fetch
+  flood bound (pre-registration, Primary #pipeline
+  ts 1798232828.449209): filings with Atom `<updated>` older than
+  `lookback_minutes` (4320 = 72h) before tick start drop counted
+  as `dropped_stale` (unparseable/naive stamp
+  `dropped_unparseable_date`) in the source report, `items_seen`
+  staying the pre-filter count so the report foots; an 8-K/A or
+  6-K/A amendment carries its own accession, so it is a new item,
+  not a version of the original. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b dormant
   prep): registered **disabled**, article id is the source-native
