@@ -60,10 +60,14 @@ import re
 
 from .headline_triage import TriageError, _check_id
 
-# content_hash is a hex digest today; the contract only needs a
-# token that cannot be confused with a missing hash. Anything else
-# is refused, never sanitised.
-_HASH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# content_hash is "sha256:<hex>" today (canonical.content_hash;
+# decision_index pins the same shape). The contract only needs a
+# token that cannot be confused with a missing hash, so accept the
+# optional sha256: prefix plus a bare token -- any other colon, or
+# anything else malformed, is refused, never sanitised. Live dedupe
+# run 51893899191 failed on the prefixed real shape when this
+# pattern forbade the colon.
+_HASH_RE = re.compile(r"^(?:sha256:)?[A-Za-z0-9][A-Za-z0-9._-]*$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
