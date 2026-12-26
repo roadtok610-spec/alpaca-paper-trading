@@ -382,18 +382,22 @@ terms reading).
   curation is not proposed for enablement until a per-date
   decision index or equivalent is designed and reviewed
   (`docs/decision-index-design.md` is that design; slice 1 pure
-  core built dormant, nothing enabled or written). Enumeration runs on
-  a read-only surface only (read Worker or a dedicated read
-  credential), never the `CURATION_WRITES_ENABLED` write keys;
-  no read credential is wired into Actions yet — provisioning
-  that repo secret is Ben's account decision, flagged in the
-  wiring PR — so the workflow carries no secrets and every
-  dispatch fails closed `read_surface_unavailable` with zero
-  reads/writes until then; the wiring is exercised against the
-  read-only interface (`list_page`/`get_object` only) + local
-  fixtures. Pipeline wires it, Data reviews, QA second-checks
-  (QA authored the core, so QA does not wire its own audit
-  surface).
+  core built dormant, nothing enabled or written). Credential
+  shape, Ben's final call Dec 25, 2026 via Primary (superseding
+  the read-Worker / dedicated-credential shape): enumeration
+  reuses the existing `R2_ACCESS_KEY_ID` /
+  `R2_SECRET_ACCESS_KEY` pair already on Actions — no new
+  secret — through the list/get-only read interface
+  (`writer.R2ReadOnlyStore`: `list_page`/`get_object` only, no
+  put/delete method reachable from dedupe code, non-GET
+  refused before the transport; tests pin it). The workflow
+  maps the three existing secrets into the dedupe dispatch job
+  only; manual dispatch is the only trigger and gate, neither
+  write-enable variable is consulted (dedupe never writes), and
+  missing config fails closed `read_surface_unavailable` with
+  zero reads/writes. Pipeline wires it, Data reviews, QA
+  second-checks (QA authored the core, so QA does not wire its
+  own audit surface).
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/survivor ID lists plus
