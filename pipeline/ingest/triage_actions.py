@@ -389,7 +389,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         already_curated_ids=(),
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
-                        kill_switch_guard=None):
+                        kill_switch_guard=None,
+                        user_agent_contact=None):
     """One headline-triage dispatch; returns the counted report.
 
     Order is deliberate: dormancy check before any store read,
@@ -565,7 +566,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         })
     scrape = scrape_survivors(
         survivors, transport, writer=writer, dry_run=dry_run,
-        now=now)
+        now=now, user_agent_contact=user_agent_contact)
     return {
         "outcome": "success",
         "dry_run": dry_run,
@@ -679,7 +680,13 @@ def main(argv=None):
             audit_sample_size=args.audit_sample_size,
             writer=writer, dry_run=(args.mode == "dry-run"),
             now=datetime.now(timezone.utc),
-            kill_switch_guard=guard)
+            kill_switch_guard=guard,
+            # EDGAR fair-access contact for sec.gov scrape
+            # fetches (same USER_AGENT_CONTACT secret ingest
+            # uses; workflow maps it only behind both curation
+            # gates). Header-only: never in report/body.
+            user_agent_contact=os.environ.get(
+                "USER_AGENT_CONTACT"))
         return emit(report, 0)
     except (TriageError, TriageActionsError, ScraperError,
             WritePathUnavailable, R2StoreError, R2WriteError,

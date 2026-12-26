@@ -166,7 +166,11 @@ class TriageWorkflowDormancyTestCase(unittest.TestCase):
         # dry-run/disabled dispatch receives empty credentials.
         secret_lines = [line for line in text.splitlines()
                         if "secrets." in line]
-        self.assertEqual(len(secret_lines), 3)
+        # 3 R2 write credentials + USER_AGENT_CONTACT (EDGAR
+        # fair-access contact for sec.gov scrape fetches),
+        # every one gated identically below.
+        self.assertEqual(len(secret_lines), 4)
+        self.assertIn("secrets.USER_AGENT_CONTACT", text)
         for line in secret_lines:
             self.assertIn("inputs.mode == 'write'", line)
             self.assertIn("vars.CURATION_WRITES_ENABLED", line)

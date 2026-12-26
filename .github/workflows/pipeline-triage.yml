@@ -88,6 +88,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
           R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          # EDGAR fair-access contact for sec.gov scrape fetches
+          # (primary-document/EX-99.1 extraction); same secret
+          # ingest uses, gated identically so dry-run/disabled
+          # dispatches receive empty. Header-only, never logged.
+          USER_AGENT_CONTACT: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.USER_AGENT_CONTACT || '' }}
           TRIAGE_RUN_ID: ${{ inputs.run_id }}
           TRIAGE_DATE: ${{ inputs.date }}
           TRIAGE_REJECT_IDS: ${{ inputs.reject_ids }}
