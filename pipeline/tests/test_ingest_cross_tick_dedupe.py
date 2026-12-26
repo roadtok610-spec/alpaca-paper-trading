@@ -110,6 +110,28 @@ class FilterAlreadyCuratedTests(unittest.TestCase):
         with self.assertRaises(DedupeError):
             filter_already_curated(CURRENT, "bbb222")
 
+    def test_sha256_prefixed_real_hash_shape_accepted(self):
+        # canonical.content_hash emits "sha256:<64 hex>"; live
+        # dedupe run 51893899191 failed fast on exactly this shape
+        # because validation forbade the colon.
+        real = "sha256:" + "b" * 64
+        current = [record("a" * 64, real)]
+        self.assertEqual(current_record_keys(current),
+                         [("a" * 64, real)])
+        report = filter_already_curated(current, [("a" * 64, real)])
+        self.assertEqual(report["already_curated_ids"], ["a" * 64])
+        # A changed prefixed hash is an edited version: resurfaces.
+        report = filter_already_curated(
+            current, [("a" * 64, "sha256:" + "c" * 64)])
+        self.assertEqual(report["resurfaced_ids"], ["a" * 64])
+
+    def test_malformed_prefixed_hash_fails_loudly(self):
+        for bad in ["sha256:", "sha256:bad/hash", "md5:" + "b" * 64,
+                    "sha256:a:b", ":abc"]:
+            with self.assertRaises(DedupeError, msg=repr(bad)):
+                filter_already_curated(
+                    [record("aaa111", bad)], [])
+
     def test_current_record_keys_validates_shape(self):
         self.assertEqual(
             current_record_keys(CURRENT),
