@@ -413,7 +413,7 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
             writer=writer, dry_run=False, now=NOW,
             kill_switch_guard=guard)
         self.assertEqual(report["outcome"], "success")
-        rejects_key = "curated/%s/%s/rejects-headline.txt" % (
+        rejects_key = "curated/%s/%s/rejected/rejects-headline.txt" % (
             DATE, RUN)
         self.assertIn(rejects_key, transport.objects)
         self.assertIn("bodies/%s/%s.txt" % (DATE, "a2" * 32),
@@ -486,8 +486,13 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
         # Reject records kept as audit evidence.
         self.assertIn("curated/%s/%s/a1.reject.txt" % (DATE, RUN),
                       transport.objects)
+        self.assertEqual(report["deletion"]["moved"], 1)
+        self.assertEqual(report["writes_attempted"], 1)
+        self.assertEqual(report["bodies_invariant_violation"], 0)
+        # Copy landed in bodies-rejected/ via R2Store.put_object.
         self.assertEqual(
-            report["deletion"]["verified_absent"], 1)
+            transport.objects["bodies-rejected/%s/a1.txt" % DATE],
+            b"body")
 
     def test_deletion_kill_switch_tripped_before_any_delete(self):
         transport = self.seed_deletion()

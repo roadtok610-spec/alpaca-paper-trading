@@ -123,7 +123,7 @@ class DispatchTestCase(unittest.TestCase):
             "complete": True})
         self.assertEqual(
             report["rejects_key"],
-            "curated/2026-12-24/run-1/rejects-headline.txt")
+            "curated/2026-12-24/run-1/rejected/rejects-headline.txt")
         self.assertEqual(report["audit_sample_ids"], [A1])
         self.assertEqual(report["scrape"]["scraped"], 2)
         keys = [o["key"] for o in report["would_be_objects"]]
@@ -632,7 +632,7 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
         report = self.dispatch(writer)
         keys = [o["key"] for o in writer.would_be]
         self.assertEqual(keys[:2], [
-            "curated/2026-12-24/run-1/rejects-headline.txt",
+            "curated/2026-12-24/run-1/rejected/rejects-headline.txt",
             "curated-index/triage-reports/2026-12-24/run-1.json"])
         self.assertEqual(report["triage_report_key"], keys[1])
 
@@ -661,7 +661,7 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
         self.assertEqual(writer.writes_attempted, 1)
         self.assertEqual(
             [o["key"] for o in writer.would_be],
-            ["curated/2026-12-24/run-1/rejects-headline.txt"])
+            ["curated/2026-12-24/run-1/rejected/rejects-headline.txt"])
 
     def test_cap_projection_refuses_before_first_put(self):
         writer = NullWriter()
@@ -721,7 +721,7 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
         self.assertEqual(report["outcome"], "success")
         keys = [o["key"] for o in writer.would_be]
         self.assertEqual(keys[:2], [
-            "curated/2026-12-24/run-1/rejects-headline.txt",
+            "curated/2026-12-24/run-1/rejected/rejects-headline.txt",
             "curated-index/triage-reports/2026-12-24/run-1.json"])
         self.assertEqual(report["scrape"]["scraped"], 1)
 

@@ -295,7 +295,7 @@ terms reading).
   completeness — headline rejects + survivors = items seen, unknown /
   duplicate / overlapping / missing IDs fail loudly, no limbo. Also:
   dispatch ID-list parsing, the
-  `curated/<YYYY-MM-DD>/<run-id>/rejects-headline.txt` key, and a
+  `curated/<YYYY-MM-DD>/<run-id>/rejected/rejects-headline.txt` key, and a
   deterministic per-run audit sample of rejects for Data's
   false-negative audit. Pure functions, no network/R2/writes. Build sequence from
   here, one PR each (confirmed sequencing, Primary/Data
@@ -303,7 +303,7 @@ terms reading).
   parser/scraper core (robots.txt, extraction, failure
   reasons, caps arithmetic), then the Actions wiring
   (workflow_dispatch inputs, manifest/normalized reads,
-  dry-run log/body generation), then delete-on-reject +
+  dry-run log/body generation), then move-on-reject +
   weekend purge dispatch. That sequence is now built, and the
   real R2 writer, kill-switch flag read, and the general R2
   store adapter (manifest/normalized reads + deletes) exist
@@ -418,7 +418,7 @@ terms reading).
   the idempotent-rerun `verified_absent` state, counted separately
   and never as deleted-this-run),
   weekend purge (deletes exactly its start-of-sweep snapshot of
-  `bodies/`, verified count measured against that snapshot,
+  `bodies/` + `bodies-rejected/`, verified count measured against that snapshot,
   late-appearing keys reported not deleted), and a TTL failsafe
   sweep for crashed-run leftovers (`max_age` is a required
   parameter — the TTL length is unruled, §10 — and expired
@@ -438,9 +438,12 @@ terms reading).
   stays Ben-gated.
 - `deletion_actions.py` + `.github/workflows/pipeline-deletion.yml`
   — Actions wiring for body deletion (design record §6), one
-  dispatch per operation. `delete-on-reject`: Data dispatches
+  dispatch per operation. `move-on-reject` (layout ruling
+  Dec 25, 2026; `delete-on-reject` kept as an alias mapping to
+  the move, never an immediate delete): Data dispatches
   `run_id` + `date` + body-reject IDs; code reads each
-  `curated/<date>/<run-id>/<article_id>.reject.txt` record first
+  `curated/<date>/<run-id>/rejected/<article_id>.reject.txt`
+  record first (legacy flat record during transition)
   and requires Article ID match, `Decision: REJECT-BODY`, and the
   template's Body filepath — the body key's date comes from that
   filepath (scrape fetch date), never assumed to be the run
@@ -452,7 +455,8 @@ terms reading).
   never acted on, and an enumeration that cannot prove
   completeness fails loud pre-delete. Reject records are never
   deleted (audit evidence).
-  `weekend-purge`: snapshot `bodies/`, delete exactly the
+  `weekend-purge`: snapshot `bodies/` + `bodies-rejected/`,
+  delete exactly the
   snapshot, verify by re-listing; scheduling it is a later
   Ben-gated step, the workflow is dispatch-only. The TTL sweep
   is not wired (length unruled, §10). Same dormancy shape as
@@ -588,18 +592,46 @@ Run a local dry run (no network, fixture feed):
 python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-basic.xml
 ```
 
+Layout ruling (Ben via Primary, Dec 25, 2026): `bodies/`
+lists passed/briefed candidates only; body rejects move to
+`bodies-rejected/<date>/<article_id>.txt` (copy + size/sha256
+read-back + delete + verify-absent, all cap-counted; crash
+window resumes the delete only on content match, mismatch
+fails loud `bodies_invariant_mismatch`, failed delete reports
+`bodies_invariant_violation` count/IDs, expected 0) and are
+retained there until the weekend purge covers both prefixes.
+Curated records split the same way:
+`curated/<date>/<run-id>/accepted/<article_id>.txt` briefs,
+`rejected/<article_id>.reject.txt` reject records,
+`rejected/rejects-headline.txt` headline log. Enumeration
+(dedupe + move dispatch) reads both the split and legacy flat
+layouts while the lookback can see flat runs; a mixed-layout
+run folder, an accepted+rejected duplicate, or a stray suffix
+fails loud named. New writes emit only the split layout
+(Worker PUT/batch enforce the shape; DELETE still removes
+legacy flat keys). Existing canary objects stay put — no
+retroactive move; the 2 rerun rejected bodies await Ben's
+call. Nothing enabled by this layout change. `audit_bodies`
+(both-prefix duplicate + recordless bodies-rejected occupant +
+unparseable body key) has no production caller yet: the
+maximize-passes cycle PR is the deferred caller, so its
+fixtures are not live coverage until that wiring lands.
+
 ## Read API + curated write (deployed)
 
 - `read-api/` — REST schema (OpenAPI 3.1) + Cloudflare Worker
   for agent access to the R2 bucket `paper-alpaca-data` via
   bearer tokens. Agents cannot hold S3 key pairs; the Worker
   reads R2 natively and serves only `raw/`, `normalized/`,
-  `manifests/`, `curated/`, `bodies/` (READ_TOKEN; `bodies/`
+  `manifests/`, `curated/`, `bodies/`, `bodies-rejected/`
+  (READ_TOKEN; `bodies/`
   added in PR #306 so scraped survivor bodies are readable
   through the same allowlist). Narrow write routes
   under `curated/` (WRITE_TOKEN, Data only): create-only PUT
   carries Data's per-article curated records
-  (`curated/<date>/<run-id>/`, read list-based; the
+  (`curated/<date>/<run-id>/accepted|rejected/`, read
+  list-based; flat legacy keys readable/DELETE-able, never
+  writable; the
   single-brief `curated/latest` pointer was retired
   Dec 25, 2026), batch
   PUT writes up to 50 objects with per-item results, and

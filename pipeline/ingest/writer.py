@@ -734,11 +734,13 @@ class R2Store(_R2Client):
     def __repr__(self):
         return "R2Store(bucket=%r)" % (self.bucket,)
 
-    def _call(self, method, key, query_params=None):
+    def _call(self, method, key, query_params=None, body=None,
+              extra_headers=None):
         """One signed store request; returns (status, body)."""
         try:
             status, _headers, body = self._request(
-                method, key, None, query_params=query_params)
+                method, key, body, extra_headers=extra_headers,
+                query_params=query_params)
         except R2StoreError:
             raise
         except R2WriteError as exc:
@@ -883,6 +885,28 @@ class R2Store(_R2Client):
             "objects": objects,
             "continuation_token": token if truncated else None,
         }
+
+    def put_object(self, key, body):
+        """Put one object (move-on-reject copy, layout ruling
+        Dec 25, 2026). Caps are the caller's ledger, reserved
+        before this call, exactly like get/list/delete here."""
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        elif isinstance(body, (bytearray, memoryview)):
+            body = bytes(body)
+        elif not isinstance(body, bytes):
+            raise R2StoreError(
+                "R2 object body must be str/bytes, got %r"
+                % (type(body).__name__,), reason="r2_invalid_body")
+        status, _body = self._call(
+            "PUT", key, body=body,
+            extra_headers={"content-length": str(len(body)),
+                           "x-amz-storage-class": STORAGE_CLASS})
+        if status < 200 or status >= 300:
+            raise R2StoreError(
+                "R2 Put %r returned HTTP %d" % (key, status),
+                reason="r2_http_%d" % status, status=status)
+        return {"key": key, "size": len(body)}
 
     def delete_object(self, key):
         status, _body = self._call("DELETE", key)

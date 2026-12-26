@@ -3,10 +3,12 @@
 Two operations, one dispatch each, consuming the deletion
 lifecycle core (deletion.py, QA slice):
 
-- ``delete-on-reject``: Data dispatches ``run_id`` + ``date`` +
-  the body-reject article IDs. Before any delete, code reads
-  each article's body-reject record at
-  ``curated/<date>/<run-id>/<article_id>.reject.txt`` (written by
+- ``move-on-reject`` (layout ruling Dec 25, 2026;
+  ``delete-on-reject`` alias maps to the move): Data dispatches
+  ``run_id`` + ``date`` + the body-reject article IDs. Before
+  any move, code reads each article's body-reject record at
+  ``curated/<date>/<run-id>/rejected/<article_id>.reject.txt``
+  (legacy flat during transition; written by
   Data via the curated write API) and requires it to name that
   article, stamp ``Decision: REJECT-BODY``, and carry the
   ``Body filepath`` the template mandates. The body key's date
@@ -29,7 +31,8 @@ lifecycle core (deletion.py, QA slice):
   continuation token, duplicate key, cap refusal) fails loud
   before any delete rather than presenting a partial list as
   complete.
-- ``weekend-purge``: snapshot ``bodies/``, delete exactly the
+- ``weekend-purge``: snapshot ``bodies/`` + ``bodies-rejected/``,
+  delete exactly the
   snapshot, verify by re-listing (core semantics; keys appearing
   after the snapshot are reported, not deleted). The design
   record calls this a scheduled job; scheduling it is a later,
@@ -83,11 +86,12 @@ import os
 import re
 
 from .caps import CapCounter, CapExceeded, CounterUnavailable
+from .cross_tick_dedupe import DedupeError, classify_curated_key
 from .deletion import (
     DeletionError,
     DeletionVerificationError,
-    delete_on_reject,
-    parse_body_key,
+    move_on_reject,
+    parse_any_body_key,
     weekend_purge,
 )
 from .headline_triage import (
@@ -107,7 +111,13 @@ from .writer import (
     make_r2_store,
 )
 
-OPERATIONS = ("delete-on-reject", "weekend-purge")
+OPERATIONS = ("move-on-reject", "delete-on-reject",
+              "weekend-purge")
+# delete-on-reject is the pre-layout-ruling name; it now maps
+# to the move disposition (bodies-rejected/), never an
+# immediate delete, so an old dispatch cannot silently keep
+# the superseded behaviour.
+_MOVE_OPERATIONS = ("move-on-reject", "delete-on-reject")
 
 # Body-reject template v1 fields (design record appendix). The
 # record is Data-authored prose around fixed labels; code reads
@@ -156,6 +166,7 @@ class _CountingStore:
     def __init__(self, store):
         self._store = store
         self.deletes_attempted = 0
+        self.writes_attempted = 0
         self.is_real_r2_store = getattr(
             store, "is_real_r2_store", False)
 
@@ -164,6 +175,10 @@ class _CountingStore:
 
     def list_page(self, prefix, continuation_token=None):
         return self._store.list_page(prefix, continuation_token)
+
+    def put_object(self, key, body):
+        self.writes_attempted += 1
+        return self._store.put_object(key, body)
 
     def delete_object(self, key):
         self.deletes_attempted += 1
@@ -220,16 +235,22 @@ def _validate_inputs(operation, run_id, date_str, reject_ids):
 
 
 def _decision_from_record(store, caps, *, date_str, run_id,
-                          article_id):
-    """One validated decision record for the deletion core.
+                          article_id, layout="split"):
+    """One validated decision record for the move core.
 
-    Reads curated/<date>/<run-id>/<article_id>.reject.txt and
-    requires Article ID match, Decision REJECT-BODY, and a Body
-    filepath naming this article's body key. Any gap refuses
-    before any delete is attempted.
+    Reads the reject record at the run folder's layout
+    (rejected/<article_id>.reject.txt, or the legacy flat
+    <article_id>.reject.txt during transition) and requires
+    Article ID match, Decision REJECT-BODY, and a Body
+    filepath naming this article's body key under bodies/ or
+    bodies-rejected/. Any gap refuses before any move.
     """
-    key = "curated/%s/%s/%s.reject.txt" % (date_str, run_id,
-                                           article_id)
+    if layout == "split":
+        key = "curated/%s/%s/rejected/%s.reject.txt" % (
+            date_str, run_id, article_id)
+    else:
+        key = "curated/%s/%s/%s.reject.txt" % (
+            date_str, run_id, article_id)
     caps.reserve(class_b=1)
     try:
         raw = store.get_object(key)
@@ -268,44 +289,46 @@ def _decision_from_record(store, caps, *, date_str, run_id,
     # prefix/bucket before bodies/ is refused -- the filepath is
     # provenance for a destructive path, so it is matched whole,
     # never searched for a bodies/ substring.
-    parsed = parse_body_key(
+    parsed = parse_any_body_key(
         filepath[len(_BODY_FILEPATH_PREFIX):]) \
         if filepath.startswith(_BODY_FILEPATH_PREFIX) else None
-    if parsed is None or parsed[1] != article_id:
+    if parsed is None or parsed[2] != article_id:
         raise DeletionActionsError(
             "decision_record_body_filepath_invalid",
             "body-reject record %r Body filepath %r is not "
-            "exactly r2://paper-alpaca-data/bodies/<date>/%s.txt; "
+            "exactly r2://paper-alpaca-data/[bodies|"
+            "bodies-rejected]/<date>/%s.txt; "
             "the body date is read from the record, never "
             "assumed to be the run date"
             % (key, filepath, article_id))
-    body_date = parsed[0]
+    body_date = parsed[1]
     return {"article_id": article_id, "date": body_date,
             "decision": "REJECT-BODY"}
 
 
 def _unrequested_reject_ids(store, caps, *, date_str, run_id,
                             requested_ids):
-    """Sorted IDs with a reject record in this run, not requested.
+    """(sorted unrequested reject IDs, run-folder layout).
 
-    Enumerates curated/<date>/<run-id>/*.reject.txt by listing
-    (one Class A attempt reserved per page, same ledger as the
-    core's listings) before any delete. IDs come from the listing
-    keys; unrequested records are never read (no Class B spent on
-    them) and never acted on -- they are reported so an
-    under-listed dispatch is visible. Anything that would make
-    the enumeration partial or ambiguous -- a malformed page, a
-    key outside the prefix, a duplicate key, a repeated
-    continuation token -- fails loud pre-delete: a partial extra
-    list must never be presented as complete. A cap refusal
-    propagates the same way (reserve-before-request).
+    Enumerates the whole run folder by listing (one Class A
+    attempt reserved per page) before any move, classifying
+    every key: split layout (accepted/ + rejected/ incl.
+    rejects-headline.txt under rejected/) or legacy flat.
+    A mixed-layout folder, a stray/unknown suffix, an
+    accepted+rejected duplicate article_id, a malformed page,
+    a duplicate key, or a repeated continuation token all
+    fail loud pre-move -- enumeration must never silently
+    undercount. Unrequested reject records are reported,
+    never read or acted on. Layout is None when the folder
+    is empty (record reads then fail absent, named).
     """
     prefix = "curated/%s/%s/" % (date_str, run_id)
-    suffix = ".reject.txt"
     requested = set(requested_ids)
     found = []
     seen_keys = set()
     seen_tokens = set()
+    layouts = set()
+    record_ids = {}
     token = None
     while True:
         caps.reserve(class_a=1)
@@ -315,7 +338,7 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
             raise DeletionActionsError(
                 "reject_record_listing_malformed",
                 "list_page(%r) returned a malformed page; "
-                "refusing to delete on an enumeration that "
+                "refusing to move on an enumeration that "
                 "cannot prove completeness" % (prefix,))
         for obj in page["objects"]:
             if not isinstance(obj, dict) \
@@ -332,28 +355,52 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
                     "reject_record_listing_malformed",
                     "listing for %r returned key %r twice; "
                     "completeness cannot be proven, refusing "
-                    "before any delete" % (prefix, key))
+                    "before any move" % (prefix, key))
             seen_keys.add(key)
-            name = key[len(prefix):]
-            # Flat *.reject.txt only: other curated files in the
-            # run directory (briefs, headline log) are not body-
-            # reject records and are not reported here.
-            if "/" in name or not name.endswith(suffix):
+            try:
+                entry = classify_curated_key(key)
+            except DedupeError as exc:
+                raise DeletionActionsError(
+                    "curated_layout_invalid", str(exc))
+            if entry["date"] != date_str \
+                    or entry["run_id"] != run_id:
+                raise DeletionActionsError(
+                    "curated_layout_invalid",
+                    "key %r does not belong to run folder %s"
+                    % (key, prefix))
+            layouts.add(entry["layout"])
+            if len(layouts) > 1:
+                raise DeletionActionsError(
+                    "mixed_curated_layout",
+                    "curated run folder %s holds both flat and "
+                    "accepted/rejected layout keys (e.g. %r); "
+                    "refusing to guess which partition stands"
+                    % (prefix, key))
+            if entry["kind"] == "headline_log":
                 continue
-            article_id = name[:-len(suffix)]
-            if article_id and article_id not in requested:
-                found.append(article_id)
+            if entry["record_id"] in record_ids:
+                raise DeletionActionsError(
+                    "duplicate_decision_record",
+                    "article_id %r has both %s and %s records "
+                    "in %s; partition is not disjoint"
+                    % (entry["record_id"],
+                       record_ids[entry["record_id"]],
+                       entry["kind"], prefix))
+            record_ids[entry["record_id"]] = entry["kind"]
+            if entry["kind"] == "body_reject" \
+                    and entry["record_id"] not in requested:
+                found.append(entry["record_id"])
         token = page.get("continuation_token")
         if not token:
-            return sorted(found)
+            layout = layouts.pop() if layouts else None
+            return sorted(found), layout
         if token in seen_tokens:
             raise DeletionActionsError(
                 "reject_record_listing_malformed",
-                "listing for %r repeated continuation token %r; "
-                "completeness cannot be proven, refusing "
-                "before any delete" % (prefix, token))
+                "listing for %r repeated continuation token "
+                "%r; completeness cannot be proven, refusing "
+                "before any move" % (prefix, token))
         seen_tokens.add(token)
-
 
 def run_deletion_dispatch(store, *, operation, run_id="",
                           date_str="", reject_ids=(),
@@ -408,18 +455,20 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             # Enumerate first: an incomplete enumeration fails
             # loud before any record read or delete, and the
             # unrequested IDs are reported, never acted on.
-            unrequested_reject_ids = _unrequested_reject_ids(
-                counting, caps, date_str=date_str,
-                run_id=run_id, requested_ids=reject_ids)
+            unrequested_reject_ids, layout = \
+                _unrequested_reject_ids(
+                    counting, caps, date_str=date_str,
+                    run_id=run_id, requested_ids=reject_ids)
             decisions = [
                 _decision_from_record(
                     counting, caps, date_str=date_str,
-                    run_id=run_id, article_id=article_id)
+                    run_id=run_id, article_id=article_id,
+                    layout=layout or "split")
                 for article_id in reject_ids
             ]
-            deletion = delete_on_reject(counting, decisions,
-                                        dry_run=dry_run,
-                                        cap_counter=caps)
+            deletion = move_on_reject(counting, decisions,
+                                      dry_run=dry_run,
+                                      cap_counter=caps)
     except DeletionVerificationError as exc:
         # Post-enumeration failure: the alert report carries
         # the enumerated unrequested IDs too (PR #301 QA).
@@ -433,6 +482,7 @@ def run_deletion_dispatch(store, *, operation, run_id="",
         # snapshot listing): attach the counted fields so the
         # CLI report carries them (PR #301 QA bound).
         exc.deletes_attempted = counting.deletes_attempted
+        exc.writes_attempted = counting.writes_attempted
         exc.unrequested_reject_ids = unrequested_reject_ids
         raise
     except (CapExceeded, CounterUnavailable) as exc:
@@ -442,6 +492,7 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             unrequested_reject_ids=unrequested_reject_ids)
     except DeletionActionsError as exc:
         exc.deletes_attempted = counting.deletes_attempted
+        exc.writes_attempted = counting.writes_attempted
         if exc.unrequested_reject_ids is None:
             exc.unrequested_reject_ids = unrequested_reject_ids
         raise
@@ -477,7 +528,14 @@ def run_deletion_dispatch(store, *, operation, run_id="",
         "deletion": deletion,
         "cap_usage": caps.usage(),
         "deletes_attempted": counting.deletes_attempted,
-        "writes_attempted": 0,
+        "writes_attempted": counting.writes_attempted,
+        # Cycle-report invariant (Data sharpening, layout
+        # ruling): expected 0; IDs name any duplicate left
+        # in bodies/ by a failed/crashed move.
+        "bodies_invariant_violation": deletion.get(
+            "bodies_invariant_violation", 0),
+        "bodies_invariant_violation_ids": deletion.get(
+            "bodies_invariant_violation_ids", []),
     }
 
 
@@ -572,7 +630,12 @@ def main(argv=None):
                 exc, "unrequested_reject_ids", None),
             "deletion": exc.report,
             "deletes_attempted": exc.report["deletes_attempted"],
-            "writes_attempted": 0,
+            "writes_attempted": exc.report.get(
+                "puts_attempted", 0),
+            "bodies_invariant_violation": exc.report.get(
+                "bodies_invariant_violation", 0),
+            "bodies_invariant_violation_ids": exc.report.get(
+                "bodies_invariant_violation_ids", []),
         }, 1)
     except (TriageError, TriageActionsError, DeletionError,
             DeletionActionsError, WritePathUnavailable,
@@ -587,7 +650,8 @@ def main(argv=None):
                 exc, "unrequested_reject_ids", None),
             "deletes_attempted": getattr(
                 exc, "deletes_attempted", 0),
-            "writes_attempted": 0,
+            "writes_attempted": getattr(
+                exc, "writes_attempted", 0),
         }, 1)
 
 

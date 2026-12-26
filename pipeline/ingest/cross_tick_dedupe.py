@@ -231,35 +231,64 @@ def parse_headline_reject_log(text, *, run_id):
     return decisions
 
 
-def parse_curated_decision_key(key):
-    """One curated/ key -> decision entry, or None for the log.
+def classify_curated_key(key):
+    """One curated/ key -> entry incl. the headline log.
 
-    Briefs are ``curated/<date>/<run-id>/<article_id>.txt`` and
-    body rejects ``.../<article_id>.reject.txt``; both are curated
-    decisions from the key alone. ``rejects-headline.txt`` returns
-    None: it is a decision source, but its IDs live in the body, so
-    the caller must read it and use parse_headline_reject_log --
-    returning an entry here would pretend the log itself decided
-    one article. Any other shape under curated/ fails loudly rather
-    than being silently ignored, since an unrecognised decision
-    record ignored is an article resurfaced as new.
+    New layout (Ben ruling Dec 25, 2026, #pipeline
+    ts 1798229914.044189): briefs
+    ``curated/<date>/<run-id>/accepted/<article_id>.txt``,
+    body/unextractable rejects
+    ``.../rejected/<article_id>.reject.txt``, headline log
+    ``.../rejected/rejects-headline.txt``. Legacy flat keys
+    (``curated/<date>/<run-id>/<name>``) still classify, with
+    ``layout="flat"``, so enumeration covers both while the
+    4-date lookback can see flat runs; new writes use only
+    ``layout="split"``. The log entry has kind
+    ``"headline_log"`` and no record_id: it is never an article
+    record. Any other shape -- stray suffix, unknown subfolder,
+    extra nesting -- fails loudly rather than being ignored,
+    since an unrecognised decision record ignored is an
+    article resurfaced as new.
     """
     if not isinstance(key, str) or not key.startswith(CURATED_PREFIX):
         raise DedupeError(
             "curated key %r is outside %s" % (key, CURATED_PREFIX))
     parts = key[len(CURATED_PREFIX):].split("/")
-    if len(parts) != 3 or not _DATE_RE.match(parts[0]) \
+    if len(parts) not in (3, 4) or not _DATE_RE.match(parts[0]) \
             or not _RUN_ID_RE.match(parts[1]) or ".." in parts[1]:
         raise DedupeError(
-            "curated key %r is not "
-            "curated/<YYYY-MM-DD>/<run-id>/<name>" % (key,))
-    date_str, run_id, name = parts
+            "curated key %r is not curated/<YYYY-MM-DD>/<run-id>/"
+            "[accepted/|rejected/]<name>" % (key,))
+    date_str, run_id = parts[0], parts[1]
+    if len(parts) == 3:
+        layout, folder, name = "flat", None, parts[2]
+    else:
+        layout, folder, name = "split", parts[2], parts[3]
+        if folder not in ("accepted", "rejected"):
+            raise DedupeError(
+                "curated key %r has unknown subfolder %r; only "
+                "accepted/ and rejected/ exist in the split "
+                "layout" % (key, folder))
     if name == HEADLINE_REJECT_LOG_NAME:
-        return None
+        if folder == "accepted":
+            raise DedupeError(
+                "curated key %r files the headline reject log "
+                "under accepted/; refusing" % (key,))
+        return {"record_id": None, "run_id": run_id,
+                "date": date_str, "kind": "headline_log",
+                "layout": layout, "key": key}
     if name.endswith(".reject.txt"):
         record_id, kind = name[:-len(".reject.txt")], "body_reject"
+        if folder == "accepted":
+            raise DedupeError(
+                "curated key %r files a .reject.txt record under "
+                "accepted/; folder and suffix disagree" % (key,))
     elif name.endswith(".txt"):
         record_id, kind = name[:-len(".txt")], "brief"
+        if folder == "rejected":
+            raise DedupeError(
+                "curated key %r files a brief under rejected/; "
+                "folder and suffix disagree" % (key,))
     else:
         raise DedupeError(
             "curated key %r has an unrecognised decision shape; "
@@ -273,8 +302,23 @@ def parse_curated_decision_key(key):
         "run_id": run_id,
         "date": date_str,
         "kind": kind,
+        "layout": layout,
+        "key": key,
     }
 
+
+def parse_curated_decision_key(key):
+    """Decision entry for one curated/ key, or None for the log.
+
+    Thin wrapper over classify_curated_key for existing
+    callers: rejects-headline.txt returns None because its IDs
+    live in the body (parse_headline_reject_log); returning an
+    entry would pretend the log itself decided one article.
+    """
+    entry = classify_curated_key(key)
+    if entry["kind"] == "headline_log":
+        return None
+    return entry
 
 def resolve_decision_keys(decisions, hashes_by_run):
     """Join decision entries to the hash each was decided against.

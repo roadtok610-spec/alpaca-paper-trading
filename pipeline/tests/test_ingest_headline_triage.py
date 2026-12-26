@@ -168,7 +168,7 @@ class CuratedKeyTestCase(unittest.TestCase):
             curated_rejects_key("2026-12-23",
                                 "20261223T120000Z-abcd1234"),
             "curated/2026-12-23/20261223T120000Z-abcd1234/"
-            "rejects-headline.txt")
+            "rejected/rejects-headline.txt")
 
     def test_traversal_and_bad_date_refused(self):
         for date, run_id in (("../2026-12-23", "run1"),

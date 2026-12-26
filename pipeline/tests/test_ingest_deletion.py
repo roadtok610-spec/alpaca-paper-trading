@@ -267,7 +267,8 @@ class WeekendPurgeTest(unittest.TestCase):
         self.assertEqual(report["snapshot_count"], 3)
         self.assertEqual(report["deletes_attempted"], 0)
         self.assertEqual(len(self.client.objects), 4)
-        self.assertEqual(report["class_a_list_attempts"], 1)
+        # Both prefixes snapshotted (bodies/ + bodies-rejected/).
+        self.assertEqual(report["class_a_list_attempts"], 2)
 
     def test_purge_deletes_all_bodies_and_verifies_count(self):
         report = deletion.weekend_purge(self.client, dry_run=False)
@@ -277,18 +278,19 @@ class WeekendPurgeTest(unittest.TestCase):
         self.assertEqual(
             sorted(self.client.objects),
             ["curated/2026-12-23/run1/a2.txt"])
-        # Snapshot + post-delete listing.
-        self.assertEqual(report["class_a_list_attempts"], 2)
+        # Snapshot + post-delete listing, both prefixes.
+        self.assertEqual(report["class_a_list_attempts"], 4)
 
     def test_pagination_counts_every_page_as_class_a(self):
         self.client.page_size = 2
         report = deletion.weekend_purge(self.client, dry_run=False)
         self.assertEqual(report["snapshot_count"], 3)
-        # Snapshot 2 pages + post-delete 1 page (empty).
-        self.assertEqual(report["class_a_list_attempts"], 3)
+        # Snapshot: bodies/ 2 pages + bodies-rejected/ 1;
+        # post-delete: 1 empty page per prefix.
+        self.assertEqual(report["class_a_list_attempts"], 5)
         self.assertEqual(
             report["class_a_list_pages_by_phase"],
-            {"snapshot": 2, "post_delete": 1})
+            {"snapshot": 3, "post_delete": 2})
         self.assertEqual(report["verified_deleted_count"], 3)
 
     def test_appeared_after_snapshot_reported_not_deleted(self):
@@ -316,7 +318,7 @@ class WeekendPurgeTest(unittest.TestCase):
         report = deletion.weekend_purge(FakeClient(), dry_run=False)
         self.assertEqual(report["snapshot_count"], 0)
         self.assertEqual(report["verified_deleted_count"], 0)
-        self.assertEqual(report["class_a_list_attempts"], 2)
+        self.assertEqual(report["class_a_list_attempts"], 4)
 
 
 class TtlSweepTest(unittest.TestCase):

@@ -79,6 +79,8 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 BODIES_PREFIX = "bodies/"
+BODIES_REJECTED_PREFIX = "bodies-rejected/"
+BODY_PREFIXES = (BODIES_PREFIX, BODIES_REJECTED_PREFIX)
 LIST_PAGE_KEYS = 1000
 
 # Same ID contract as headline_triage: IDs that cannot break a key
@@ -87,6 +89,9 @@ LIST_PAGE_KEYS = 1000
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _BODY_KEY_RE = re.compile(
     r"^bodies/(\d{4}-\d{2}-\d{2})/([A-Za-z0-9][A-Za-z0-9._-]*)\.txt$")
+_REJECTED_BODY_KEY_RE = re.compile(
+    r"^bodies-rejected/(\d{4}-\d{2}-\d{2})/"
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)\.txt$")
 
 # Decision spellings accepted from decision records: the body-reject
 # template stamps "REJECT-BODY"; "reject" is the funnel's shorthand.
@@ -154,6 +159,40 @@ def parse_body_key(key):
     except ValueError:
         return None
     return match.group(1), match.group(2)
+
+
+def rejected_body_key(day, article_id):
+    """bodies-rejected/<date>/<article_id>.txt (layout ruling
+    Dec 25, 2026): body rejects live here until weekend purge,
+    so listing bodies/ shows passed/briefed candidates only."""
+    return "%s%s/%s.txt" % (
+        BODIES_REJECTED_PREFIX, _check_date(day),
+        _check_id(article_id))
+
+
+def parse_rejected_body_key(key):
+    """(date, article_id) for a bodies-rejected/ key, else None."""
+    if not isinstance(key, str):
+        return None
+    match = _REJECTED_BODY_KEY_RE.match(key)
+    if not match or ".." in match.group(2):
+        return None
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return None
+    return match.group(1), match.group(2)
+
+
+def parse_any_body_key(key):
+    """(prefix, date, article_id) for either body prefix."""
+    parsed = parse_body_key(key)
+    if parsed is not None:
+        return (BODIES_PREFIX,) + parsed
+    parsed = parse_rejected_body_key(key)
+    if parsed is not None:
+        return (BODIES_REJECTED_PREFIX,) + parsed
+    return None
 
 
 class _Lister:
@@ -355,8 +394,8 @@ def delete_on_reject(client, decisions, *, dry_run=True,
         }
         report["results"].append(result)
         if not dry_run:
-            client.delete_object(key)
             report["deletes_attempted"] += 1
+            client.delete_object(key)
     if dry_run:
         return report
     if report["deletes_attempted"] == 0:
@@ -390,8 +429,301 @@ def delete_on_reject(client, decisions, *, dry_run=True,
     return report
 
 
+def _sha256_hex(body):
+    import hashlib
+    return hashlib.sha256(body).hexdigest()
+
+
+def audit_bodies(client, *, dates=None, reject_decision_ids=None,
+                 cap_counter=None):
+    """bodies/ = passed-only invariant audit over body prefixes.
+
+    Lists bodies/ and bodies-rejected/ (whole prefixes, or the
+    given date partitions) and flags, with IDs, every
+    ``bodies_invariant_violation``: the same article_id in both
+    prefixes for a date (crash between copy and delete, or a
+    failed delete -- bodies/ cannot be read as passed-only),
+    and, when ``reject_decision_ids`` is supplied, a
+    bodies-rejected/ occupant with no reject decision record
+    (delete succeeded but the record is missing, or an
+    undecided body was filed as rejected). Returns the counted
+    report; deletes nothing. Listing pages are Class A,
+    reserved before request like the other entrypoints.
+
+    Wiring status: no production caller yet -- the
+    maximize-passes cycle PR is the deferred caller that will
+    supply reject decisions and surface this report, so the
+    fixtures here are not live coverage until that lands.
+    ``reject_decision_ids`` entries may be plain article_ids
+    (match any date) or ``(date, article_id)`` pairs (match
+    that date only); unparseable keys under either body prefix
+    are flagged, never silently skipped.
+    """
+    lister = _Lister(client, cap_counter)
+    if dates is None:
+        prefixes = list(BODY_PREFIXES)
+    else:
+        prefixes = [
+            prefix + _check_date(day) + "/"
+            for prefix in BODY_PREFIXES for day in dates]
+    present = {BODIES_PREFIX: {}, BODIES_REJECTED_PREFIX: {}}
+    violations = []
+    for prefix in prefixes:
+        for obj in lister.list_prefix(prefix):
+            parsed = parse_any_body_key(obj["key"])
+            if parsed is None:
+                violations.append({
+                    "article_id": obj["key"], "date": None,
+                    "reason": "unparseable_body_key",
+                    "key": obj["key"],
+                })
+                continue
+            owner, day, article_id = parsed
+            present[owner][(day, article_id)] = obj["key"]
+    for day, article_id in sorted(
+            set(present[BODIES_PREFIX])
+            & set(present[BODIES_REJECTED_PREFIX])):
+        violations.append({
+            "article_id": article_id, "date": day,
+            "reason": "in_both_body_prefixes",
+            "bodies_key": present[BODIES_PREFIX][(day, article_id)],
+            "bodies_rejected_key":
+                present[BODIES_REJECTED_PREFIX][(day, article_id)],
+        })
+    if reject_decision_ids is not None:
+        decided_ids = set()
+        decided_pairs = set()
+        for entry in reject_decision_ids:
+            if isinstance(entry, (tuple, list)):
+                day, article_id = entry
+                decided_pairs.add((
+                    _check_date(day),
+                    _check_id(article_id,
+                              "reject decision article_id")))
+            else:
+                decided_ids.add(_check_id(
+                    entry, "reject decision article_id"))
+        for (day, article_id), key in sorted(
+                present[BODIES_REJECTED_PREFIX].items()):
+            if article_id not in decided_ids and \
+                    (day, article_id) not in decided_pairs:
+                violations.append({
+                    "article_id": article_id, "date": day,
+                    "reason": "rejected_body_without_decision_record",
+                    "bodies_rejected_key": key,
+                })
+    return {
+        "operation": "audit_bodies",
+        "bodies_invariant_violation": len(violations),
+        "bodies_invariant_violation_ids": sorted(
+            {v["article_id"] for v in violations}),
+        "violations": violations,
+        "class_a_list_attempts": lister.class_a_list_attempts,
+    }
+
+
+def move_on_reject(client, decisions, *, dry_run=True,
+                   cap_counter=None):
+    """Move rejected bodies bodies/ -> bodies-rejected/, verified.
+
+    Layout ruling Dec 25, 2026 (Ben via Primary, #pipeline
+    ts 1798229850.534289) supersedes delete-on-reject-
+    immediately: rejected bodies are retained in
+    bodies-rejected/ until the weekend purge, so bodies/ lists
+    passed/briefed candidates only. Per decision (validated
+    exactly like delete_on_reject, before any request):
+
+    - body only in bodies/: read it (Class B), Put the copy to
+      bodies-rejected/ (Class A + Put, reserved before
+      request), read the copy back (Class B) and require
+      size+sha256 equality with the original, delete the
+      original (free, counted), verify absent by listing
+      (Class A). All four operations are cap-counted.
+    - body only in bodies-rejected/: already_moved (idempotent
+      rerun; the reject record is the provenance).
+    - body in both (crash between verified copy and delete, or
+      a prior failed delete): bodies_invariant_violation,
+      named with the ID. The delete is resumed only when
+      size+sha256 match; on mismatch this fails loud named and
+      neither copy is treated as passed/briefable.
+    - body in neither: verified_absent (already_absent count),
+      as delete_on_reject pinned.
+
+    A delete that fails or leaves the original present raises
+    DeletionVerificationError carrying the report, whose
+    ``bodies_invariant_violation`` count/IDs name the duplicate
+    and whose per-ID ``move_completed`` is False -- nothing may
+    claim the move completed. Dry-run lists both prefixes and
+    reports would_move, touching nothing.
+    """
+    checked = _checked_decisions(decisions)
+    for method in ("get_object", "put_object", "delete_object"):
+        if not callable(getattr(client, method, None)):
+            raise DeletionError(
+                "move client must provide get_object/put_object/"
+                "delete_object/list_page; missing %s" % method)
+    lister = _Lister(client, cap_counter)
+    report = {
+        "operation": "move_on_reject",
+        "dry_run": bool(dry_run),
+        "requested": len(checked),
+        "moved": 0,
+        "already_moved": 0,
+        "already_absent": 0,
+        "puts_attempted": 0,
+        "deletes_attempted": 0,
+        "bodies_invariant_violation": 0,
+        "bodies_invariant_violation_ids": [],
+        "class_a_list_attempts": 0,
+        "class_a_list_pages_by_phase": {
+            "snapshot": 0, "post_delete": 0},
+        "results": [],
+    }
+    days = sorted({day for _id, day, _key in checked})
+    present = {}
+    for prefix in BODY_PREFIXES:
+        for day in days:
+            for obj in lister.list_prefix(prefix + day + "/"):
+                present[obj["key"]] = obj
+
+    def _reserve(**kwargs):
+        if cap_counter is not None:
+            cap_counter.reserve(**kwargs)
+
+    def _read(key):
+        _reserve(class_b=1)
+        body = client.get_object(key)
+        if isinstance(body, (bytearray, memoryview)):
+            body = bytes(body)
+        if not isinstance(body, bytes):
+            raise DeletionError(
+                "body %r read back as %r, not bytes; refusing "
+                "to move an unreadable body"
+                % (key, type(body).__name__))
+        return body
+
+    violations = []
+    failed = []
+    for article_id, day, key in checked:
+        dest = rejected_body_key(day, article_id)
+        in_bodies = key in present
+        in_rejected = dest in present
+        result = {
+            "article_id": article_id, "date": day, "key": key,
+            "bodies_rejected_key": dest,
+            "state": None, "move_completed": False,
+        }
+        report["results"].append(result)
+        if not in_bodies and not in_rejected:
+            result["state"] = "verified_absent"
+            result["move_completed"] = True
+            report["already_absent"] += 1
+            continue
+        if in_rejected and not in_bodies:
+            result["state"] = "already_moved"
+            result["move_completed"] = True
+            report["already_moved"] += 1
+            continue
+        if dry_run:
+            result["state"] = "would_move"
+            if in_rejected:
+                violations.append(article_id)
+                result["state"] = "would_resume_delete"
+            continue
+        original = _read(key)
+        if in_rejected:
+            # Crash window / prior failed delete: resume only
+            # on content equality, never on existence alone.
+            violations.append(article_id)
+            copy = _read(dest)
+            if len(copy) != len(original) or \
+                    _sha256_hex(copy) != _sha256_hex(original):
+                result["state"] = "invariant_mismatch"
+                report["bodies_invariant_violation"] = \
+                    len(set(violations))
+                report["bodies_invariant_violation_ids"] = \
+                    sorted(set(violations))
+                report["class_a_list_attempts"] = \
+                    lister.class_a_list_attempts
+                report["class_a_list_pages_by_phase"] = dict(
+                    lister.class_a_list_pages_by_phase)
+                raise DeletionVerificationError(
+                    "bodies_invariant_mismatch: article_id %r "
+                    "sits in both bodies/ and bodies-rejected/ "
+                    "with different content (size/sha256); "
+                    "neither copy is passed/briefable and no "
+                    "delete was resumed" % (article_id,), report)
+            result["state"] = "resumed_delete"
+        else:
+            _reserve(class_a=1, put=1, bytes_=len(original))
+            report["puts_attempted"] += 1
+            client.put_object(dest, original)
+            copy = _read(dest)
+            if len(copy) != len(original) or \
+                    _sha256_hex(copy) != _sha256_hex(original):
+                result["state"] = "copy_verification_failed"
+                failed.append(article_id)
+                # The Put landed, so the same article_id now sits
+                # in both prefixes: that is exactly the duplicate
+                # bodies_invariant_violation exists to name.
+                if article_id not in violations:
+                    violations.append(article_id)
+                continue
+            result["state"] = "moved"
+        try:
+            report["deletes_attempted"] += 1
+            client.delete_object(key)
+        except Exception:
+            result["state"] = "move_incomplete_delete_failed"
+            failed.append(article_id)
+            if article_id not in violations:
+                violations.append(article_id)
+    report["bodies_invariant_violation"] = len(set(violations))
+    report["bodies_invariant_violation_ids"] = sorted(
+        set(violations))
+    if dry_run:
+        report["class_a_list_attempts"] = \
+            lister.class_a_list_attempts
+        report["class_a_list_pages_by_phase"] = dict(
+            lister.class_a_list_pages_by_phase)
+        return report
+    if report["deletes_attempted"]:
+        still_present = set()
+        for day in days:
+            for obj in lister.list_prefix(
+                    BODIES_PREFIX + day + "/",
+                    phase="post_delete"):
+                still_present.add(obj["key"])
+        for result in report["results"]:
+            if result["state"] in ("moved", "resumed_delete"):
+                if result["key"] in still_present:
+                    result["state"] = \
+                        "move_incomplete_delete_failed"
+                    failed.append(result["article_id"])
+                    if result["article_id"] not in violations:
+                        violations.append(result["article_id"])
+                else:
+                    result["move_completed"] = True
+                    report["moved"] += 1
+    report["bodies_invariant_violation"] = len(set(violations))
+    report["bodies_invariant_violation_ids"] = sorted(
+        set(violations))
+    report["class_a_list_attempts"] = lister.class_a_list_attempts
+    report["class_a_list_pages_by_phase"] = dict(
+        lister.class_a_list_pages_by_phase)
+    if failed:
+        raise DeletionVerificationError(
+            "move-on-reject incomplete for article_ids %s; "
+            "bodies/ is not passed-only until resolved "
+            "(bodies_invariant_violation in report)"
+            % ", ".join(sorted(set(failed))), report)
+    return report
+
+
 def weekend_purge(client, *, dry_run=True, cap_counter=None):
-    """Delete ALL bodies/ objects, verified against the snapshot.
+    """Delete ALL bodies/ + bodies-rejected/ objects (layout
+    ruling Dec 25, 2026: the purge covers both prefixes),
+    verified against the snapshot.
 
     Scheduled-job-ready entrypoint (design record section 6): the
     wiring owns the schedule and the real client; this function
@@ -406,12 +738,18 @@ def weekend_purge(client, *, dry_run=True, cap_counter=None):
     written mid-run.
     """
     lister = _Lister(client, cap_counter)
-    snapshot = lister.list_prefix(BODIES_PREFIX)
+    snapshot = []
+    for prefix in BODY_PREFIXES:
+        snapshot.extend(lister.list_prefix(prefix))
     snapshot_keys = sorted({obj["key"] for obj in snapshot})
     report = {
         "operation": "weekend_purge",
         "dry_run": bool(dry_run),
         "snapshot_count": len(snapshot_keys),
+        "snapshot_count_by_prefix": {
+            prefix: sum(1 for k in snapshot_keys
+                        if k.startswith(prefix))
+            for prefix in BODY_PREFIXES},
         "snapshot_keys": snapshot_keys,
         "deletes_attempted": 0,
         "verified_deleted_count": None,
@@ -426,8 +764,10 @@ def weekend_purge(client, *, dry_run=True, cap_counter=None):
     for key in snapshot_keys:
         client.delete_object(key)
         report["deletes_attempted"] += 1
-    after = {obj["key"] for obj in lister.list_prefix(
-        BODIES_PREFIX, phase="post_delete")}
+    after = set()
+    for prefix in BODY_PREFIXES:
+        after.update(obj["key"] for obj in lister.list_prefix(
+            prefix, phase="post_delete"))
     report["class_a_list_attempts"] = lister.class_a_list_attempts
     report["class_a_list_pages_by_phase"] = dict(
         lister.class_a_list_pages_by_phase)

@@ -83,22 +83,28 @@ class DeleteOnRejectDispatchTestCase(unittest.TestCase):
         self.assertEqual(report["deletes_attempted"], 0)
         self.assertEqual(report["writes_attempted"], 0)
         self.assertEqual(
-            report["deletion"]["results"][0]["state"], "would_delete")
+            report["deletion"]["results"][0]["state"], "would_move")
         self.assertTrue(os.path.exists(body_path(self.root, "a1")))
         # a2 has a reject record but was not requested: reported,
         # never acted on (its record is not even read).
         self.assertEqual(report["unrequested_reject_ids"], ["a2"])
-        # 1 decision-record read (Class B) + 2 listing pages
-        # (Class A: unrequested-record enumeration + snapshot);
-        # deletes are free, no Puts.
+        # 1 decision-record read (Class B) + 3 listing pages
+        # (Class A: enumeration + bodies/ and bodies-rejected/
+        # snapshots); dry-run puts/deletes nothing.
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 1)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 2)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 3)
         self.assertEqual(report["cap_usage"]["put_attempts"], 0)
 
     def test_write_mode_deletes_only_rejected_and_verifies(self):
         report = self.dispatch(reject_ids=["a1", "a2"], dry_run=False)
         self.assertEqual(report["deletes_attempted"], 2)
-        self.assertEqual(report["deletion"]["verified_absent"], 2)
+        self.assertEqual(report["deletion"]["moved"], 2)
+        self.assertEqual(report["writes_attempted"], 2)
+        self.assertEqual(report["bodies_invariant_violation"], 0)
+        for aid in ("a1", "a2"):
+            self.assertTrue(os.path.exists(os.path.join(
+                self.root, "bodies-rejected", DATE,
+                aid + ".txt")))
         self.assertFalse(os.path.exists(body_path(self.root, "a1")))
         self.assertFalse(os.path.exists(body_path(self.root, "a2")))
         # Reject records themselves are kept (the audit evidence).
@@ -521,13 +527,23 @@ class CurationCliGateTestCase(unittest.TestCase):
                 if prefix.startswith("curated/"):
                     keys = ["curated/%s/%s/%s.reject.txt"
                             % (DATE, RUN, i) for i in ("a1", "a2")]
+                elif prefix.startswith("bodies-rejected/"):
+                    keys = (["bodies-rejected/%s/a1.txt" % DATE]
+                            if getattr(self, "copied", False)
+                            else [])
                 else:
                     keys = ["bodies/%s/a1.txt" % DATE]
                 return {"objects": [{"key": k} for k in keys],
                         "continuation_token": None}
 
             def get_object(self, key):
-                return reject_record("a1").encode("utf-8")
+                if key.startswith("curated/"):
+                    return reject_record("a1").encode("utf-8")
+                return b"body-a1"
+
+            def put_object(self, key, body):
+                self.copied = True
+                return {"key": key, "size": len(body)}
 
             def delete_object(self, key):
                 return {"key": key, "deleted": True}  # lies

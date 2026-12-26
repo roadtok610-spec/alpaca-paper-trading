@@ -1,9 +1,10 @@
 name: Pipeline body deletion (dormant, manual dispatch)
-# Headline-first design record section 6 (Ben direction Dec 23,
-# 2026): rejected bodies deleted immediately on Data's decision
-# and verified by listing; accepted bodies kept until the
-# weekend purge deletes ALL bodies, verified against its
-# snapshot. Data dispatches delete-on-reject with run_id + date
+# Layout ruling Dec 25, 2026 (Ben via Primary) superseding
+# delete-immediately: rejected bodies move bodies/ ->
+# bodies-rejected/ (copy + hash read-back + delete + verify),
+# retained until the weekend purge deletes both prefixes,
+# verified against its snapshot. Data dispatches
+# move-on-reject with run_id + date
 # + body-reject IDs (section 8 handoff: workflow inputs, no
 # file uploads); code reads each curated body-reject record
 # before deleting anything, so an ID list alone never deletes.
@@ -29,23 +30,23 @@ name: Pipeline body deletion (dormant, manual dispatch)
   workflow_dispatch:
     inputs:
       operation:
-        description: "delete-on-reject (one run's body rejects) or weekend-purge (all bodies)."
+        description: "move-on-reject (one run's body rejects to bodies-rejected/) or weekend-purge (both body prefixes)."
         required: true
-        default: "delete-on-reject"
+        default: "move-on-reject"
         type: choice
-        options: [delete-on-reject, weekend-purge]
+        options: [move-on-reject, delete-on-reject, weekend-purge]
       run_id:
-        description: "Ingest run_id whose body rejects are deleted (delete-on-reject only)."
+        description: "Ingest run_id whose body rejects are moved (move-on-reject only)."
         required: false
         default: ""
         type: string
       date:
-        description: "Run date YYYY-MM-DD (UTC) filing the reject records (delete-on-reject only)."
+        description: "Run date YYYY-MM-DD (UTC) filing the reject records (move-on-reject only)."
         required: false
         default: ""
         type: string
       reject_ids:
-        description: "Body-reject article IDs (comma/space separated; delete-on-reject only)."
+        description: "Body-reject article IDs (comma/space separated; move-on-reject only)."
         required: false
         default: ""
         type: string
