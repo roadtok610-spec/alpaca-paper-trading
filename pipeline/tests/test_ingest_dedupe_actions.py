@@ -1,4 +1,4 @@
-"""Dedupe wiring tests: pre-triage enumeration + report, dormant.
+"""Dedupe wiring tests: pre-triage enumeration + report.
 
 Primary ruling Dec 25, 2026 (#pipeline ts 1798186043.025209):
 lookback = current UTC date partition + previous 3 UTC dates
@@ -6,10 +6,11 @@ under curated/<date>/, exact (record_id, content_hash) only,
 incomplete enumeration fails loud pre-triage, pre-triage
 report/artifact (new-ID list + already_curated count +
 enumeration page count) for Data, already_curated threaded
-through triage_actions validation, enumeration on a read-only
-surface only (never the CURATION_WRITES_ENABLED write keys;
-flag Ben if a new read secret is needed, code dormant against
-the interface + fixtures meanwhile).
+through triage_actions validation. Credential shape is Ben's
+final call Dec 25, 2026 (Primary #pipeline
+ts 1798243610.958389): reuse the existing R2 key pair on
+Actions through the list/get-only read interface, no new
+secret; missing config fails closed read_surface_unavailable.
 
 Encoding answers folded in (Data questions #pipeline
 ts 1798188373.577139, QA author answer ts 1798188975.025279):
@@ -27,6 +28,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -44,6 +46,7 @@ from pipeline.ingest.triage_actions import (  # noqa: E402
     LocalDirectoryStore,
     run_triage_dispatch,
 )
+from pipeline.ingest import writer as writer_module  # noqa: E402
 from pipeline.ingest.writer import StoreObjectAbsent  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(
@@ -376,22 +379,47 @@ class DedupeDispatchTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def test_no_store_dir_fails_closed_read_surface(self):
-        # Dormant: no read credential is wired into Actions
-        # yet (Ben secret decision), and the CURATION write
-        # keys are never used for enumeration. The dispatch
-        # fails closed with a named reason, zero reads/writes.
+    def test_no_store_dir_no_config_fails_closed(self):
+        # Ben's final call (Dec 25, 2026, Primary #pipeline
+        # ts 1798243610.958389): dedupe reads reuse the
+        # existing R2 key pair on Actions through the
+        # list/get-only interface. With that config absent
+        # the dispatch still fails closed, named, zero
+        # reads/writes -- never a guessed empty enumeration.
         with tempfile.TemporaryDirectory() as tmp:
             report_path = os.path.join(tmp, "report.json")
-            code = main(["--run-id", "run-now",
-                         "--date", "2026-12-25",
-                         "--report", report_path])
+            with mock.patch.dict(os.environ, {}, clear=True):
+                code = main(["--run-id", "run-now",
+                             "--date", "2026-12-25",
+                             "--report", report_path])
             self.assertEqual(code, 1)
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"],
                          "read_surface_unavailable")
+        self.assertIn("R2_ACCESS_KEY_ID", report["detail"])
+        self.assertEqual(report["writes_attempted"], 0)
+
+    def test_no_store_dir_uses_read_only_r2_store(self):
+        # The Actions path: no --store-dir, config from env,
+        # enumeration through make_r2_read_store only.
+        store = FakeReadOnlyStore(seed_objects())
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            with mock.patch.object(
+                    writer_module, "make_r2_read_store",
+                    return_value=store) as factory:
+                code = main(["--run-id", "run-now",
+                             "--date", "2026-12-25",
+                             "--report", report_path])
+            self.assertEqual(code, 0)
+            factory.assert_called_once_with()
+            with open(report_path, encoding="utf-8") as fh:
+                report = json.load(fh)
+        self.assertEqual(report["new_ids"], ["c3", "d4"])
+        self.assertEqual(report["already_curated_ids"],
+                         ["a1", "b2"])
         self.assertEqual(report["writes_attempted"], 0)
 
     def test_local_store_dir_dispatch(self):
@@ -485,18 +513,38 @@ class WorkflowDormancyTests(unittest.TestCase):
                                name), encoding="utf-8") as fh:
             return fh.read()
 
-    def test_dedupe_workflow_dispatch_only_no_secrets(self):
+    def test_dedupe_workflow_dispatch_only_read_secrets(self):
         text = self.workflow("pipeline-dedupe.yml")
         self.assertIn("workflow_dispatch", text)
-        # No secret or repo-variable reference reaches this
-        # workflow (naming the write variable in a comment to
-        # say it is never used here is documentation, not
-        # wiring; vars./secrets. references are the wiring).
-        for forbidden in ("schedule:", "push:", "secrets.",
-                          "vars."):
+        # Manual dispatch is the only trigger and the only
+        # gate: no schedule/push, and no enable variable is
+        # consulted (reads only; neither write variable
+        # reaches this workflow, so a write window can never
+        # widen or narrow dedupe).
+        for forbidden in ("schedule:", "push:", "vars.",
+                          "PIPELINE_WRITES_ENABLED",
+                          "CURATION_WRITES_ENABLED",
+                          "READ_TOKEN"):
             self.assertNotIn(forbidden, text)
+        # Exactly the three existing R2 config secrets (Ben's
+        # final call: reuse the pair already on Actions, no
+        # new secret), mapped on the dedupe step only.
+        secret_lines = [line.strip() for line in text.splitlines()
+                        if "secrets." in line]
+        self.assertEqual(secret_lines, [
+            "CLOUDFLARE_ACCOUNT_ID: "
+            "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+            "R2_ACCESS_KEY_ID: "
+            "${{ secrets.R2_ACCESS_KEY_ID }}",
+            "R2_SECRET_ACCESS_KEY: "
+            "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+        ])
+        self.assertIn("contents: read", text)
         self.assertIn("pipeline-dedupe-report", text)
         self.assertIn("pipeline.ingest.dedupe_actions", text)
+        run_block = text.split("run: |", 1)[1]
+        self.assertNotIn("${{ inputs.", run_block)
+        self.assertIn("DEDUPE_RUN_ID: ${{ inputs.run_id }}", text)
 
     def test_triage_workflow_already_curated_input(self):
         text = self.workflow("pipeline-triage.yml")

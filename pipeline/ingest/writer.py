@@ -55,6 +55,19 @@ repo variable feeds ``writes_enabled`` is the caller's surface
 decision (ingest: ``PIPELINE_WRITES_ENABLED``; curation:
 ``CURATION_WRITES_ENABLED``, so the surfaces enable
 independently and ingest stays off while curation is on).
+
+The cross-tick dedupe dispatch reads through
+:class:`R2ReadOnlyStore` instead (Ben's final call Dec 25,
+2026 via Primary #pipeline ts 1798243610.958389, superseding
+the earlier read-Worker/dedicated-credential shape): it reuses
+the same R2 key pair already on Actions -- no new secret --
+but the code surface is list/get only. There is no put/delete
+method on the class, and its request helper refuses any
+non-GET method before the transport, so no write is reachable
+from dedupe code even though the credential itself could
+write. Its factory (:func:`make_r2_read_store`) consults no
+write-enable variable: the manual workflow_dispatch is the
+gate, and missing config fails closed named.
 """
 import hashlib
 import hmac
@@ -613,7 +626,7 @@ class R2KillSwitchGuard(_R2Client):
         return tripped
 
 
-def _config_from_environ(environ):
+def _config_from_environ(environ, missing_message=None):
     environ = os.environ if environ is None else environ
     missing = [name for name in (
         "CLOUDFLARE_ACCOUNT_ID",
@@ -623,9 +636,10 @@ def _config_from_environ(environ):
         or not environ.get(name).strip()]
     if missing:
         raise WritePathUnavailable(
-            "write mode + writes enabled, but R2 configuration is "
-            "missing %s; refusing rather than silently dry-running"
-            % ", ".join(missing))
+            (missing_message or
+             "write mode + writes enabled, but R2 configuration "
+             "is missing %s; refusing rather than silently "
+             "dry-running") % ", ".join(missing))
     return {
         "account_id": environ["CLOUDFLARE_ACCOUNT_ID"].strip(),
         "access_key_id": environ["R2_ACCESS_KEY_ID"].strip(),
@@ -695,10 +709,10 @@ def _child_text(element, name):
     return None
 
 
-class R2Store(_R2Client):
-    """Real Cloudflare R2 store (S3-compatible Get/List/Delete).
+class _R2ReadStore(_R2Client):
+    """Shared Get/List half of the real Cloudflare R2 store.
 
-    The store protocol the triage/deletion cores expect:
+    The read protocol the dedupe/triage/deletion cores expect:
 
     - ``get_object(key) -> bytes``; an absent key (404) raises
       :class:`StoreObjectAbsent`, any other failure raises
@@ -715,11 +729,9 @@ class R2Store(_R2Client):
       its snapshot). ``last_modified`` is an aware datetime
       when R2 reports a parseable one, else omitted (the TTL
       core keeps and flags such bodies, never guesses).
-    - ``delete_object(key)``: S3/R2 DeleteObject is
-      idempotent-success for an absent key (204 either way),
-      which is the pinned contract; absence is proven by the
-      caller's verification listing, never inferred here.
-      Any non-2xx raises.
+    Write methods live only on :class:`R2Store` below;
+    :class:`R2ReadOnlyStore` inherits this class unchanged, so
+    it has no put/delete method at all.
 
     Caps are the caller's ledger (see module docstring): this
     class reserves nothing, so reserve-before-request stays in
@@ -729,14 +741,25 @@ class R2Store(_R2Client):
     seams; production uses :class:`UrllibR2Transport`.
     """
 
-    is_real_r2_store = True
+    # Methods this surface may issue. The read-only subclass
+    # keeps GET only; R2Store widens it for put/delete. The
+    # check runs before signing/transport, so a refused
+    # method costs zero requests.
+    _ALLOWED_METHODS = frozenset({"GET"})
 
     def __repr__(self):
-        return "R2Store(bucket=%r)" % (self.bucket,)
+        return "%s(bucket=%r)" % (type(self).__name__, self.bucket)
 
     def _call(self, method, key, query_params=None, body=None,
               extra_headers=None):
         """One signed store request; returns (status, body)."""
+        if method not in self._ALLOWED_METHODS:
+            raise R2StoreError(
+                "R2 %s %r refused: this store surface allows "
+                "only %s" % (method, key,
+                             "/".join(sorted(
+                                 self._ALLOWED_METHODS))),
+                reason="r2_method_not_allowed")
         try:
             status, _headers, body = self._request(
                 method, key, body, extra_headers=extra_headers,
@@ -886,6 +909,41 @@ class R2Store(_R2Client):
             "continuation_token": token if truncated else None,
         }
 
+class R2ReadOnlyStore(_R2ReadStore):
+    """List/get-only R2 store for the dedupe dispatch.
+
+    Ben's final call Dec 25, 2026 (Primary #pipeline
+    ts 1798243610.958389): dedupe enumeration reuses the
+    existing ``R2_ACCESS_KEY_ID`` / ``R2_SECRET_ACCESS_KEY``
+    pair already on Actions -- Object Read & Write on the
+    bucket, so reads are included; no new secret, no
+    READ_TOKEN in Actions, no dedicated token. The blast
+    radius is contained in code instead of in the credential:
+    this class exposes ``get_object``/``list_page`` only, has
+    no put/delete method, and the inherited request helper
+    refuses non-GET methods before the transport. Tests pin
+    all three.
+    """
+
+    is_real_r2_read_store = True
+
+
+class R2Store(_R2ReadStore):
+    """Real Cloudflare R2 store (S3-compatible Get/List/Put/Delete).
+
+    Adds the write half for the gated curation dispatches:
+    ``put_object`` (move-on-reject copy) and
+    ``delete_object`` -- S3/R2 DeleteObject is
+    idempotent-success for an absent key (204 either way),
+    which is the pinned contract; absence is proven by the
+    caller's verification listing, never inferred here. Any
+    non-2xx raises. Construction stays gated by
+    :func:`make_r2_store` (mode=write + surface variable).
+    """
+
+    is_real_r2_store = True
+    _ALLOWED_METHODS = frozenset({"GET", "PUT", "DELETE"})
+
     def put_object(self, key, body):
         """Put one object (move-on-reject copy, layout ruling
         Dec 25, 2026). Caps are the caller's ledger, reserved
@@ -941,3 +999,27 @@ def make_r2_store(mode, writes_enabled, caps=None, environ=None,
     return R2Store(
         caps=caps, transport=transport, clock=clock,
         **_config_from_environ(environ))
+
+
+def make_r2_read_store(environ=None, transport=None, clock=None):
+    """Return the list/get-only R2 store for dedupe reads.
+
+    No mode/writes gate: dedupe never writes, so neither
+    write-enable variable is consulted -- the manual
+    workflow_dispatch that maps the existing R2 secrets into
+    this job (and no other) is the gate, per Ben's final call
+    Dec 25, 2026 (Primary #pipeline ts 1798243610.958389).
+    Missing/invalid config fails closed with
+    :class:`WritePathUnavailable` naming the missing env
+    vars; the dedupe CLI maps that to its named
+    ``read_surface_unavailable`` report. ``environ`` /
+    ``transport`` / ``clock`` are test seams.
+    """
+    return R2ReadOnlyStore(
+        transport=transport, clock=clock,
+        **_config_from_environ(
+            environ,
+            missing_message=(
+                "dedupe read dispatch, but R2 configuration "
+                "is missing %s; refusing rather than guessing "
+                "an empty enumeration")))

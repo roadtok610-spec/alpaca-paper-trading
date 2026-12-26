@@ -90,22 +90,21 @@ class ReadmeDedupeWiringRulingTestCase(_ReadmeCase):
         self.assertInReadme("new-ID list")
         self.assertInReadme("already_curated count")
         self.assertInReadme("enumeration page count")
-        self.assertInReadme("read-only surface only")
-        self.assertInReadme("never the `CURATION_WRITES_ENABLED` "
-                      "write keys")
+        self.assertInReadme("list/get-only read interface")
+        self.assertInReadme("no put/delete method reachable")
 
     def test_owner_and_sequencing(self):
         self.assertInReadme("Pipeline wires it, Data reviews, QA "
                       "second-checks")
         # Sequencing completed: wiring built after the rerun
-        # window closed, dormant against the read-only
-        # interface until Ben provisions a read secret.
+        # window closed; Ben's final call reuses the existing
+        # R2 key pair on Actions (no new secret).
         self.assertInReadme("after Data closed the curation canary "
                       "rerun window")
         self.assertInReadme("`CURATION_WRITES_ENABLED` deleted/dormant "
                       "verified")
         self.assertInReadme("read_surface_unavailable")
-        self.assertInReadme("Ben's account decision")
+        self.assertInReadme("no new secret")
 
     def test_encoding_answers_recorded(self):
         # Data's #307 nit: headline rejects in already_curated,

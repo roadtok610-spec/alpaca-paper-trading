@@ -1,4 +1,4 @@
-name: Pipeline cross-tick dedupe (dormant, manual dispatch)
+name: Pipeline cross-tick dedupe (manual dispatch, read-only)
 # Pre-triage dedupe dispatch (Primary ruling Dec 25, 2026,
 # #pipeline ts 1798186043.025209): Data dispatches with the
 # current run_id + date before headline triage; the report
@@ -10,17 +10,22 @@ name: Pipeline cross-tick dedupe (dormant, manual dispatch)
 # UTC dates under curated/<date>/, exact (record_id,
 # content_hash) only; incomplete enumeration fails loud.
 #
-# Dormant by construction: workflow_dispatch only, no schedule
-# or push trigger, and NO secrets or enable variables in this
-# workflow at all. Enumeration must run on a read-only surface
-# (read Worker or a dedicated read credential), never the
-# CURATION_WRITES_ENABLED write keys, and no read credential
-# is wired into Actions yet -- provisioning that repo secret
-# is Ben's account decision, flagged in the wiring PR. Until
-# then every dispatch fails closed read_surface_unavailable
-# with zero reads/writes, and the code is exercised against
-# the read-only interface + local fixtures. Inputs reach the
-# CLI through env, never interpolated into the shell script.
+# Credential shape (Ben's final call Dec 25, 2026, Primary
+# #pipeline ts 1798243610.958389, superseding the earlier
+# read-Worker / dedicated-credential shape): enumeration
+# reuses the existing R2 key pair already on Actions -- no
+# new secret -- but only through the list/get-only read
+# interface (writer.R2ReadOnlyStore: no put/delete method
+# reachable from dedupe code, non-GET refused before the
+# transport, tests pin it). The three secrets are mapped
+# into this dispatch job's dedupe step only. Manual
+# workflow_dispatch is the only trigger and the only gate:
+# no schedule or push trigger, and neither write-enable
+# variable is consulted, because dedupe never writes
+# (writes_attempted is 0 by construction). Missing config
+# fails closed read_surface_unavailable with zero
+# reads/writes. Inputs reach the CLI through env, never
+# interpolated into the shell script.
 "on":
   workflow_dispatch:
     inputs:
@@ -52,10 +57,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Cross-tick dedupe (read-only, dormant)
+      - name: Cross-tick dedupe (read-only)
         env:
           DEDUPE_RUN_ID: ${{ inputs.run_id }}
           DEDUPE_DATE: ${{ inputs.date }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           python3 -m pipeline.ingest.dedupe_actions \
             --run-id "$DEDUPE_RUN_ID" \

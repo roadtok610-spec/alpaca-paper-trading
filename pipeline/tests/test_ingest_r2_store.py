@@ -32,12 +32,14 @@ from pipeline.ingest.triage_actions import (  # noqa: E402
     run_triage_dispatch,
 )
 from pipeline.ingest.writer import (  # noqa: E402
+    R2ReadOnlyStore,
     R2Store,
     R2StoreError,
     StoreObjectAbsent,
     UrllibR2Transport,
     WritePathUnavailable,
     make_kill_switch_guard,
+    make_r2_read_store,
     make_r2_store,
     make_writer,
 )
@@ -136,6 +138,68 @@ class GateMatrixTestCase(unittest.TestCase):
             make_r2_store("sideways", writes_enabled=True,
                           environ=dict(FAKE_ENV),
                           transport=QueueTransport())
+
+
+class ReadOnlyStoreTestCase(unittest.TestCase):
+    """Dedupe read surface (Ben final call Dec 25, 2026 via
+    Primary #pipeline ts 1798243610.958389): enumeration reuses
+    the existing R2 key pair already on Actions, but only
+    through a list/get-only interface -- no put/delete method
+    reachable from dedupe code, and the transport only ever
+    sees GET."""
+
+    def make_read_store(self, transport=None):
+        return make_r2_read_store(
+            environ=dict(FAKE_ENV),
+            transport=transport or QueueTransport(),
+            clock=lambda: NOW)
+
+    def test_constructs_read_only_store_no_write_methods(self):
+        store = self.make_read_store()
+        self.assertIsInstance(store, R2ReadOnlyStore)
+        self.assertNotIsInstance(store, R2Store)
+        for name in ("put", "put_object", "delete",
+                     "delete_object"):
+            self.assertFalse(hasattr(store, name), name)
+        self.assertTrue(callable(store.get_object))
+        self.assertTrue(callable(store.list_page))
+
+    def test_get_and_list_are_get_only(self):
+        transport = QueueTransport([
+            (200, b'{"run_id": "run-1"}'),
+            (200, list_xml([{"key": "curated/2026-12-25/a.txt"}])),
+        ])
+        store = self.make_read_store(transport)
+        self.assertEqual(
+            store.get_object("manifests/20261225-run-1.json"),
+            b'{"run_id": "run-1"}')
+        page = store.list_page("curated/2026-12-25/")
+        self.assertEqual(page["objects"][0]["key"],
+                         "curated/2026-12-25/a.txt")
+        self.assertEqual([c["method"] for c in transport.calls],
+                         ["GET", "GET"])
+
+    def test_non_get_call_refused_before_transport(self):
+        # Defence in depth: even reaching for the internal
+        # request helper cannot issue a write through the
+        # read-only surface.
+        transport = QueueTransport()
+        store = self.make_read_store(transport)
+        for method in ("PUT", "DELETE", "POST"):
+            with self.assertRaises(R2StoreError):
+                store._call(method, "curated/x.txt", body=b"x")
+        self.assertEqual(transport.calls, [])
+
+    def test_missing_config_fails_closed_named(self):
+        for missing in FAKE_ENV:
+            environ = dict(FAKE_ENV)
+            del environ[missing]
+            transport = QueueTransport()
+            with self.assertRaises(WritePathUnavailable) as ctx:
+                make_r2_read_store(environ=environ,
+                                   transport=transport)
+            self.assertIn(missing, str(ctx.exception))
+            self.assertEqual(transport.calls, [])
 
 
 class GetObjectTestCase(unittest.TestCase):

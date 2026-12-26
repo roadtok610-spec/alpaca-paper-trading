@@ -19,18 +19,21 @@ dormant verified):
   threads through triage_actions validation (rejects +
   survivors + already_curated = items seen, disjoint), so
   completeness arithmetic stays checkable end to end.
-- Credential shape: enumeration reads run on a read-only
-  surface only (read Worker or a dedicated read credential),
-  never the ``CURATION_WRITES_ENABLED`` write keys and never
-  write-enabled-only reads. No such credential is wired into
-  Actions yet: provisioning it (a repo secret) is Ben's
-  account decision, flagged in the wiring PR. Until then this
-  module codes dormant against the read-only store interface
-  (``list_page`` / ``get_object`` only -- no put, no delete in
-  the protocol) plus local-directory fixtures, and the CLI
-  without ``--store-dir`` fails closed
-  ``read_surface_unavailable`` with zero reads/writes. The
-  workflow carries no secrets at all.
+- Credential shape: Ben's final call Dec 25, 2026 (Primary
+  #pipeline ts 1798243610.958389, superseding the read-Worker /
+  dedicated-credential shape and the same-day READ_TOKEN
+  note): enumeration reuses the existing R2 key pair already
+  on Actions (Object Read & Write on the bucket, so reads are
+  included) -- no new secret, no READ_TOKEN in Actions. The
+  containment is in code: reads run only through
+  ``writer.R2ReadOnlyStore`` (``list_page`` / ``get_object``
+  only, no put/delete method reachable, non-GET refused
+  before the transport; tests pin it). The workflow maps the
+  three existing secrets into the dedupe dispatch job only;
+  neither write-enable variable is consulted, because dedupe
+  never writes. Missing config fails closed
+  ``read_surface_unavailable`` with zero reads/writes.
+  ``--store-dir`` remains the local-fixture path.
 
 Encoding (Data questions #pipeline ts 1798188373.577139, QA
 author answer ts 1798188975.025279, folded in per Data's
@@ -623,35 +626,36 @@ def main(argv=None):
         return code
 
     try:
-        if not args.store_dir:
-            # Dormant by ruling: enumeration must run on a
-            # read-only surface (read Worker or dedicated read
-            # credential), never the CURATION_WRITES_ENABLED
-            # write keys, and no read credential is wired into
-            # Actions yet -- provisioning that repo secret is
-            # Ben's account decision. Fail closed, zero reads.
+        if args.store_dir:
+            # Local fixtures/dev only; the workflow never
+            # passes --store-dir.
+            from .triage_actions import (
+                LocalDirectoryStore,
+                TriageActionsError,
+            )
+            try:
+                report = run_dedupe_dispatch(
+                    LocalDirectoryStore(args.store_dir),
+                    run_id=args.run_id, date_str=args.date)
+            except TriageActionsError as exc:
+                raise DedupeActionsError(exc.reason, exc.detail)
+            return emit(report, 0)
+        # Actions path (Ben's final call Dec 25, 2026, Primary
+        # #pipeline ts 1798243610.958389): reuse the existing
+        # R2 key pair through the list/get-only read store.
+        # Imported here so importing this module never pulls
+        # credential handling in; the factory reads config
+        # from env and fails closed named when it is absent.
+        from .writer import WritePathUnavailable, make_r2_read_store
+        try:
+            store = make_r2_read_store()
+        except WritePathUnavailable as exc:
             raise DedupeActionsError(
                 "read_surface_unavailable",
-                "no read-only surface is wired into Actions "
-                "yet: dedupe enumeration must run on the read "
-                "Worker or a dedicated read-only R2 credential, "
-                "never the CURATION_WRITES_ENABLED write keys, "
-                "and provisioning that repo secret is Ben's "
-                "account decision (flagged in the wiring PR). "
-                "Nothing was read or written; local fixtures "
-                "use --store-dir.")
-        # Imported here so the fail-closed path above does not
-        # pull the write-capable triage module's store in.
-        from .triage_actions import (
-            LocalDirectoryStore,
-            TriageActionsError,
-        )
-        try:
-            report = run_dedupe_dispatch(
-                LocalDirectoryStore(args.store_dir),
-                run_id=args.run_id, date_str=args.date)
-        except TriageActionsError as exc:
-            raise DedupeActionsError(exc.reason, exc.detail)
+                "%s. Nothing was read or written; local "
+                "fixtures use --store-dir." % exc)
+        report = run_dedupe_dispatch(
+            store, run_id=args.run_id, date_str=args.date)
         return emit(report, 0)
     except (DedupeError, TriageError, DedupeActionsError,
             R2StoreError, CapExceeded, CounterUnavailable) as exc:

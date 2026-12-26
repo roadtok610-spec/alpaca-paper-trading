@@ -469,15 +469,15 @@ mutable per-date object; not recommended.
 **Raising the Class B cap or narrowing the lookback/kinds**: both
 are the silent narrowing Primary's ruling excludes; not proposed.
 
-**Credential scope** (Ben's choice, format unchanged either way):
-with the read Worker's `READ_TOKEN`, the index is readable wherever
-`raw/` and `bodies/` are — broader than dedupe needs. With a
-dedicated least-privilege read credential, its scope is
-`curated/` + `manifests/` + `curated-index/`, and nothing else.
-Data's and Primary's stated lean is the dedicated credential; this
-note only records that the index prefix must be in whichever scope
-Ben picks, or dedupe fails closed `read_surface_unavailable`
-exactly as it does today.
+**Credential scope** (superseded Dec 25, 2026): Ben's final call
+(Primary #pipeline ts 1798243610.958389) reuses the existing
+`R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` pair already on
+Actions for dedupe reads — no `READ_TOKEN` in Actions, no
+dedicated credential — contained in code by the list/get-only
+read interface (`writer.R2ReadOnlyStore`). The index prefix is
+therefore readable by that pair like every other prefix; the
+format unchanged either way, and missing config still fails
+closed `read_surface_unavailable`.
 
 The first draft's four open questions, ruled by Primary
 (ts 1798207550.343269, adopting Data/QA input):
