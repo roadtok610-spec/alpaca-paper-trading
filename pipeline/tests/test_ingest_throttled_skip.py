@@ -21,9 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
 from pipeline.ingest.fetcher import Transport  # noqa: E402
-from pipeline.ingest.registry import load_registry  # noqa: E402
 from pipeline.ingest.run import run_ingest  # noqa: E402
 from pipeline.mock_r2 import MockR2  # noqa: E402
+from pipeline.tests.helpers import google_only_registry  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "fixtures")
@@ -59,12 +59,12 @@ def run(transport, registry=None, **kwargs):
     kwargs.setdefault("now", NOW)
     kwargs.setdefault("run_id", "throttle-test")
     kwargs.setdefault("sleep", lambda seconds: None)
-    return run_ingest(registry=registry or load_registry(),
+    return run_ingest(registry=registry or google_only_registry(),
                       transport=transport, **kwargs)
 
 
 def two_source_registry():
-    registry = copy.deepcopy(load_registry())
+    registry = google_only_registry()
     for source in registry["sources"]:
         if source["id"] == "google-news-ma":
             source["enabled"] = True

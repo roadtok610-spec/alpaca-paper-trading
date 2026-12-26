@@ -19,6 +19,7 @@ from pipeline.ingest.registry import feed_url, load_registry  # noqa: E402
 from pipeline.ingest.run import apply_observations, run_ingest  # noqa: E402
 from pipeline.ingest.rss import parse_rss  # noqa: E402
 from pipeline.mock_r2 import MockR2  # noqa: E402
+from pipeline.tests.helpers import google_only_registry  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "fixtures")
@@ -49,7 +50,7 @@ def registry_with_fixture(fixture_name):
 
 class DryRunTestCase(unittest.TestCase):
     def run_basic(self, **kwargs):
-        kwargs.setdefault("registry", load_registry())
+        kwargs.setdefault("registry", google_only_registry())
         kwargs.setdefault("transport",
                           FixtureTransport("google-news-basic.xml"))
         kwargs.setdefault("store", MockR2())
@@ -137,11 +138,11 @@ class DryRunTestCase(unittest.TestCase):
 class ReplayTestCase(unittest.TestCase):
     def test_idempotent_replay_same_feed(self):
         first = run_ingest(
-            registry=load_registry(),
+            registry=google_only_registry(),
             transport=FixtureTransport("google-news-basic.xml"),
             store=MockR2(), now=NOW, run_id="replay-1")
         second = run_ingest(
-            registry=load_registry(),
+            registry=google_only_registry(),
             transport=FixtureTransport("google-news-basic.xml"),
             store=MockR2(), now=NOW, run_id="replay-2")
         first_ids = first["manifest"]["sources"][0]["record_ids"]
@@ -155,7 +156,7 @@ class ReplayTestCase(unittest.TestCase):
 class DedupeTestCase(unittest.TestCase):
     def test_duplicates_deduped_syndication_kept_with_hint(self):
         report = run_ingest(
-            registry=load_registry(),
+            registry=google_only_registry(),
             transport=FixtureTransport("google-news-duplicates.xml"),
             store=MockR2(), now=NOW, run_id="dupe-1")
         source = report["sources"][0]
@@ -197,7 +198,7 @@ class DedupeTestCase(unittest.TestCase):
 
     def test_malformed_items_recorded_as_failures(self):
         report = run_ingest(
-            registry=load_registry(),
+            registry=google_only_registry(),
             transport=FixtureTransport("google-news-malformed.xml"),
             store=MockR2(), now=NOW, run_id="malformed-1")
         self.assertEqual(report["outcome"], "success")
@@ -235,7 +236,7 @@ class BadLinkTransport(Transport):
 class MalformedLinkTestCase(unittest.TestCase):
     def test_bad_port_is_terminal_failure_not_run_death(self):
         report = run_ingest(
-            registry=load_registry(), transport=BadLinkTransport(),
+            registry=google_only_registry(), transport=BadLinkTransport(),
             store=MockR2(), now=NOW, run_id="badlink-1")
         self.assertEqual(report["outcome"], "success")
         source = report["sources"][0]
@@ -276,7 +277,7 @@ class MalformedLinkTestCase(unittest.TestCase):
             2026, 12, 21, 20, 4, 33,
             tzinfo=timezone(timedelta(hours=-8)))
         report = run_ingest(
-            registry=load_registry(),
+            registry=google_only_registry(),
             transport=FixtureTransport("google-news-basic.xml"),
             store=MockR2(), now=vancouver_evening, run_id="utc-1",
             clock=lambda: vancouver_evening)
@@ -296,7 +297,7 @@ class MalformedLinkTestCase(unittest.TestCase):
         transport = FixtureTransport("google-news-basic.xml")
         with self.assertRaises(ValueError):
             run_ingest(
-                registry=load_registry(), transport=transport,
+                registry=google_only_registry(), transport=transport,
                 store=MockR2(),
                 now=datetime(2026, 12, 21, 20, 4, 33),
                 run_id="naive-now-1")
@@ -308,7 +309,7 @@ class MalformedLinkTestCase(unittest.TestCase):
         transport = FixtureTransport("google-news-basic.xml")
         with self.assertRaises(ValueError):
             run_ingest(
-                registry=load_registry(), transport=transport,
+                registry=google_only_registry(), transport=transport,
                 store=MockR2(), now=NOW, run_id="naive-clock-1",
                 clock=lambda: datetime(2026, 12, 21, 16, 4, 40))
         self.assertEqual(transport.calls, [])
@@ -317,7 +318,7 @@ class MalformedLinkTestCase(unittest.TestCase):
 class FailureModeTestCase(unittest.TestCase):
     def test_broken_feed_fails_run(self):
         transport = FixtureTransport("google-news-broken.xml")
-        report = run_ingest(registry=load_registry(), transport=transport,
+        report = run_ingest(registry=google_only_registry(), transport=transport,
                             store=MockR2(), now=NOW, run_id="broken-1")
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], "feed_parse_error")
@@ -328,7 +329,7 @@ class FailureModeTestCase(unittest.TestCase):
         store = MockR2()
         store.trip_kill_switch("usage at 95%", tripped_by="usage-monitor")
         transport = FixtureTransport("google-news-basic.xml")
-        report = run_ingest(registry=load_registry(), transport=transport,
+        report = run_ingest(registry=google_only_registry(), transport=transport,
                             store=store, now=NOW, run_id="ks-1")
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], "kill_switch_tripped")
@@ -338,7 +339,7 @@ class FailureModeTestCase(unittest.TestCase):
         store = MockR2()
         store.set_kill_switch_unreadable(True)
         transport = FixtureTransport("google-news-basic.xml")
-        report = run_ingest(registry=load_registry(), transport=transport,
+        report = run_ingest(registry=google_only_registry(), transport=transport,
                             store=store, now=NOW, run_id="ks-2")
         self.assertEqual(report["outcome"], "failed")
         self.assertEqual(report["reason"], "kill_switch_tripped")
@@ -346,7 +347,7 @@ class FailureModeTestCase(unittest.TestCase):
 
     def test_runtime_guard_aborts_before_fetch(self):
         transport = FixtureTransport("google-news-basic.xml")
-        report = run_ingest(registry=load_registry(), transport=transport,
+        report = run_ingest(registry=google_only_registry(), transport=transport,
                             store=MockR2(), now=NOW, run_id="guard-1",
                             deadline_seconds=0)
         self.assertEqual(report["outcome"], "failed")
@@ -356,7 +357,7 @@ class FailureModeTestCase(unittest.TestCase):
     def test_cap_hit_stops_run_and_writes_nothing(self):
         caps = CapCounter()
         caps.reserve(class_a=99, put=79)
-        report = run_ingest(registry=load_registry(),
+        report = run_ingest(registry=google_only_registry(),
                             transport=FixtureTransport(
                                 "google-news-basic.xml"),
                             store=MockR2(), now=NOW, run_id="cap-1",
@@ -369,7 +370,7 @@ class FailureModeTestCase(unittest.TestCase):
 
     def test_write_mode_without_repo_variable_fails_closed(self):
         transport = FixtureTransport("google-news-basic.xml")
-        report = run_ingest(registry=load_registry(), transport=transport,
+        report = run_ingest(registry=google_only_registry(), transport=transport,
                             store=MockR2(), now=NOW, run_id="w-1",
                             mode="write", writes_enabled=False)
         self.assertEqual(report["outcome"], "failed")
@@ -390,7 +391,7 @@ class FailureModeTestCase(unittest.TestCase):
     def test_counter_failure_fails_closed(self):
         caps = CapCounter()
         caps.simulate_failure()
-        report = run_ingest(registry=load_registry(),
+        report = run_ingest(registry=google_only_registry(),
                             transport=FixtureTransport(
                                 "google-news-basic.xml"),
                             store=MockR2(), now=NOW, run_id="cf-1",

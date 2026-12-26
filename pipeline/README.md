@@ -110,13 +110,32 @@ terms reading).
   explicit timeout. The only network access in ingest.
 - `rss.py` — RSS 2.0 to raw observations; malformed items are
   terminal failures with a reason, never silently dropped.
-- `edgar.py` — SEC EDGAR latest-filings Atom parser (Phase 5a
-  dormant prep): 8-K/6-K registered **disabled**, accession number
-  is the source-native identity, synthetic fixture only. Nothing
-  polls SEC: registry validation rejects enabling EDGAR without a
-  declared `user_agent_contact` (SEC fair access: name + contact
-  email, ≤10 req/s; registry rate 4/min), and that contact plus
-  enablement are Ben's call. Run dispatch is by registry `kind`
+- `edgar.py` — SEC EDGAR latest-filings Atom parser (Phase 5a):
+  8-K/6-K **enabled Dec 25, 2026, shadow-first** (Ben supplied the
+  `USER_AGENT_CONTACT` Actions secret; Primary #pipeline
+  ts 1798243826.253749 + 1798247255.480029), accession number is
+  the source-native identity. Dry-run ticks at the approved q15
+  cadence fetch and count EDGAR; EDGAR records reach R2 only in a
+  Ben-authorized write window, like every other source. The
+  registry carries only the secret **name**
+  (`user_agent_contact_secret_name`); the contact value is read
+  from the environment at run time, threaded into the fetch
+  `User-Agent` header, never enters the report/manifest, and a
+  missing/blank/malformed value fails the run closed
+  (`missing_user_agent_contact`) before any fetch. SEC fair
+  access: declared contact, ≤10 req/s; registry rate 4/min with
+  per-host spacing (15s between the 8-K and 6-K fetches), and
+  registry validation rejects a faster cadence, a rate above the
+  fair-access ceiling, a non-`www.sec.gov` host, a literal
+  contact value, or a missing/non-positive lookback. First-fetch
+  flood bound (pre-registration, Primary #pipeline
+  ts 1798232828.449209): filings with Atom `<updated>` older than
+  `lookback_minutes` (4320 = 72h) before tick start drop counted
+  as `dropped_stale` (unparseable/naive stamp
+  `dropped_unparseable_date`) in the source report, `items_seen`
+  staying the pre-filter count so the report foots; an 8-K/A or
+  6-K/A amendment carries its own accession, so it is a new item,
+  not a version of the original. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b dormant
   prep): registered **disabled**, article id is the source-native
@@ -577,8 +596,9 @@ terms reading).
   scheduled tick vs actual start, market-regime bucket), and
   forces dry-run with writes disabled whatever the inputs/repo
   variable say; manual dispatch never consults the guard. Every
-  run report carries `fetch_attempted` unconditionally. Only
-  `google-news-earnings-guidance` is enabled; EDGAR, Alpaca News,
+  run report carries `fetch_attempted` unconditionally.
+  `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
+  (enabled Dec 25, 2026, shadow-first) are enabled; Alpaca News
   and the six outlet feeds stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
@@ -586,10 +606,13 @@ linking are in-memory only (a second run re-fetches fresh; a version
 edit across runs surfaces as a record_id/content_hash mismatch in the
 manifests, not a linked version). Both land with scheduled runs.
 
-Run a local dry run (no network, fixture feed):
+Run a local dry run (no network, fixture feed; the fixture
+transport serves EDGAR an empty Atom feed, and a contact env is
+required or the run correctly fails closed):
 
 ```bash
-python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-basic.xml
+USER_AGENT_CONTACT="Your Name you@example.com" \
+  python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-basic.xml
 ```
 
 Layout ruling (Ben via Primary, Dec 25, 2026): `bodies/`

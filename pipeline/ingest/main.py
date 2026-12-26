@@ -41,6 +41,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 
 from .fetcher import Transport, UrllibTransport
@@ -55,7 +56,18 @@ from .shadow import evaluate_shadow_guard
 
 
 class _FixtureTransport(Transport):
-    """Serve one local RSS file for every fetch (local dev only)."""
+    """Serve one local RSS file for every fetch (local dev only).
+
+    EDGAR (sec.gov) fetches get a minimal empty Atom feed instead:
+    the fixture file is RSS, and serving it to the Atom parser
+    would fail the local dry run for a reason that says nothing
+    about the code under test. Zero EDGAR records locally is the
+    honest fixture result; the workflow never passes --fixture.
+    """
+
+    EMPTY_ATOM = (b'<?xml version="1.0" encoding="UTF-8"?>'
+                  b'<feed xmlns="http://www.w3.org/2005/Atom">'
+                  b"<title>fixture</title></feed>")
 
     def __init__(self, path):
         with open(path, "rb") as fh:
@@ -64,6 +76,8 @@ class _FixtureTransport(Transport):
 
     def get(self, url, headers, timeout):
         self.calls.append(url)
+        if "://www.sec.gov/" in url:
+            return 200, {}, self.EMPTY_ATOM
         return 200, {}, self.body
 
 
@@ -186,7 +200,10 @@ def main(argv=None):
             mode="dry-run" if scheduled else args.mode,
             writes_enabled=(False if scheduled
                             else _writes_enabled_from_env()),
-            run_id=args.run_id, cadence_state=cadence_state)
+            run_id=args.run_id, cadence_state=cadence_state,
+            # Explicit so tests can patch time.sleep instead of
+            # waiting out the per-host spacing interval.
+            sleep=time.sleep)
     finally:
         if args.cadence_state and cadence_state is not None:
             # Written back in a finally, even when the run raised:

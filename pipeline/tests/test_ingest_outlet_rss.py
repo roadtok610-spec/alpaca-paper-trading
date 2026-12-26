@@ -88,8 +88,11 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
+        # EDGAR enabled Dec 25, 2026 shadow-first; outlets
+        # themselves stay disabled (asserted above).
         self.assertEqual([s["id"] for s in enabled],
-                         ["google-news-earnings-guidance"])
+                         ["google-news-earnings-guidance",
+                          "edgar-8k", "edgar-6k"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,

@@ -53,8 +53,11 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         self.assertNotIn("api_key_secret_name", source)
         self.assertNotIn("api_secret_secret_name", source)
         enabled = enabled_sources(self.registry)
+        # EDGAR enabled Dec 25, 2026 shadow-first; Alpaca News
+        # itself stays disabled (asserted above).
         self.assertEqual([s["id"] for s in enabled],
-                         ["google-news-earnings-guidance"])
+                         ["google-news-earnings-guidance",
+                          "edgar-8k", "edgar-6k"])
 
     def test_feed_url(self):
         self.assertEqual(

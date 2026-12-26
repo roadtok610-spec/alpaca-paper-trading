@@ -30,9 +30,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 from pipeline.ingest.cadence import seed_entry  # noqa: E402
 from pipeline.ingest.fetcher import Transport  # noqa: E402
-from pipeline.ingest.registry import load_registry  # noqa: E402
 from pipeline.ingest.run import run_ingest  # noqa: E402
 from pipeline.mock_r2 import MockR2  # noqa: E402
+from pipeline.tests.helpers import google_only_registry  # noqa: E402
 
 PIPELINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNBOOK_PATH = os.path.join(
@@ -67,12 +67,12 @@ def run(transport, registry=None, **kwargs):
     kwargs.setdefault("now", NOW)
     kwargs.setdefault("run_id", "phase3-runbook-test")
     kwargs.setdefault("sleep", lambda seconds: None)
-    return run_ingest(registry=registry or load_registry(),
+    return run_ingest(registry=registry or google_only_registry(),
                       transport=transport, **kwargs)
 
 
 def slow_registry(interval_minutes=1440):
-    registry = load_registry()
+    registry = google_only_registry()
     for entry in registry["sources"]:
         if entry["id"] == SOURCE_ID:
             entry["poll_interval_minutes"] = interval_minutes

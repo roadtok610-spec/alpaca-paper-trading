@@ -1,19 +1,26 @@
-"""Tests for EDGAR dormant prep (plan Phase 5a, source protocol 1-3).
+"""Tests for EDGAR (plan Phase 5a; enabled Dec 25, 2026).
 
-EDGAR 8-K/6-K are registered DISABLED with a fixture-first Atom
-parser. Nothing polls SEC: enabling needs Ben's go-ahead plus a
-declared User-Agent contact (SEC fair access), enforced in registry
-validation. Fixture is synthetic, never captured live.
+EDGAR 8-K/6-K landed registered DISABLED with a fixture-first Atom
+parser (PR #278), then enabled shadow-first once Ben supplied the
+USER_AGENT_CONTACT Actions secret (Primary #pipeline
+ts 1798243826.253749 + 1798247255.480029): dry-run ticks fetch and
+count, writes stay behind PIPELINE_WRITES_ENABLED. The contact
+value lives only in the secret/env -- registry carries the secret
+NAME, missing/blank env fails closed before any fetch, and the
+value never enters the report. Fixture is synthetic, never
+captured live; no test makes a live SEC fetch.
 """
 import copy
+import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
-from pipeline.ingest.edgar import parse_atom  # noqa: E402
+from pipeline.ingest.edgar import apply_lookback, parse_atom  # noqa: E402
 from pipeline.ingest.registry import (  # noqa: E402
     RegistryError,
     enabled_sources,
@@ -39,36 +46,99 @@ class EdgarRegistryTestCase(unittest.TestCase):
         self.edgar = [s for s in self.registry["sources"]
                       if s["family"] == "edgar"]
 
-    def test_edgar_registered_disabled(self):
+    def test_edgar_registered_enabled_shadow_first(self):
         self.assertEqual(sorted(s["id"] for s in self.edgar),
                          ["edgar-6k", "edgar-8k"])
         for source in self.edgar:
-            self.assertFalse(source["enabled"])
+            self.assertTrue(source["enabled"])
             self.assertEqual(source["kind"], "atom")
             self.assertEqual(source["host"], "www.sec.gov")
-            # Far inside SEC fair access (<=10 req/s declared UA).
+            # Approved q15 cadence; far inside SEC fair access
+            # (<=10 req/s declared UA) at 4/minute.
+            self.assertEqual(source["poll_interval_minutes"], 15)
             self.assertLessEqual(source["rate_limit_per_minute"], 4)
-            self.assertEqual(source["terms_status"],
-                             "pending-user-agent-contact")
+            self.assertEqual(source["terms_status"], "verified")
+            # Secret NAME only; the contact value is never in
+            # the (public) registry.
+            self.assertEqual(
+                source["user_agent_contact_secret_name"],
+                "USER_AGENT_CONTACT")
+            self.assertNotIn("user_agent_contact", source)
+            # First-fetch flood bound (pre-registration):
+            # 72h lookback stated in the registry.
+            self.assertEqual(source["lookback_minutes"], 4320)
         enabled = enabled_sources(self.registry)
         self.assertEqual([s["id"] for s in enabled],
-                         ["google-news-earnings-guidance"])
+                         ["google-news-earnings-guidance",
+                          "edgar-8k", "edgar-6k"])
 
     def test_edgar_feed_url(self):
-        entry = [s for s in self.edgar if s["id"] == "edgar-8k"][0]
-        self.assertEqual(
-            feed_url(entry),
-            "https://www.sec.gov/cgi-bin/browse-edgar"
-            "?action=getcurrent&type=8-K&owner=include"
-            "&count=100&output=atom")
+        # Exact URLs pinned (Data packet nit: pin the EDGAR URL
+        # in the enablement PR, not just the host).
+        for source_id, form in (("edgar-8k", "8-K"),
+                                ("edgar-6k", "6-K")):
+            entry = [s for s in self.edgar
+                     if s["id"] == source_id][0]
+            self.assertEqual(
+                feed_url(entry),
+                "https://www.sec.gov/cgi-bin/browse-edgar"
+                "?action=getcurrent&type=%s&owner=include"
+                "&count=100&output=atom" % form)
 
-    def test_enabling_edgar_without_contact_rejected(self):
+    def _mutated(self, **changes):
         bad = copy.deepcopy(self.registry)
         for source in bad["sources"]:
             if source["id"] == "edgar-8k":
-                source["enabled"] = True
+                for key, value in changes.items():
+                    if value is None:
+                        source.pop(key, None)
+                    else:
+                        source[key] = value
+        return bad
+
+    def test_enabling_edgar_without_secret_name_rejected(self):
         with self.assertRaises(RegistryError):
-            validate_registry(bad)
+            validate_registry(self._mutated(
+                user_agent_contact_secret_name=None))
+
+    def test_literal_contact_value_rejected(self):
+        # A pasted contact must never validate, in either field:
+        # the registry is public, the value is Ben's secret.
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(
+                user_agent_contact="Test test@example.invalid"))
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(
+                user_agent_contact_secret_name=
+                "Test test@example.invalid"))
+
+    def test_enabling_edgar_without_terms_verified_rejected(self):
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(
+                terms_status="pending-user-agent-contact"))
+
+    def test_edgar_fair_access_and_cadence_bounds(self):
+        # >10 req/s or faster than the approved q15 cadence must
+        # not validate, however the registry is edited.
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(
+                rate_limit_per_minute=601))
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(
+                poll_interval_minutes=5))
+        with self.assertRaises(RegistryError):
+            validate_registry(self._mutated(host="example.com"))
+
+    def test_enabling_edgar_without_lookback_rejected(self):
+        # Binding pre-registration (Primary ts
+        # 1798232828.449209): enabled EDGAR without a positive
+        # lookback must not validate.
+        for changes in ({"lookback_minutes": None},
+                        {"lookback_minutes": 0},
+                        {"lookback_minutes": -60},
+                        {"lookback_minutes": True}):
+            with self.assertRaises(RegistryError, msg=changes):
+                validate_registry(self._mutated(**changes))
 
     def test_edgar_without_form_type_rejected(self):
         bad = copy.deepcopy(self.registry)
@@ -137,29 +207,160 @@ class _FixtureTransport:
     def __init__(self, body):
         self.body = body
         self.urls = []
+        self.headers = []
 
     def get(self, url, headers, timeout):
         self.urls.append(url)
+        self.headers.append(dict(headers))
         return 200, {}, self.body
 
 
+CONTACT = "Test Operator test@example.invalid"
+# Fixture filings are Dec 21, 2026; pin tick start inside the
+# 72h lookback so dispatch tests are not wall-clock dependent.
+NOW = datetime(2026, 12, 22, 3, 4, 33, tzinfo=timezone.utc)
+
+
 class EdgarRunDispatchTestCase(unittest.TestCase):
-    def test_run_dispatches_atom_by_kind_dry_run(self):
+    def _edgar_only(self):
         registry = copy.deepcopy(load_registry())
         for source in registry["sources"]:
             source["enabled"] = source["id"] == "edgar-8k"
-            if source["id"] == "edgar-8k":
-                source["user_agent_contact"] = "test@example.invalid"
         validate_registry(registry)
+        return registry
+
+    def test_run_dispatches_atom_and_threads_user_agent(self):
         transport = _FixtureTransport(
             fixture_bytes("edgar-8k-atom.xml"))
-        report = run_ingest(registry=registry, transport=transport,
-                            sleep=lambda _s: None)
+        report = run_ingest(
+            registry=self._edgar_only(), transport=transport,
+            sleep=lambda _s: None, now=NOW,
+            environ={"USER_AGENT_CONTACT": CONTACT})
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(report["writes_attempted"], 0)
         self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(report["sources"][0]["items_seen"], 3)
+        self.assertEqual(report["sources"][0]["dropped_stale"], 0)
+        self.assertEqual(
+            report["sources"][0]["dropped_unparseable_date"], 0)
         self.assertEqual(len(transport.urls), 1)
         self.assertIn("type=8-K", transport.urls[0])
+        # Carried nit from PR #278: the contact is threaded into
+        # the actual fetch User-Agent header, asserted here.
+        self.assertIn(CONTACT,
+                      transport.headers[0]["User-Agent"])
+        # ...and nowhere in the report/manifest.
+        self.assertNotIn(CONTACT, json.dumps(report))
+
+    def test_missing_contact_fails_closed_before_any_fetch(self):
+        # Shipped registry (Google first, then EDGAR): unset,
+        # blank, or CRLF contact fails the whole run with ZERO
+        # fetches -- never a Google-only tick that looks like
+        # EDGAR coverage, never a header-injection vector.
+        for environ in ({}, {"USER_AGENT_CONTACT": "  "},
+                        {"USER_AGENT_CONTACT": "x\r\nInjected: y"}):
+            transport = _FixtureTransport(
+                fixture_bytes("edgar-8k-atom.xml"))
+            report = run_ingest(
+                registry=load_registry(), transport=transport,
+                sleep=lambda _s: None, environ=environ)
+            self.assertEqual(report["outcome"], "failed", environ)
+            self.assertEqual(report["reason"],
+                             "missing_user_agent_contact", environ)
+            self.assertEqual(transport.urls, [], environ)
+            self.assertEqual(report["writes_attempted"], 0)
+
+    def test_per_host_spacing_between_edgar_fetches(self):
+        # Google -> EDGAR 8-K: different hosts, no sleep. EDGAR
+        # 8-K -> 6-K: same host, full 15s interval at 4/minute
+        # (far inside SEC fair access). Sleep is recorded, not
+        # actually waited.
+        class RoutingTransport:
+            def __init__(self):
+                self.urls = []
+
+            def get(self, url, headers, timeout):
+                self.urls.append(url)
+                if "sec.gov" in url:
+                    return 200, {}, fixture_bytes(
+                        "edgar-8k-atom.xml")
+                return 200, {}, fixture_bytes(
+                    "google-news-basic.xml")
+
+        sleeps = []
+        transport = RoutingTransport()
+        report = run_ingest(
+            registry=load_registry(), transport=transport,
+            sleep=sleeps.append, now=NOW,
+            environ={"USER_AGENT_CONTACT": CONTACT})
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(len(transport.urls), 3)
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreater(sleeps[0], 14)
+        self.assertLessEqual(sleeps[0], 15)
+
+    def test_lookback_drops_stale_counted(self):
+        # Fixture filings are Dec 21; a tick 10 days later drops
+        # both parsed filings as stale, counted, and items_seen
+        # stays the pre-filter count (2 kept-parse + 1 failure)
+        # so the source report foots.
+        transport = _FixtureTransport(
+            fixture_bytes("edgar-8k-atom.xml"))
+        report = run_ingest(
+            registry=self._edgar_only(), transport=transport,
+            sleep=lambda _s: None,
+            now=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            environ={"USER_AGENT_CONTACT": CONTACT})
+        self.assertEqual(report["outcome"], "success")
+        source = report["sources"][0]
+        self.assertEqual(source["records"], 0)
+        self.assertEqual(source["dropped_stale"], 2)
+        self.assertEqual(source["dropped_unparseable_date"], 0)
+        self.assertEqual(source["items_seen"], 3)
+        self.assertEqual(report["writes_attempted"], 0)
+
+    def test_apply_lookback_unparseable_counted_separately(self):
+        parsed = parse_atom(fixture_bytes("edgar-8k-atom.xml"))
+        parsed.records[0].pub_date_raw = "not-a-date"
+        parsed.records[1].pub_date_raw = "2026-12-21T21:58:00"
+        kept, stale, unparseable = apply_lookback(
+            parsed.records, NOW, 4320)
+        # Unparseable and naive stamps cannot prove they are
+        # inside the window: own count, never waved through.
+        self.assertEqual((len(kept), stale, unparseable), (0, 0, 2))
+
+    def test_amendment_own_accession_is_new_item(self):
+        # Identity pin (Data BLOCK fold-in): an 8-K/A carries its
+        # own accession, so it is a new item, not a version of
+        # the original 8-K -- distinct source_native_id, no
+        # dedupe collapse against the original.
+        body = fixture_bytes("edgar-8k-atom.xml").replace(
+            b"8-K - BETA", b"8-K/A - BETA").replace(
+            b"0000000002-26-000002", b"0000000002-26-000099")
+        parsed = parse_atom(body)
+        self.assertEqual(
+            [r.source_native_id for r in parsed.records],
+            ["0000000001-26-000001", "0000000002-26-000099"])
+        records, dupes, _h, _f = apply_observations(
+            {}, parsed.records, source="edgar",
+            feed_url="https://www.sec.gov/x",
+            fetched_at="2026-12-22T03:04:33Z",
+            registry_version="registry/v1", source_id="edgar-8k")
+        self.assertEqual((len(records), dupes), (2, 0))
+        self.assertNotEqual(records[0]["record_id"],
+                            records[1]["record_id"])
+
+    def test_workflow_maps_contact_secret_not_variable(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))),
+            ".github", "workflows", "pipeline-ingest.yml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(
+            "USER_AGENT_CONTACT: "
+            "${{ secrets.USER_AGENT_CONTACT }}", text)
+        self.assertNotIn("vars.USER_AGENT_CONTACT", text)
 
 
 if __name__ == "__main__":
