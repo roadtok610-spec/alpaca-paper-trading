@@ -1,7 +1,8 @@
-"""Tests for outlet RSS dormant prep (plan Phases 6a/6b, protocol 1-3).
+"""Tests for outlet RSS (plan Phases 6a/6b, protocol 1-3).
 
-CNBC / MarketWatch / Benzinga (6a) and Nasdaq / Investing.com /
-Seeking Alpha (6b) are registered DISABLED. Yahoo Finance and Zacks
+CNBC + Benzinga enabled Dec 26, 2026 shadow-first q30 tick-phase
+(Ben source-expansion ruling via Primary); MarketWatch / Nasdaq /
+Investing.com / Seeking Alpha stay registered DISABLED. Yahoo Finance and Zacks
 (also 6b in the plan) are deliberately NOT registered: Yahoo's feed
 is per-ticker and reported retired (404, Nov 2026), and no clear
 public Zacks feed URL was found -- a guessed URL would be fake
@@ -16,6 +17,7 @@ import copy
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -70,12 +72,18 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.outlets = [s for s in self.registry["sources"]
                         if s["family"] in OUTLET_FAMILIES]
 
-    def test_outlets_registered_disabled(self):
+    def test_outlets_registered_cnbc_benzinga_enabled_q30(self):
         self.assertEqual(sorted(s["id"] for s in self.outlets),
                          sorted(EXPECTED))
         for source in self.outlets:
             family, host, url = EXPECTED[source["id"]]
-            self.assertFalse(source["enabled"])
+            live = source["id"] in ("cnbc-finance",
+                                    "benzinga-top-stories")
+            self.assertEqual(source["enabled"], live, source["id"])
+            if live:
+                self.assertEqual(source["poll_interval_minutes"], 30)
+                self.assertEqual(source["cadence_mode"],
+                                 "tick-phase")
             self.assertEqual(source["family"], family)
             self.assertEqual(source["kind"], "rss")
             self.assertEqual(source["host"], host)
@@ -84,15 +92,17 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertEqual(source["reconciliation"],
                              "statistical-only")
             self.assertEqual(source["terms_status"],
-                             "pending-verification")
+                             "verified" if live
+                             else "pending-verification")
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
-        # EDGAR enabled Dec 25, 2026 shadow-first; outlets
-        # themselves stay disabled (asserted above).
+        # EDGAR Dec 25 + CNBC/Benzinga Dec 26, shadow-first.
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -103,6 +113,7 @@ class OutletRegistryTestCase(unittest.TestCase):
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
                     source["enabled"] = True
+                    source["terms_status"] = "pending-verification"
             with self.assertRaises(RegistryError, msg=outlet_id):
                 validate_registry(bad)
 
@@ -162,6 +173,35 @@ class OutletRegistryTestCase(unittest.TestCase):
             validate_registry(bad)
 
 
+    def test_faster_than_approved_cadence_rejected(self):
+        for outlet_id, interval in (("cnbc-finance", 15),
+                                    ("benzinga-top-stories", 15),
+                                    ("marketwatch-top-stories", 30)):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == outlet_id:
+                    source["poll_interval_minutes"] = interval
+            with self.assertRaises(RegistryError, msg=outlet_id):
+                validate_registry(bad)
+
+    def test_enabled_slow_outlet_needs_tick_phase(self):
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "cnbc-finance":
+                del source["cadence_mode"]
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
+    def test_tick_phase_interval_must_be_tick_multiple(self):
+        for interval in (15, 20, 45.5):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "cnbc-finance":
+                    source["poll_interval_minutes"] = interval
+            with self.assertRaises(RegistryError, msg=str(interval)):
+                validate_registry(bad)
+
+
 class OutletParseTestCase(unittest.TestCase):
     def test_fixture_golden(self):
         result = parse_rss(fixture_bytes("outlet-rss.xml"), "cnbc")
@@ -200,8 +240,11 @@ class OutletRunDispatchTestCase(unittest.TestCase):
                 source["terms_status"] = "verified"
         validate_registry(registry)
         transport = _FixtureTransport(fixture_bytes("outlet-rss.xml"))
-        report = run_ingest(registry=registry, transport=transport,
-                            sleep=lambda _s: None)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            now=datetime(2026, 12, 26, 12, 0,
+                         tzinfo=timezone.utc),
+            sleep=lambda _s: None)
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(report["writes_attempted"], 0)
         self.assertEqual(report["sources"][0]["source"],

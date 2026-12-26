@@ -70,7 +70,9 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         # itself stays disabled (asserted above).
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
 
     def test_feed_url(self):
         self.assertEqual(

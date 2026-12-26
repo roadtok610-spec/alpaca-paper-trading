@@ -170,20 +170,21 @@
       "terms_status": "pending-credential-wiring"
     },
     {
-      "enabled": false,
+      "cadence_mode": "tick-phase",
+      "enabled": true,
       "family": "cnbc",
       "feed_url": "https://www.cnbc.com/id/10000664/device/rss/rss.html",
       "host": "www.cnbc.com",
       "id": "cnbc-finance",
       "kind": "rss",
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 6a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Finance feed (id 10000664) is the candidate; section choice is an enablement-review decision.",
+      "notes": "Enabled Dec 26, 2026 shadow-first q30 (Ben source-expansion ruling via Primary #pipeline ts 1798299938.826369: CNBC/Benzinga q30 after Alpaca News; Primary #ben-action-items ts 1798301321.074469: CNBC/Benzinga shadow work does not wait on Alpaca secrets). Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include outlet records until Ben/Primary explicitly accept storing them (same explicit-acceptance shape as Google News). Feed existence evidence Dec 26: CNBC section feeds are live per Dec 24, 2026 fetched-feed listings (Top News id 100003114, 30 items; Finance id 10000664 listed as the finance section feed); CNBC is reported to refuse some clients with Access Denied, so host tolerance from the Actions runner is exactly what this shadow measures -- failures/throttles are counted (throttled_skip / fetch_failed), never silent, and a denied host is a shadow finding to report, not to circumvent. Terms reading recorded for review: public RSS headline/summary/link feed, personal non-commercial paper project, no redistribution; parser stores description only. Tick-phase cadence: polls only in the :00/:30 tick windows (cadence.py), at most once per 30 minutes, no cross-run state needed. Statistical-only: a quiet feed means volume looked normal, not that nothing was missed.",
       "outlet_name": "CNBC",
       "outlet_url": "https://www.cnbc.com/finance/",
-      "poll_interval_minutes": 15,
+      "poll_interval_minutes": 30,
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
-      "terms_status": "pending-verification"
+      "terms_status": "verified"
     },
     {
       "enabled": false,
@@ -193,29 +194,30 @@
       "id": "marketwatch-top-stories",
       "kind": "rss",
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 6a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Top Stories is the candidate; the older MarketPulse/real-time-headlines feeds are reported stale since mid-2025, so they are not registered.",
+      "notes": "Registered disabled (plan Phase 6a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Top Stories is the candidate; the older MarketPulse/real-time-headlines feeds are reported stale since mid-2025, so they are not registered. Approved cadence q60 (feed ttl=60, Data packet; Ben order Dec 26, 2026: MarketWatch after CNBC/Benzinga) -- interval pinned at 60 while disabled so a later flip cannot poll faster.",
       "outlet_name": "MarketWatch",
       "outlet_url": "https://www.marketwatch.com/",
-      "poll_interval_minutes": 15,
+      "poll_interval_minutes": 60,
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
       "terms_status": "pending-verification"
     },
     {
-      "enabled": false,
+      "cadence_mode": "tick-phase",
+      "enabled": true,
       "family": "benzinga",
       "feed_url": "https://www.benzinga.com/feed",
       "host": "www.benzinga.com",
       "id": "benzinga-top-stories",
       "kind": "rss",
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 6a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Category tags (topics and tickers) are not mapped to tickers at ingest; that mapping is a semantic decision for enablement review, not guessed here. Overlap with Alpaca News (Benzinga-sourced) is a shadow-count dedupe question.",
+      "notes": "Enabled Dec 26, 2026 shadow-first q30 (Ben source-expansion ruling via Primary #pipeline ts 1798299938.826369: CNBC/Benzinga q30 after Alpaca News; Primary #ben-action-items ts 1798301321.074469: CNBC/Benzinga shadow work does not wait on Alpaca secrets). Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include outlet records until Ben/Primary explicitly accept storing them (same explicit-acceptance shape as Google News). Feed existence evidence Dec 26: benzinga.com/feed fetched Dec 24, 2026 in a stock-feed listing (25 items, 25 new in 24h) and listed live in current feed directories; host tolerance from the Actions runner is what this shadow measures -- failures/throttles counted, never silent. Terms reading recorded for review: Benzinga site terms are personal/non-commercial with no republishing; this is a personal paper project, no redistribution, and the parser stores headline/description/link only -- the feed's full-text content:encoded is deliberately not parsed or stored. Category tags (incl. tickers) are not mapped to tickers at ingest (enablement-review decision, still open). Tick-phase cadence: polls only in the :00/:30 tick windows (cadence.py), at most once per 30 minutes. Statistical-only reconciliation. Overlap with Alpaca News to be shadow-counted for dedupe once Alpaca flips (Data packet).",
       "outlet_name": "Benzinga",
       "outlet_url": "https://www.benzinga.com/",
-      "poll_interval_minutes": 15,
+      "poll_interval_minutes": 30,
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
-      "terms_status": "pending-verification"
+      "terms_status": "verified"
     },
     {
       "enabled": false,

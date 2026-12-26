@@ -36,7 +36,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_default_registry_path_exists(self):
         self.assertTrue(os.path.exists(DEFAULT_REGISTRY_PATH))
 
-    def test_enabled_sources_are_google_plus_edgar(self):
+    def test_enabled_sources_are_google_edgar_outlets(self):
         # Google earnings/guidance (Phase 1) + EDGAR 8-K/6-K
         # enabled Dec 25, 2026 shadow-first (Ben's
         # USER_AGENT_CONTACT secret; Primary ts 1798247255.480029).
@@ -44,7 +44,9 @@ class LoadRegistryTestCase(unittest.TestCase):
         enabled = enabled_sources(load_registry())
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
         self.assertEqual(enabled[0]["family"], "google-news")
         self.assertEqual(enabled[0]["query"], "earnings guidance")
 
@@ -59,7 +61,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_disabled_sources_stay_disabled(self):
         disabled = [s for s in load_registry()["sources"]
                     if not s["enabled"]]
-        self.assertEqual(len(disabled), 13)
+        self.assertEqual(len(disabled), 11)
         self.assertEqual(
             sorted(s["id"] for s in disabled),
             sorted([
@@ -70,9 +72,7 @@ class LoadRegistryTestCase(unittest.TestCase):
                 "google-news-crypto",
                 "google-news-offerings-legal",
                 "alpaca-news",
-                "cnbc-finance",
                 "marketwatch-top-stories",
-                "benzinga-top-stories",
                 "nasdaq-original",
                 "investing-stock-market",
                 "seeking-alpha-market-currents",

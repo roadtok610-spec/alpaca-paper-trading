@@ -51,7 +51,9 @@ class FmpDesignNoteTestCase(unittest.TestCase):
         # stays unregistered (asserted above).
         self.assertEqual(enabled,
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
 
 
 if __name__ == "__main__":

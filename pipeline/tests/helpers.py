@@ -1,7 +1,8 @@
 """Shared test helpers.
 
-EDGAR 8-K/6-K are enabled in the shipped registry (Dec 25, 2026,
-shadow-first), but most fixture transports in this suite serve a
+EDGAR 8-K/6-K (Dec 25, 2026) and CNBC/Benzinga q30 (Dec 26,
+2026) are enabled in the shipped registry, shadow-first, but
+most fixture transports in this suite serve a
 single Google News RSS file and no USER_AGENT_CONTACT is set in
 the test environment -- a default-registry run would (correctly)
 fail closed on the EDGAR contact preflight. Tests whose subject
@@ -18,9 +19,9 @@ from pipeline.ingest.registry import load_registry
 
 
 def google_only_registry():
-    """Shipped registry with EDGAR disabled (fixture isolation)."""
+    """Shipped registry, only Google News enabled (isolation)."""
     registry = copy.deepcopy(load_registry())
     for source in registry["sources"]:
-        if source["family"] == "edgar":
+        if source["family"] != "google-news":
             source["enabled"] = False
     return registry
