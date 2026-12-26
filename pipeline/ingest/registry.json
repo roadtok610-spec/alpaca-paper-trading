@@ -154,6 +154,8 @@
       "user_agent_contact_secret_name": "USER_AGENT_CONTACT"
     },
     {
+      "api_key_secret_name": "ALPACA_NEWS_API_KEY_ID",
+      "api_secret_secret_name": "ALPACA_NEWS_API_SECRET_KEY",
       "enabled": false,
       "family": "alpaca-news",
       "host": "data.alpaca.markets",
@@ -161,7 +163,7 @@
       "kind": "alpaca-json",
       "limit": 50,
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 5b, source protocol steps 1-3: register, fixture, parser). Parallel ingest only; the live trading path is untouched. Never polled until Ben enables it AND sets repo secrets whose names are recorded here as api_key_secret_name/api_secret_secret_name (names only, values read from the environment at run time; missing env fails the run closed before any fetch). Article id is the identity; one 50-item page per poll, next_page_token presence surfaced in the report, so reconciliation is enumerable, not deterministic. Known gaps: no crypto coverage, partial analyst-action coverage (DATA.md).",
+      "notes": "Credential wiring Dec 26, 2026 (Ben source-expansion ruling via Primary #pipeline ts 1798299938.826369: Alpaca News q15 first, shadow/dry-run first): secret NAMES pinned here and mapped in pipeline-ingest.yml; values are Ben's Actions secrets (dedicated paper key preferred over the trading key), never in this registry/report. Source stays DISABLED until Ben confirms the secrets are set -- flipping first would fail every q15 tick closed (missing_credentials), including the Dec 26 13:00 MST canary. Flip PR then sets enabled=true and terms_status=verified together (validation rejects either alone). Parallel ingest only; live trading path untouched. Article id is the identity; one 50-item page per poll at q15, next_page_token presence surfaced in the report (a token at q15 means the page window is overflowing -- shadow metric, pagination decision then), reconciliation enumerable not deterministic. Known gaps: no crypto coverage, partial analyst-action coverage (DATA.md).",
       "poll_interval_minutes": 15,
       "rate_limit_per_minute": 4,
       "reconciliation": "enumerable",

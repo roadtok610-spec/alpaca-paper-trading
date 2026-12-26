@@ -20,7 +20,13 @@ name: Pipeline ingest (dormant, dry-run default)
 # gates (mode=write AND the PIPELINE_WRITES_ENABLED repo variable);
 # R2 secrets reach the ingest step only when both gates are on, so
 # dry-run/scheduled ticks never receive write credentials. The
-# variable stays unset except Ben-authorized write windows. EDGAR
+# variable stays unset except Ben-authorized write windows.
+# Alpaca News credential wiring landed Dec 26, 2026 (Ben source
+# expansion via Primary): the two ALPACA_NEWS_* secrets are mapped
+# below in every mode for the coming q15 shadow, but the registry
+# entry stays disabled until Ben confirms the secrets are set and
+# the flip PR enables it -- unset secrets map empty, the disabled
+# source never reads them, and no tick can fail on them yet. EDGAR
 # 8-K/6-K are enabled in the registry (Dec 25, 2026) shadow-first:
 # dry-run ticks (incl. the Cloudflare q15 dispatch) fetch EDGAR and
 # count records, writing nothing; EDGAR records reach R2 only in a
@@ -66,6 +72,17 @@ jobs:
           # fails the run closed before any fetch. Never a
           # variable, never echoed.
           USER_AGENT_CONTACT: ${{ secrets.USER_AGENT_CONTACT }}
+          # Alpaca News read credentials (Ben's secrets, names
+          # pinned in registry.json Dec 26, 2026): mapped in every
+          # mode because q15 shadow dry-run ticks will fetch once
+          # the flip PR enables the source. Until Ben sets them
+          # they map empty and the disabled source never reads
+          # them; after enablement, missing/blank fails the run
+          # closed before any fetch. Dedicated paper key
+          # preferred over the trading key. Never variables,
+          # never echoed.
+          ALPACA_NEWS_API_KEY_ID: ${{ secrets.ALPACA_NEWS_API_KEY_ID }}
+          ALPACA_NEWS_API_SECRET_KEY: ${{ secrets.ALPACA_NEWS_API_SECRET_KEY }}
           # Write credentials only when BOTH gates are on; the
           # truthy set matches main._writes_enabled_from_env.
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}

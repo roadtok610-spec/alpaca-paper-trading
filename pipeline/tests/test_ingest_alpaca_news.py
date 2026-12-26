@@ -1,9 +1,14 @@
-"""Tests for Alpaca News dormant prep (plan Phase 5b, protocol 1-3).
+"""Tests for Alpaca News credential wiring (source expansion, Dec 26).
 
-Alpaca News is registered DISABLED with a fixture-first JSON parser.
-Nothing polls data.alpaca.markets: enabling needs Ben's go-ahead plus
-repo-secret NAMES in the registry (values never in code/registry),
-and the run fails closed before any fetch if the named environment
+Ben ruled Dec 26, 2026 (via Primary #pipeline ts 1798299938.826369)
+to add ingest sources, Alpaca News q15 first, shadow/dry-run first.
+This PR names the two repo secrets Ben will set and wires them into
+the ingest workflow, but the source stays DISABLED: flipping it on
+before the secrets exist would fail every q15 tick closed
+(missing_credentials), including the Dec 26 13:00 MST canary. The
+flip (enabled + terms_status verified) is the next PR, after Ben
+confirms the secrets are set. Values never live in code/registry;
+the run fails closed before any fetch if the named environment
 variables are absent. Fixture is synthetic, never captured live.
 """
 import copy
@@ -49,9 +54,17 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         self.assertEqual(source["host"], "data.alpaca.markets")
         self.assertEqual(source["terms_status"],
                          "pending-credential-wiring")
-        # No secret names (and certainly no values) while disabled.
-        self.assertNotIn("api_key_secret_name", source)
-        self.assertNotIn("api_secret_secret_name", source)
+        # Secret NAMES pinned (Dec 26 wiring); values are Ben's
+        # Actions secrets, never in the registry. Disabled until
+        # Ben sets them and the flip PR lands.
+        self.assertEqual(source["api_key_secret_name"],
+                         "ALPACA_NEWS_API_KEY_ID")
+        self.assertEqual(source["api_secret_secret_name"],
+                         "ALPACA_NEWS_API_SECRET_KEY")
+        self.assertNotIn("api_key", source)
+        self.assertNotIn("api_secret", source)
+        self.assertEqual(source["poll_interval_minutes"], 15)
+        self.assertEqual(source["limit"], 50)
         enabled = enabled_sources(self.registry)
         # EDGAR enabled Dec 25, 2026 shadow-first; Alpaca News
         # itself stays disabled (asserted above).
@@ -70,8 +83,74 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         for source in bad["sources"]:
             if source["id"] == "alpaca-news":
                 source["enabled"] = True
+                source["terms_status"] = "verified"
+                del source["api_key_secret_name"]
+                del source["api_secret_secret_name"]
         with self.assertRaises(RegistryError):
             validate_registry(bad)
+
+    def test_enabling_before_terms_verified_rejected(self):
+        # Names alone do not enable: the flip PR must also record
+        # the terms check as verified, mirroring EDGAR/outlet RSS.
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "alpaca-news":
+                source["enabled"] = True
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
+    def test_secret_name_trailing_junk_rejected(self):
+        # Fullmatch, not prefix match (#279 carried nit): a name
+        # with trailing lowercase/punctuation is a pasted value
+        # shape and must not validate, enabled or not.
+        for field, value in (
+                ("api_key_secret_name", "ALPACA_NEWS_API_KEY_IDx"),
+                ("api_secret_secret_name", "ALPACA_NEWS_API_SECRET_KEY-1")):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "alpaca-news":
+                    source[field] = value
+            with self.assertRaises(RegistryError, msg=value):
+                validate_registry(bad)
+
+    def test_literal_credential_fields_rejected(self):
+        for field in ("api_key", "api_secret"):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "alpaca-news":
+                    source[field] = "pasted-value"
+            with self.assertRaises(RegistryError, msg=field):
+                validate_registry(bad)
+
+    def test_host_kind_cadence_pinned(self):
+        for field, value in (("host", "example.invalid"),
+                             ("kind", "rss"),
+                             ("poll_interval_minutes", 5)):
+            bad = copy.deepcopy(self.registry)
+            for source in bad["sources"]:
+                if source["id"] == "alpaca-news":
+                    source[field] = value
+            with self.assertRaises(RegistryError, msg=field):
+                validate_registry(bad)
+
+    def test_workflow_maps_named_secrets(self):
+        # The workflow env names must match the registry names
+        # exactly, or Ben sets secrets nothing reads. Mapped in
+        # every mode (shadow dry-run ticks fetch once enabled);
+        # unset secrets map empty and the disabled source never
+        # reads them.
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))),
+            ".github", "workflows", "pipeline-ingest.yml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn(
+            "ALPACA_NEWS_API_KEY_ID: "
+            "${{ secrets.ALPACA_NEWS_API_KEY_ID }}", text)
+        self.assertIn(
+            "ALPACA_NEWS_API_SECRET_KEY: "
+            "${{ secrets.ALPACA_NEWS_API_SECRET_KEY }}", text)
 
     def test_secret_value_instead_of_name_rejected(self):
         # A pasted credential value must not validate as a "name":
@@ -80,6 +159,7 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         for source in bad["sources"]:
             if source["id"] == "alpaca-news":
                 source["enabled"] = True
+                source["terms_status"] = "verified"
                 source["api_key_secret_name"] = "PKnot-a-name"
                 source["api_secret_secret_name"] = "ALPACA_SECRET"
         with self.assertRaises(RegistryError):
@@ -137,6 +217,30 @@ class ParseAlpacaNewsTestCase(unittest.TestCase):
         self.assertEqual(result.records, [])
         self.assertEqual(result.failures[0]["field"], "id")
 
+    def test_nonpositive_id_is_terminal_failure(self):
+        # #279 carried nit: negative/zero ids are not identities.
+        for bad_id in (-5, 0, "0"):
+            body = json.dumps({"news": [{
+                "id": bad_id, "headline": "Bad id",
+                "url": "https://example.invalid/x",
+                "created_at": "2026-12-22T06:15:00Z",
+            }]}).encode()
+            result = parse_alpaca_news(body)
+            self.assertEqual(result.records, [], msg=repr(bad_id))
+            self.assertEqual(result.failures[0]["field"], "id")
+
+    def test_missing_created_at_is_terminal_failure(self):
+        # #279 carried nit: no timestamp, no record -- a dateless
+        # article cannot be freshness-ranked or deduped by window.
+        body = json.dumps({"news": [{
+            "id": 123, "headline": "No date",
+            "url": "https://example.invalid/x",
+        }]}).encode()
+        result = parse_alpaca_news(body)
+        self.assertEqual(result.records, [])
+        self.assertEqual(result.failures[0]["field"], "created_at")
+        self.assertTrue(result.failures[0]["terminal"])
+
     def test_tickers_reach_normalized_record(self):
         parsed = parse_alpaca_news(fixture_bytes("alpaca-news.json"))
         records, dupes, _h, _f = apply_observations(
@@ -164,6 +268,7 @@ def _enabled_registry():
     for source in registry["sources"]:
         source["enabled"] = source["id"] == "alpaca-news"
         if source["id"] == "alpaca-news":
+            source["terms_status"] = "verified"
             source["api_key_secret_name"] = "TEST_ALPACA_KEY_ID"
             source["api_secret_secret_name"] = "TEST_ALPACA_SECRET"
     validate_registry(registry)
