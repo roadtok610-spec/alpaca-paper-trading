@@ -529,7 +529,17 @@ terms reading).
   Actions wiring PR supplies a no-follow transport plus dispatch
   inputs); dry-run/null writer by default, `dry_run=True` refuses
   a writing writer before any fetch, and `dry_run=False` is
-  refused unless a real R2 writer is supplied.
+  refused unless a real R2 writer is supplied. EDGAR filing-index
+  survivors (canonical URL `.../<accession>-index.htm`) fetch the
+  complete-submission `.txt` for the same accession instead and
+  extract the primary document (8-K/6-K) plus EX-99.1/EX-99
+  exhibit from its SGML `<DOCUMENT>` sections into one body
+  (provenance `edgar_documents:` line) — the index page itself is
+  never stored (cycle-1 blocker, Dec 25, 2026); no primary/exhibit
+  section is counted `edgar_no_primary_document`, and a missing
+  `USER_AGENT_CONTACT` fails EDGAR survivors closed counted
+  `edgar_contact_missing` before any fetch (SEC fair access;
+  contact sent only to sec.gov, never stored).
 - `gnews_decoder.py` — Google News URL decoder (PR #306, merged
   Dec 24, 2026). Every Google News survivor URL is an opaque
   `news.google.com/rss/articles/...` redirect token with no

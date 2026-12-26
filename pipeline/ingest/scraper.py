@@ -86,6 +86,30 @@ sequential with 429 backoff (5s, then 10s) and a 5s floor
 between successive survivors' decode starts; decoder requests
 are not paced by any publisher's robots Crawl-delay, which
 applies only at the resolved publisher origin, after decode.
+
+EDGAR filing-index survivors (Dec 25, 2026 cycle-1 blocker): an
+EDGAR record's canonical URL is the SEC filing-index page, and
+extracting it stored the index itself -- primary document and
+EX-99.1 exhibit never read, EDGAR curation yield zero. A
+survivor URL matching the filing-index shape
+(``/Archives/edgar/data/<cik>/<accession>/<accession>-index.htm``)
+therefore fetches the complete-submission ``.txt`` for the same
+accession instead (one robots-checked fetch, same redirect
+rules; sec.gov robots allows ``/Archives/edgar/data``) and
+extracts the primary document (8-K/8-K/A/6-K/6-K/A) plus the
+EX-99.1/EX-99 exhibit from its SGML ``<DOCUMENT>`` sections,
+concatenated under per-document headers in one stored body.
+XBRL/graphic/other exhibit sections are never extracted. A
+submission with no primary/exhibit section is a counted
+``edgar_no_primary_document`` failure -- the index page is
+never stored as a body. SEC fair access requires a declared
+contact: the caller threads ``user_agent_contact`` (the
+USER_AGENT_CONTACT Actions secret, same value ingest uses),
+sent only to sec.gov hosts and never stored in the body or
+report; an EDGAR-index survivor without a usable contact
+fails closed counted ``edgar_contact_missing`` before any
+fetch, mirroring ingest. A direct sec.gov document URL (not
+an index page) scrapes normally.
 """
 import ipaddress
 import json
@@ -137,6 +161,94 @@ def body_key(date_str, article_id):
             "article_id %r is not well-formed; refusing rather than "
             "sanitising it into a different ID" % (article_id,))
     return "bodies/%s/%s.txt" % (date_str, article_id)
+
+
+# --- EDGAR filing-index resolution ----------------------------------
+#
+# Shape probed live Dec 25, 2026 against a real accession's
+# complete submission: <SEC-DOCUMENT> header, then per-document
+# <DOCUMENT> sections carrying <TYPE>, <SEQUENCE>, <FILENAME>,
+# optional <DESCRIPTION>, and <TEXT>...</TEXT> (HTML, often
+# XBRL-wrapped, or plain text). Document TYPE is authoritative
+# for primary vs exhibit -- filename heuristics are not.
+
+_EDGAR_INDEX_RE = re.compile(
+    r"^/Archives/edgar/data/\d+/\d+/"
+    r"(\d{10}-\d{2}-\d{6})-index\.html?$")
+_EDGAR_PRIMARY_TYPES = frozenset({"8-K", "8-K/A", "6-K", "6-K/A"})
+_EDGAR_EXHIBIT_TYPES = frozenset({"EX-99.1", "EX-99"})
+_EDGAR_DOCUMENT_RE = re.compile(
+    r"<DOCUMENT>\s*"
+    r"<TYPE>([^<\n]+)\n"
+    r"(?:<SEQUENCE>[^<\n]*\n)?"
+    r"(?:<FILENAME>([^<\n]*)\n)?"
+    r"(?:<DESCRIPTION>[^<\n]*\n)?"
+    r"<TEXT>(.*?)</TEXT>\s*</DOCUMENT>",
+    re.IGNORECASE | re.DOTALL)
+
+
+def edgar_submission_url(url):
+    """Complete-submission .txt URL for a filing-index URL, else
+    None. Pure URL-shape match on sec.gov hosts only; the
+    accession in the filename must be the one the directory
+    names, so a lookalike path never rewrites."""
+    try:
+        parts = urllib.parse.urlparse(url)
+    except (TypeError, ValueError):
+        return None
+    if parts.hostname not in ("www.sec.gov", "sec.gov"):
+        return None
+    match = _EDGAR_INDEX_RE.match(parts.path or "")
+    if not match:
+        return None
+    accession = match.group(1)
+    directory = parts.path.rsplit("/", 1)[0]
+    if directory.rsplit("/", 1)[-1] != accession.replace("-", ""):
+        return None
+    return urllib.parse.urlunparse(
+        (parts.scheme, parts.netloc,
+         "%s/%s.txt" % (directory, accession), "", "", ""))
+
+
+def _edgar_section_text(raw):
+    """Extracted text of one DOCUMENT section's <TEXT> payload:
+    HTML (incl. XBRL-wrapped) through the normal extractor,
+    plain text as-is with SGML tags dropped."""
+    text = (raw or "").strip()
+    lowered = text.lower()
+    if "<html" in lowered or "<body" in lowered \
+            or "<div" in lowered or "<p>" in lowered \
+            or "<p " in lowered or "<table" in lowered:
+        extracted, _method, _free = _extract(text)
+        return extracted
+    text = re.sub(r"</?[A-Za-z][^>]*>", " ", text)
+    lines = [re.sub(r"\s+", " ", line).strip()
+             for line in text.splitlines()]
+    return "\n\n".join(line for line in lines if line)
+
+
+def parse_edgar_submission(text):
+    """Primary + EX-99.1/EX-99 sections of a complete submission.
+
+    Returns [{type, filename, text}] in filing order (primary
+    first as filed, exhibit after), extracted; sections whose
+    extraction is empty are dropped here and the caller counts
+    the outcome. Other document types (XBRL EX-101.*, graphics,
+    other exhibits) are never returned."""
+    documents = []
+    for match in _EDGAR_DOCUMENT_RE.finditer(text or ""):
+        doc_type = match.group(1).strip().upper()
+        if doc_type not in _EDGAR_PRIMARY_TYPES \
+                and doc_type not in _EDGAR_EXHIBIT_TYPES:
+            continue
+        filename = (match.group(2) or "").strip()
+        extracted = _edgar_section_text(match.group(3))
+        if not extracted:
+            continue
+        documents.append({"type": doc_type,
+                          "filename": filename,
+                          "text": extracted})
+    return documents
 
 
 # --- robots.txt -----------------------------------------------------
@@ -558,7 +670,16 @@ def scrape_budget(caps):
 
 class _Scraper:
     def __init__(self, transport, writer, *, now, timeout,
-                 sleep=time.sleep, clock=time.monotonic):
+                 sleep=time.sleep, clock=time.monotonic,
+                 user_agent_contact=None):
+        contact = (user_agent_contact or "").strip() \
+            if isinstance(user_agent_contact, str) else ""
+        # A contact with CR/LF could inject headers; treat it as
+        # absent so EDGAR survivors fail closed counted, exactly
+        # like ingest's missing-contact refusal.
+        self.user_agent_contact = contact \
+            if contact and "\r" not in contact \
+            and "\n" not in contact else None
         self.transport = transport
         self.writer = writer
         self.now = now
@@ -578,7 +699,15 @@ class _Scraper:
         self._last_decode_started_at = None  # monotonic time
 
     def _get(self, url):
-        headers = {"User-Agent": USER_AGENT,
+        user_agent = USER_AGENT
+        host = urllib.parse.urlparse(url).hostname or ""
+        if self.user_agent_contact and (
+                host == "sec.gov" or host.endswith(".sec.gov")):
+            # SEC fair access: declared contact, sec.gov only,
+            # never stored in a body or report.
+            user_agent = "%s %s" % (USER_AGENT,
+                                    self.user_agent_contact)
+        headers = {"User-Agent": user_agent,
                    "Accept": "text/html,application/xhtml+xml"}
         return self.transport.get(url, headers, self.timeout)
 
@@ -697,6 +826,15 @@ class _Scraper:
             result["decoded_url"] = resolved
             result["decode_reason"] = None
             current = resolved
+        submission_url = edgar_submission_url(current)
+        if submission_url is not None:
+            if not self.user_agent_contact:
+                result["reason"] = "edgar_contact_missing"
+                return result
+            # Fetch the complete submission, never the index
+            # page; _finish extracts primary + EX-99.1 sections.
+            result["edgar_submission_url"] = submission_url
+            current = submission_url
         for _hop in range(MAX_REDIRECTS + 1):
             result["final_url"] = current
             rules = self._robots_for(current)
@@ -785,7 +923,8 @@ class _Scraper:
         content_type = (_header(headers, "content-type") or "") \
             .split(";")[0].strip().lower()
         if content_type and content_type not in (
-                "text/html", "application/xhtml+xml", "text/plain"):
+                "text/html", "application/xhtml+xml", "text/plain") \
+                and not result.get("edgar_submission_url"):
             result["reason"] = "unsupported_content_type"
             result["content_type"] = content_type
             return result
@@ -803,7 +942,23 @@ class _Scraper:
             html_text = body_bytes.decode(charset, errors="replace")
         except LookupError:
             html_text = body_bytes.decode("utf-8", errors="replace")
-        if content_type == "text/plain":
+        edgar_documents = None
+        if result.get("edgar_submission_url"):
+            documents = parse_edgar_submission(html_text)
+            if not documents:
+                result["reason"] = "edgar_no_primary_document"
+                return result
+            edgar_documents = [
+                {"type": doc["type"], "filename": doc["filename"]}
+                for doc in documents]
+            text = "\n\n".join(
+                "[%s %s]\n%s" % (doc["type"],
+                                  doc["filename"] or "(unnamed)",
+                                  doc["text"])
+                for doc in documents)
+            method = "edgar_submission"
+            paywalled = False
+        elif content_type == "text/plain":
             text, method = html_text.strip(), "plain_text"
             paywalled = False
         else:
@@ -817,6 +972,11 @@ class _Scraper:
         fetched_at = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         key = body_key(self.now.strftime("%Y-%m-%d"),
                        result["article_id"])
+        edgar_line = ""
+        if edgar_documents:
+            edgar_line = "edgar_documents: %s\n" % "; ".join(
+                "%s %s" % (doc["type"], doc["filename"] or "(unnamed)")
+                for doc in edgar_documents)
         decoded_line = ""
         if result.get("decoded_url"):
             # Provenance carries both URLs: source_url is the
@@ -825,7 +985,7 @@ class _Scraper:
         template = (
             "article_id: %s\n"
             "source_url: %s\n"
-            + decoded_line +
+            + decoded_line + edgar_line +
             "final_url: %s\n"
             "outlet: %s\n"
             "fetched_at: %s\n"
@@ -845,6 +1005,8 @@ class _Scraper:
                       size=put["size"], extracted_chars=len(text),
                       extraction=method, fetched_at=fetched_at,
                       extractor=EXTRACTOR_VERSION)
+        if edgar_documents:
+            result["edgar_documents"] = edgar_documents
         return result
 
 
@@ -863,7 +1025,8 @@ def _header(headers, name):
 
 def scrape_survivors(survivors, transport, writer=None, *,
                      dry_run=True, now=None, timeout=10,
-                     sleep=time.sleep, clock=time.monotonic):
+                     sleep=time.sleep, clock=time.monotonic,
+                     user_agent_contact=None):
     """Scrape headline survivors; return the counted report.
 
     ``survivors`` are normalized-record-shaped dicts (article_id or
@@ -914,7 +1077,8 @@ def scrape_survivors(survivors, transport, writer=None, *,
 
     budget = scrape_budget(writer.caps)
     scraper = _Scraper(transport, writer, now=now, timeout=timeout,
-                       sleep=sleep, clock=clock)
+                       sleep=sleep, clock=clock,
+                       user_agent_contact=user_agent_contact)
     results = []
     scraped_so_far = 0
     caps_exhausted = False

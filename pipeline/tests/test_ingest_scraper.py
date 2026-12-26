@@ -35,9 +35,11 @@ class FakeTransport:
         self.post_routes = post_routes or {}
         self.requested = []
         self.posted = []
+        self.request_headers = []
 
     def get(self, url, headers, timeout):
         self.requested.append(url)
+        self.request_headers.append((url, dict(headers)))
         assert headers["User-Agent"].startswith(
             "alpaca-paper-trading-news-ingest/")
         route = self.routes.get(url)
@@ -879,3 +881,170 @@ class GoogleNewsDecodeTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EdgarSubmissionTestCase(unittest.TestCase):
+    """EDGAR filing-index survivors (cycle-1 blocker, Dec 25 2026):
+    the stored body was the SEC filing-INDEX page, so EDGAR yield
+    was zero. The scraper must fetch the complete-submission .txt
+    for the same accession and extract the primary document
+    (8-K/6-K) plus the EX-99.1 earnings exhibit from its SGML
+    <DOCUMENT> sections -- never store the index page.
+
+    Fixture shape is from a live probe Dec 25 2026 of a real
+    accession's complete submission (SEC-DOCUMENT / SEC-HEADER /
+    DOCUMENT+TYPE+SEQUENCE+FILENAME+DESCRIPTION+TEXT, primary
+    TYPE 8-K then TYPE EX-99.1, XBRL exhibit sections after);
+    the filing text here is synthetic.
+    """
+
+    INDEX_URL = ("https://www.sec.gov/Archives/edgar/data/723125/"
+                 "000072312526000042/"
+                 "0000723125-26-000042-index.htm")
+    TXT_URL = ("https://www.sec.gov/Archives/edgar/data/723125/"
+               "000072312526000042/0000723125-26-000042.txt")
+    CONTACT = "Test Contact test@example.invalid"
+
+    def submission(self, primary_type="8-K", exhibit_type="EX-99.1"):
+        primary = " ".join(["primaryitem"] * 40)
+        exhibit = " ".join(["guidance"] * 40)
+        return (
+            "<SEC-DOCUMENT>0000723125-26-000042.txt : 20261217\n"
+            "<SEC-HEADER>header junk accession</SEC-HEADER>\n"
+            "<DOCUMENT>\n<TYPE>%s\n<SEQUENCE>1\n"
+            "<FILENAME>primary.htm\n<DESCRIPTION>%s\n<TEXT>\n"
+            "<html><body><div><p>Item 2.02 %s</p></div></body>"
+            "</html>\n</TEXT>\n</DOCUMENT>\n"
+            "<DOCUMENT>\n<TYPE>%s\n<SEQUENCE>2\n"
+            "<FILENAME>ex991.htm\n<DESCRIPTION>EX-99.1 RELEASE\n"
+            "<TEXT>\n<html><body><div><p>Q4 EPS %s</p></div>"
+            "</body></html>\n</TEXT>\n</DOCUMENT>\n"
+            "<DOCUMENT>\n<TYPE>EX-101.INS\n<SEQUENCE>3\n"
+            "<FILENAME>xbrl.xml\n<TEXT><xbrl>junkxbrl</xbrl>"
+            "</TEXT>\n</DOCUMENT>\n"
+            % (primary_type, primary_type, primary,
+               exhibit_type, exhibit))
+
+    def routes(self, body):
+        return {
+            "https://www.sec.gov/robots.txt": (
+                200, {}, "User-agent: *\nAllow: /Archives/edgar/data\n"),
+            self.TXT_URL: (200, {"Content-Type": "text/plain"}, body),
+            self.INDEX_URL: (200, {"Content-Type": "text/html"},
+                             "<html><body><p>filing index page "
+                             + LONG + "</p></body></html>"),
+        }
+
+    def scrape(self, routes, url=None, contact=CONTACT):
+        transport = FakeTransport(routes)
+        writer = RecordingNullWriter()
+        report = scrape_survivors(
+            [survivor(url=url or self.INDEX_URL, outlet="ACME CORP")],
+            transport, writer=writer, now=NOW,
+            user_agent_contact=contact)
+        return transport, writer, report
+
+    def test_index_survivor_extracts_primary_and_exhibit(self):
+        transport, writer, report = self.scrape(
+            self.routes(self.submission()))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(entry["final_url"], self.TXT_URL)
+        self.assertEqual(entry["extraction"], "edgar_submission")
+        self.assertEqual(
+            [(d["type"], d["filename"])
+             for d in entry["edgar_documents"]],
+            [("8-K", "primary.htm"), ("EX-99.1", "ex991.htm")])
+        # The index page itself is never fetched as the body.
+        self.assertNotIn(self.INDEX_URL, transport.requested)
+        self.assertIn(self.TXT_URL, transport.requested)
+        stored = list(writer.bodies.values())[0]
+        self.assertIn("Item 2.02", stored)
+        self.assertIn("Q4 EPS", stored)
+        self.assertNotIn("filing index page", stored)
+        self.assertNotIn("junkxbrl", stored)
+        self.assertIn("edgar_documents: 8-K primary.htm; "
+                      "EX-99.1 ex991.htm", stored)
+        self.assertIn("source_url: " + self.INDEX_URL, stored)
+
+    def test_sec_fetch_declares_contact_and_never_stores_it(self):
+        transport, writer, report = self.scrape(
+            self.routes(self.submission()))
+        sec_uas = [h["User-Agent"] for url, h
+                   in transport.request_headers
+                   if "sec.gov" in url]
+        self.assertTrue(sec_uas)
+        for ua in sec_uas:
+            self.assertIn(self.CONTACT, ua)
+        self.assertNotIn(self.CONTACT,
+                         list(writer.bodies.values())[0])
+        self.assertNotIn(self.CONTACT, repr(report))
+
+    def test_missing_contact_fails_closed_unfetched(self):
+        for contact in (None, "", "  ", "x\r\nInjected: y"):
+            transport, writer, report = self.scrape(
+                self.routes(self.submission()), contact=contact)
+            entry = report["results"][0]
+            self.assertEqual(entry["status"], "failed", entry)
+            self.assertEqual(entry["reason"], "edgar_contact_missing")
+            self.assertEqual(transport.requested, [])
+            self.assertEqual(writer.would_be, [])
+
+    def test_no_primary_or_exhibit_is_counted_never_index(self):
+        body = ("<DOCUMENT>\n<TYPE>EX-10.1\n<SEQUENCE>1\n"
+                "<FILENAME>contract.htm\n<TEXT><html><body><p>"
+                + LONG + "</p></body></html></TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "failed", entry)
+        self.assertEqual(entry["reason"],
+                         "edgar_no_primary_document")
+        self.assertEqual(writer.would_be, [])
+
+    def test_6k_primary_and_unnumbered_ex99(self):
+        transport, writer, report = self.scrape(self.routes(
+            self.submission(primary_type="6-K",
+                            exhibit_type="EX-99")))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual([d["type"] for d in entry["edgar_documents"]],
+                         ["6-K", "EX-99"])
+
+    def test_plain_text_primary_document(self):
+        body = ("<DOCUMENT>\n<TYPE>8-K\n<SEQUENCE>1\n"
+                "<FILENAME>primary.txt\n<TEXT>\nItem 1.01 "
+                + " ".join(["agreement"] * 40)
+                + "\n</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertIn("Item 1.01",
+                      list(writer.bodies.values())[0])
+
+    def test_direct_sec_document_url_scrapes_normally(self):
+        url = ("https://www.sec.gov/Archives/edgar/data/723125/"
+               "000072312526000042/ex991.htm")
+        routes = {
+            "https://www.sec.gov/robots.txt": (
+                200, {}, "User-agent: *\nAllow: /\n"),
+            url: (200, {"Content-Type": "text/html"}, ARTICLE_HTML),
+        }
+        transport, writer, report = self.scrape(routes, url=url)
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(entry["final_url"], url)
+        self.assertNotIn("edgar_documents", entry)
+
+    def test_lookalike_index_url_not_rewritten(self):
+        # Accession in filename != accession directory, and a
+        # non-sec.gov host with an index-shaped path: neither
+        # rewrites to a submission fetch.
+        from pipeline.ingest.scraper import edgar_submission_url
+        self.assertIsNone(edgar_submission_url(
+            "https://www.sec.gov/Archives/edgar/data/723125/"
+            "000072312526000099/0000723125-26-000042-index.htm"))
+        self.assertIsNone(edgar_submission_url(
+            "https://example.com/Archives/edgar/data/723125/"
+            "000072312526000042/0000723125-26-000042-index.htm"))
+        self.assertEqual(edgar_submission_url(self.INDEX_URL),
+                         self.TXT_URL)
