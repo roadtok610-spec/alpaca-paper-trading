@@ -20,7 +20,11 @@ name: Pipeline ingest (dormant, dry-run default)
 # gates (mode=write AND the PIPELINE_WRITES_ENABLED repo variable);
 # R2 secrets reach the ingest step only when both gates are on, so
 # dry-run/scheduled ticks never receive write credentials. The
-# variable stays unset until Ben's Phase 3 canary go-ahead. The
+# variable stays unset except Ben-authorized write windows. EDGAR
+# 8-K/6-K are enabled in the registry (Dec 25, 2026) shadow-first:
+# dry-run ticks (incl. the Cloudflare q15 dispatch) fetch EDGAR and
+# count records, writing nothing; EDGAR records reach R2 only in a
+# Ben-authorized mode=write window like every other source.
 # dormancy test pins this file dispatch-only. See pipeline/README.md.
 "on":
   workflow_dispatch:
@@ -55,6 +59,13 @@ jobs:
         env:
           INGEST_MODE: ${{ inputs.mode || 'dry-run' }}
           PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
+          # EDGAR fair-access contact (Ben's secret, added Dec 25,
+          # 2026): mapped in every mode because dry-run shadow
+          # ticks fetch EDGAR too. It is a contact string for the
+          # SEC User-Agent header, not a write credential; unset
+          # fails the run closed before any fetch. Never a
+          # variable, never echoed.
+          USER_AGENT_CONTACT: ${{ secrets.USER_AGENT_CONTACT }}
           # Write credentials only when BOTH gates are on; the
           # truthy set matches main._writes_enabled_from_env.
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}

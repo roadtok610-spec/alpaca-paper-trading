@@ -1,11 +1,16 @@
-"""SEC EDGAR latest-filings Atom parsing (dormant prep, Phase 5a).
+"""SEC EDGAR latest-filings Atom parsing (Phase 5a).
 
-Registered disabled in registry.json; nothing polls SEC until Ben
-enables it and a declared User-Agent contact exists (SEC fair
-access: name + contact email, at most 10 requests/second — our
-registry rate is far below that). Fixture-first per the source
-introduction protocol: parser + synthetic fixture land before any
-live poll, shadow-counting comes later in dry runs.
+Enabled in registry.json Dec 25, 2026, shadow-first: Ben supplied
+the USER_AGENT_CONTACT Actions secret and Primary ruled EDGAR
+enablement first (ts 1798243826.253749 + 1798247255.480029), so
+dry-run ticks at the approved q15 cadence fetch and count EDGAR
+8-K/6-K while writes stay behind the separate
+PIPELINE_WRITES_ENABLED gate. SEC fair access: declared User-Agent
+contact (threaded by run.py from the environment under the
+registry secret name; missing/blank fails closed before any
+fetch), at most 10 requests/second — the registry rate
+(4/minute, per-host spacing) is far below that. The parser and
+synthetic fixture landed dormant in PR #278 before any live poll.
 
 Identity: the accession number is the source-native ID — a filing
 is unique by accession, so dedupe/version linking key on it, not on

@@ -45,6 +45,7 @@ from pipeline.ingest.registry import (  # noqa: E402
 )
 from pipeline.ingest.run import run_ingest  # noqa: E402
 from pipeline.mock_r2 import MockR2  # noqa: E402
+from pipeline.tests.helpers import google_only_registry  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "fixtures")
@@ -71,7 +72,7 @@ class StatusTransport(Transport):
 
 
 def slow_registry(interval_minutes=1440):
-    registry = load_registry()
+    registry = google_only_registry()
     for entry in registry["sources"]:
         if entry["id"] == SOURCE_ID:
             entry["poll_interval_minutes"] = interval_minutes
@@ -296,7 +297,8 @@ class CadenceEnforcementTestCase(unittest.TestCase):
         # The one enabled source polls at the tick cadence (15 min);
         # with no state supplied its behaviour is unchanged.
         transport = StatusTransport()
-        report = run(registry=load_registry(), transport=transport)
+        report = run(registry=google_only_registry(),
+                     transport=transport)
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(len(transport.calls), 1)
         self.assertNotIn("skipped_cadence", report["sources"][0])

@@ -291,13 +291,50 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         if kill_switch.kill_switch_tripped():
             raise _RunFailed("kill_switch_tripped",
                              "kill-switch flag is tripped or unreadable")
+        # EDGAR fair-access preflight, after the kill-switch
+        # check (emergency stop keeps priority) and BEFORE any
+        # fetch (not just before the EDGAR fetch): an enabled EDGAR source with a
+        # missing/blank/malformed User-Agent contact fails the
+        # whole run closed with zero fetches, so a shadow/write
+        # tick can never half-run on Google alone and look like
+        # EDGAR coverage. The value comes from the environment
+        # under the secret NAME in the registry (Ben's
+        # USER_AGENT_CONTACT Actions secret, mapped by the
+        # workflow); it is threaded into the fetch User-Agent
+        # header only and never enters the report/manifest.
+        edgar_headers = {}
+        for entry in enabled:
+            if entry["family"] != "edgar":
+                continue
+            secret_name = entry.get(
+                "user_agent_contact_secret_name") or ""
+            contact = (environ.get(secret_name) or "").strip()
+            if not contact or "\r" in contact or "\n" in contact:
+                raise _RunFailed(
+                    "missing_user_agent_contact",
+                    "edgar env %s not set or malformed; refusing "
+                    "to poll SEC without a declared User-Agent "
+                    "contact (fair access)"
+                    % (secret_name or "?"))
+            edgar_headers[entry["id"]] = {
+                "User-Agent": (
+                    "alpaca-paper-trading-news-ingest/1.0 (%s)"
+                    % contact),
+                "Accept": "application/atom+xml, application/xml, "
+                          "text/xml",
+            }
         writer = make_writer(
             mode, writes_enabled, caps=caps, environ=environ,
             transport=r2_transport, clock=r2_clock)
         prior_by_id = {}
         all_raw = []
         all_normalized = []
-        last_fetch_at = None
+        # Rate limits are per host (the registry host is the
+        # rate-limit key): spacing is measured from the last
+        # fetch to the SAME host, so Google -> EDGAR 8-K does not
+        # sleep, while EDGAR 8-K -> 6-K waits the full registry
+        # interval (15s at 4/minute, far inside SEC fair access).
+        last_fetch_at_by_host = {}
         for entry in enabled:
             guard.check()
             reason_skip = skip_reason(entry, cadence_state, now)
@@ -331,7 +368,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 })
                 continue
             url = feed_url(entry)
-            extra_headers = None
+            extra_headers = edgar_headers.get(entry["id"])
             if entry["family"] == "alpaca-news":
                 # Auth values come from the environment under the
                 # secret NAMES in the registry (Ben sets the repo
@@ -355,6 +392,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
+            last_fetch_at = last_fetch_at_by_host.get(entry["host"])
             if last_fetch_at is not None:
                 elapsed = time.monotonic() - last_fetch_at
                 if elapsed < interval:
@@ -395,7 +433,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     # cadence attempt above still counts (429
                     # backoff for slow sources); for the q15
                     # source the next tick is the retry.
-                    last_fetch_at = time.monotonic()
+                    last_fetch_at_by_host[entry["host"]] = time.monotonic()
                     throttled_sources.append(entry["id"])
                     sources_report.append({
                         "source": entry["id"],
@@ -412,7 +450,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         "throttle_reason": exc.reason,
                     })
                     continue
-                last_fetch_at = time.monotonic()
+                last_fetch_at_by_host[entry["host"]] = time.monotonic()
                 update_conditional_state(conditional_state, url, result)
                 if result.not_modified:
                     if cadence_state is not None:

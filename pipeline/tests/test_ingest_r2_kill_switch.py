@@ -19,8 +19,8 @@ from pipeline.ingest.caps import (  # noqa: E402
     CounterUnavailable,
 )
 from pipeline.ingest.fetcher import Transport  # noqa: E402
-from pipeline.ingest.registry import load_registry  # noqa: E402
 from pipeline.ingest.run import run_ingest  # noqa: E402
+from pipeline.tests.helpers import google_only_registry  # noqa: E402
 from pipeline.ingest.writer import (  # noqa: E402
     KILL_SWITCH_KEY,
     MAX_KILL_SWITCH_BYTES,
@@ -238,7 +238,7 @@ class GuardFactoryTestCase(unittest.TestCase):
 class ProductionWiringTestCase(unittest.TestCase):
     def run_production(self, r2_transport, **kwargs):
         feed = FixtureTransport()
-        kwargs.setdefault("registry", load_registry())
+        kwargs.setdefault("registry", google_only_registry())
         kwargs.setdefault("transport", feed)
         kwargs.setdefault("now", NOW)
         kwargs.setdefault("run_id", "kill-switch-test")

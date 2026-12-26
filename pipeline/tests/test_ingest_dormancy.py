@@ -93,13 +93,26 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         text = read_workflow()
         # The analytics token never belongs in ingest at all.
         self.assertNotIn("CLOUDFLARE_API_TOKEN", text)
-        # Every secrets.* reference must be on a line gated by
-        # mode=write AND a truthy PIPELINE_WRITES_ENABLED, so a
-        # dry-run/scheduled tick receives empty credentials.
+        # Every WRITE-credential secrets.* reference must be on a
+        # line gated by mode=write AND a truthy
+        # PIPELINE_WRITES_ENABLED, so a dry-run/scheduled tick
+        # receives empty write credentials. The one exception is
+        # USER_AGENT_CONTACT (EDGAR fair-access contact, Dec 25,
+        # 2026): dry-run shadow ticks fetch EDGAR, so it is mapped
+        # in every mode -- it is a contact string, not a write
+        # credential, and this pin keeps it the ONLY exception.
         secret_lines = [line for line in text.splitlines()
                         if "secrets." in line]
-        self.assertEqual(len(secret_lines), 3)
+        self.assertEqual(len(secret_lines), 4)
+        contact_lines = [line for line in secret_lines
+                         if "secrets.USER_AGENT_CONTACT" in line]
+        self.assertEqual(len(contact_lines), 1)
+        self.assertIn(
+            "USER_AGENT_CONTACT: ${{ secrets.USER_AGENT_CONTACT }}",
+            contact_lines[0])
         for line in secret_lines:
+            if line in contact_lines:
+                continue
             self.assertIn("inputs.mode == 'write'", line)
             self.assertIn("vars.PIPELINE_WRITES_ENABLED", line)
         for name in ("CLOUDFLARE_ACCOUNT_ID", "R2_ACCESS_KEY_ID",

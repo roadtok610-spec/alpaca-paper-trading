@@ -172,8 +172,14 @@ class ScheduledCliTestCase(unittest.TestCase):
             os.path.dirname(os.path.abspath(__file__)), "fixtures",
             "google-news-basic.xml")
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        # EDGAR is enabled (Dec 25, 2026): the fixture CLI run
+        # needs a contact env or it correctly fails closed; the
+        # fixture transport serves EDGAR an empty Atom feed.
         with mock.patch.dict(os.environ,
-                             {"PIPELINE_WRITES_ENABLED": "true"}):
+                             {"PIPELINE_WRITES_ENABLED": "true",
+                              "USER_AGENT_CONTACT":
+                                  "Test test@example.invalid"}), \
+                mock.patch("time.sleep", lambda _s: None):
             code, report = self._run_cli([
                 "--event-name", "schedule",
                 "--shadow-date", today,
@@ -195,7 +201,12 @@ class ScheduledCliTestCase(unittest.TestCase):
         fixture = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "fixtures",
             "google-news-basic.xml")
-        code, report = self._run_cli(["--fixture", fixture])
+        from unittest import mock
+        with mock.patch.dict(
+                os.environ,
+                {"USER_AGENT_CONTACT": "Test test@example.invalid"}), \
+                mock.patch("time.sleep", lambda _s: None):
+            code, report = self._run_cli(["--fixture", fixture])
         self.assertEqual(code, 0)
         self.assertTrue(report["fetch_attempted"])
         self.assertEqual(report["writes_attempted"], 0)

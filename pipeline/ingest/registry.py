@@ -104,15 +104,59 @@ def validate_registry(data):
             if not entry.get("form_type"):
                 raise RegistryError(
                     "edgar source %r needs a form_type" % entry["id"])
-            # SEC fair access needs a declared User-Agent contact.
-            # Enabling EDGAR without one is impossible, not a warning:
-            # the contact is Ben's to supply, never invented in code.
-            if entry["enabled"] and not (
-                    entry.get("user_agent_contact") or "").strip():
+            # The contact VALUE must never be committed (public
+            # repo): only the secret NAME lives in the registry,
+            # mirroring alpaca-news. A literal user_agent_contact
+            # field is rejected outright, enabled or not, so a
+            # pasted contact cannot ride a later enablement flip.
+            if entry.get("user_agent_contact"):
                 raise RegistryError(
-                    "enabled edgar source %r needs user_agent_contact "
-                    "(SEC fair access) before it may poll"
+                    "edgar source %r must not carry a literal "
+                    "user_agent_contact; use "
+                    "user_agent_contact_secret_name (the value is "
+                    "Ben's Actions secret, never committed)"
                     % entry["id"])
+            # SEC fair access ceiling is 10 requests/second
+            # (600/minute) with a declared User-Agent; the
+            # approved cadence is q15 (Primary Dec 25, 2026).
+            # Registry values beyond either bound do not validate,
+            # so a config edit cannot silently outrun fair access
+            # or the approved cadence. Shipped rate is 4/minute.
+            if entry["rate_limit_per_minute"] > 600:
+                raise RegistryError(
+                    "edgar source %r rate_limit_per_minute %r "
+                    "exceeds SEC fair access (<=10 req/s)"
+                    % (entry["id"], entry["rate_limit_per_minute"]))
+            if entry["poll_interval_minutes"] < 15:
+                raise RegistryError(
+                    "edgar source %r poll_interval_minutes %r is "
+                    "faster than the approved q15 cadence"
+                    % (entry["id"], entry["poll_interval_minutes"]))
+            if entry["host"] != "www.sec.gov":
+                raise RegistryError(
+                    "edgar source %r host must be www.sec.gov, "
+                    "got %r" % (entry["id"], entry["host"]))
+            # SEC fair access needs a declared User-Agent contact.
+            # Enabling EDGAR without the secret name is impossible,
+            # not a warning: the contact is Ben's to supply as the
+            # USER_AGENT_CONTACT Actions secret, never invented in
+            # code and never stored here. Terms verification is
+            # likewise recorded, not assumed, before polling.
+            if entry["enabled"]:
+                name = entry.get(
+                    "user_agent_contact_secret_name") or ""
+                if not SECRET_NAME_RE.fullmatch(name):
+                    raise RegistryError(
+                        "enabled edgar source %r needs "
+                        "user_agent_contact_secret_name as an "
+                        "env-var-shaped secret name (SEC fair "
+                        "access) before it may poll" % entry["id"])
+                if entry["terms_status"] != "verified":
+                    raise RegistryError(
+                        "enabled edgar source %r needs "
+                        "terms_status 'verified' before it may "
+                        "poll, got %r"
+                        % (entry["id"], entry["terms_status"]))
         if entry["family"] in OUTLET_FAMILIES:
             if entry["kind"] != "rss":
                 raise RegistryError(

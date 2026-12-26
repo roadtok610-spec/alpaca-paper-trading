@@ -47,7 +47,11 @@ class FmpDesignNoteTestCase(unittest.TestCase):
         families = {s["family"] for s in registry["sources"]}
         self.assertNotIn("fmp-grades", families)
         enabled = [s["id"] for s in registry["sources"] if s["enabled"]]
-        self.assertEqual(enabled, ["google-news-earnings-guidance"])
+        # EDGAR enabled Dec 25, 2026 shadow-first; FMP itself
+        # stays unregistered (asserted above).
+        self.assertEqual(enabled,
+                         ["google-news-earnings-guidance",
+                          "edgar-8k", "edgar-6k"])
 
 
 if __name__ == "__main__":
