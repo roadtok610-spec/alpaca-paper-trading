@@ -137,19 +137,34 @@ terms reading).
   6-K/A amendment carries its own accession, so it is a new item,
   not a version of the original. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
-- `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b dormant
-  prep): registered **disabled**, article id is the source-native
-  identity, symbols carried as tickers, synthetic fixture only.
-  Nothing polls `data.alpaca.markets`: enabling requires Ben's
-  go-ahead plus repo-secret **names** in the registry
-  (`api_key_secret_name` / `api_secret_secret_name`, env-var-shaped —
-  a pasted value does not validate); values are read from the
-  environment at run time, missing env fails the run closed before
-  any fetch, and values never enter the report/manifest. One
-  50-item page per poll; a returned `next_page_token` is surfaced as
-  `next_page_token_present` in the source report, never silent.
-  Parallel ingest only — the live trading path is untouched. Known
-  gaps: no crypto coverage, partial analyst-action coverage.
+- `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
+  credential wiring Dec 26, 2026, Ben source-expansion ruling via
+  Primary #pipeline ts 1798299938.826369 — Alpaca News q15 first,
+  shadow/dry-run first, then CNBC/Benzinga q30, MarketWatch q60,
+  extra Google queries last): registered **disabled**, article id
+  is the source-native identity, symbols carried as tickers,
+  synthetic fixture only. The secret **names** are pinned in the
+  registry (`ALPACA_NEWS_API_KEY_ID` / `ALPACA_NEWS_API_SECRET_KEY`)
+  and mapped in `pipeline-ingest.yml` in every mode; values are
+  Ben's Actions secrets (dedicated paper key preferred), read from
+  the environment at run time, never in the registry/report/
+  manifest. Nothing polls `data.alpaca.markets` yet: the source
+  stays disabled until Ben confirms the secrets are set, because
+  flipping first would fail every q15 tick closed
+  (`missing_credentials`) — the flip PR then sets `enabled` and
+  `terms_status: verified` together (registry validation rejects
+  either alone, a pasted value in place of a name, literal
+  credential fields, a non-`data.alpaca.markets` host, or a cadence
+  faster than q15). After enablement, missing/blank env fails the
+  run closed before any fetch. One 50-item page per q15 poll; a
+  returned `next_page_token` is surfaced as
+  `next_page_token_present` in the source report, never silent —
+  a token at q15 means the page window is overflowing and is the
+  shadow signal for a pagination decision. Fresh-record rate (new
+  per 15 min) is measured in shadow once enabled; no rate is
+  claimed before then. Parallel ingest only — the live trading
+  path is untouched. Known gaps: no crypto coverage, partial
+  analyst-action coverage.
 - Outlet RSS (Phase 6a/6b dormant prep): CNBC Finance, MarketWatch Top
   Stories, Benzinga, Nasdaq Original, Investing.com Stock Market
   News, and Seeking Alpha Market Currents registered **disabled**, each its own family
@@ -628,7 +643,9 @@ terms reading).
   run report carries `fetch_attempted` unconditionally.
   `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
   (enabled Dec 25, 2026, shadow-first) are enabled; Alpaca News
-  and the six outlet feeds stay registered-disabled.
+  (credential wiring Dec 26, 2026, disabled until Ben sets the
+  `ALPACA_NEWS_*` secrets and the flip PR lands) and the six outlet
+  feeds stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version

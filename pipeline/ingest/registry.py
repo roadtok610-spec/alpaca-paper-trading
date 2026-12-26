@@ -216,19 +216,68 @@ def validate_registry(data):
                 raise RegistryError(
                     "alpaca-news source %r limit must be 1..50 "
                     "(API page size), got %r" % (entry["id"], limit))
-            # Auth is by repo-secret NAME only. Enabling without both
-            # names is impossible; the values are Ben's to set as repo
-            # secrets and are read from the environment at run time,
-            # never stored in the registry or code.
+            if entry["kind"] != "alpaca-json":
+                raise RegistryError(
+                    "alpaca-news source %r kind must be "
+                    "'alpaca-json', got %r"
+                    % (entry["id"], entry["kind"]))
+            if entry["host"] != "data.alpaca.markets":
+                raise RegistryError(
+                    "alpaca-news source %r host must be "
+                    "data.alpaca.markets, got %r"
+                    % (entry["id"], entry["host"]))
+            # Approved cadence is q15 (Ben via Primary Dec 26,
+            # 2026); a config edit cannot silently poll faster.
+            if entry["poll_interval_minutes"] < 15:
+                raise RegistryError(
+                    "alpaca-news source %r poll_interval_minutes "
+                    "%r is faster than the approved q15 cadence"
+                    % (entry["id"], entry["poll_interval_minutes"]))
+            # Literal credential values must never be committed
+            # (public repo), enabled or not, so a pasted value
+            # cannot ride the later enablement flip.
+            for field in ("api_key", "api_secret"):
+                if entry.get(field):
+                    raise RegistryError(
+                        "alpaca-news source %r must not carry a "
+                        "literal %s; use %s_secret_name (the value "
+                        "is Ben's Actions secret, never committed)"
+                        % (entry["id"], field, field))
+            # Auth is by repo-secret NAME only, fullmatch (#279
+            # carried nit: a prefix match let trailing junk
+            # validate). Names are checked whenever present, so
+            # the disabled wiring entry cannot carry a pasted
+            # value shape either. Values are Ben's to set as
+            # Actions secrets, read from the environment at run
+            # time, never stored in the registry or code.
+            for field in ("api_key_secret_name",
+                          "api_secret_secret_name"):
+                name = entry.get(field)
+                if name is not None and not \
+                        SECRET_NAME_RE.fullmatch(name or ""):
+                    raise RegistryError(
+                        "alpaca-news source %r %s must be an "
+                        "env-var-shaped secret name, got %r"
+                        % (entry["id"], field, name))
             if entry["enabled"]:
                 for field in ("api_key_secret_name",
                               "api_secret_secret_name"):
-                    name = entry.get(field) or ""
-                    if not SECRET_NAME_RE.match(name):
+                    if not entry.get(field):
                         raise RegistryError(
-                            "enabled alpaca-news source %r needs %s "
-                            "as an env-var-shaped secret name before "
-                            "it may poll" % (entry["id"], field))
+                            "enabled alpaca-news source %r needs "
+                            "%s as an env-var-shaped secret name "
+                            "before it may poll"
+                            % (entry["id"], field))
+                # Terms verification is recorded, not assumed,
+                # mirroring EDGAR/outlet RSS: the flip PR sets
+                # enabled and terms_status=verified together,
+                # after Ben confirms the secrets are set.
+                if entry["terms_status"] != "verified":
+                    raise RegistryError(
+                        "enabled alpaca-news source %r needs "
+                        "terms_status 'verified' before it may "
+                        "poll, got %r"
+                        % (entry["id"], entry["terms_status"]))
 
 
 def load_registry(path=None):

@@ -1,9 +1,10 @@
-"""Alpaca News API JSON parsing (dormant prep, Phase 5b).
+"""Alpaca News API JSON parsing (Phase 5b; wiring Dec 26, 2026).
 
-Registered disabled in registry.json; nothing polls
-data.alpaca.markets until Ben enables it and sets the repo secrets
-whose NAMES the registry entry carries (values never live in code,
-the registry, logs, or reports — the run reads them from the
+Registered disabled in registry.json with the secret NAMES Ben will
+set (ALPACA_NEWS_API_KEY_ID / ALPACA_NEWS_API_SECRET_KEY); nothing
+polls data.alpaca.markets until Ben confirms the secrets are set
+and the flip PR enables it (values never live in code, the
+registry, logs, or reports — the run reads them from the
 environment and fails closed before any fetch if they are absent).
 Fixture-first per the source-introduction protocol: parser +
 synthetic fixture land before any live poll; shadow-counting comes
@@ -43,12 +44,14 @@ def _clean_symbols(value):
 
 def _article_id(value):
     """Article id as a string, or '' if absent/unusable. Bools are
-    rejected explicitly (bool is an int subclass)."""
+    rejected explicitly (bool is an int subclass); non-positive
+    ids are not identities (#279 carried nit)."""
     if isinstance(value, bool):
         return ""
     if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str) and value.strip().isdigit():
+        return str(value) if value > 0 else ""
+    if isinstance(value, str) and value.strip().isdigit() \
+            and int(value.strip()) > 0:
         return value.strip()
     return ""
 
@@ -80,9 +83,17 @@ def parse_alpaca_news(body_bytes):
             if isinstance(article.get("headline"), str) else ""
         url = (article.get("url") or "").strip() \
             if isinstance(article.get("url"), str) else ""
+        created_raw = article.get("created_at")
+        created = created_raw.strip() \
+            if isinstance(created_raw, str) else ""
+        # created_at is required (#279 carried nit): a dateless
+        # article cannot be freshness-ranked or window-deduped,
+        # so it is a counted terminal failure, not a record with
+        # an empty pub_date_raw.
         for field_name, value in (("id", article_id),
                                   ("headline", headline),
-                                  ("url", url)):
+                                  ("url", url),
+                                  ("created_at", created)):
             if not value:
                 result.failures.append({
                     "item_index": index,
@@ -94,15 +105,13 @@ def parse_alpaca_news(body_bytes):
         else:
             summary = article.get("summary")
             source = article.get("source")
-            created = article.get("created_at")
             result.records.append(RawObservation(
                 source_native_id=article_id,
                 title=headline,
                 link=url,
                 description=summary.strip()
                 if isinstance(summary, str) else "",
-                pub_date_raw=created.strip()
-                if isinstance(created, str) else "",
+                pub_date_raw=created,
                 guid=article_id,
                 source_name=source.strip()
                 if isinstance(source, str) else "",

@@ -96,22 +96,27 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         # Every WRITE-credential secrets.* reference must be on a
         # line gated by mode=write AND a truthy
         # PIPELINE_WRITES_ENABLED, so a dry-run/scheduled tick
-        # receives empty write credentials. The one exception is
+        # receives empty write credentials. The exceptions are
+        # read-side source credentials dry-run shadow ticks need:
         # USER_AGENT_CONTACT (EDGAR fair-access contact, Dec 25,
-        # 2026): dry-run shadow ticks fetch EDGAR, so it is mapped
-        # in every mode -- it is a contact string, not a write
-        # credential, and this pin keeps it the ONLY exception.
+        # 2026) and the Alpaca News key pair (Dec 26, 2026;
+        # source still disabled until Ben sets the secrets and
+        # the flip PR lands, unset maps empty). This pin keeps
+        # those three the ONLY exceptions.
         secret_lines = [line for line in text.splitlines()
                         if "secrets." in line]
-        self.assertEqual(len(secret_lines), 4)
-        contact_lines = [line for line in secret_lines
-                         if "secrets.USER_AGENT_CONTACT" in line]
-        self.assertEqual(len(contact_lines), 1)
-        self.assertIn(
-            "USER_AGENT_CONTACT: ${{ secrets.USER_AGENT_CONTACT }}",
-            contact_lines[0])
+        self.assertEqual(len(secret_lines), 6)
+        read_lines = [line for line in secret_lines
+                      if "secrets.USER_AGENT_CONTACT" in line
+                      or "secrets.ALPACA_NEWS_" in line]
+        self.assertEqual(len(read_lines), 3)
+        for name in ("USER_AGENT_CONTACT",
+                     "ALPACA_NEWS_API_KEY_ID",
+                     "ALPACA_NEWS_API_SECRET_KEY"):
+            self.assertIn(
+                "%s: ${{ secrets.%s }}" % (name, name), text)
         for line in secret_lines:
-            if line in contact_lines:
+            if line in read_lines:
                 continue
             self.assertIn("inputs.mode == 'write'", line)
             self.assertIn("vars.PIPELINE_WRITES_ENABLED", line)
