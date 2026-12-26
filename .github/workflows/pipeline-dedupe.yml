@@ -72,6 +72,9 @@ jobs:
           cat pipeline-dedupe-report.json
       - name: Step summary (report readout)
         if: always()
+        # Readout only (#317 nit): never mask the
+        # dispatch step's outcome.
+        continue-on-error: true
         run: python3 -m pipeline.ingest.step_summary --report pipeline-dedupe-report.json --title "Pipeline cross-tick dedupe"
       - name: Upload dedupe report
         if: always()

@@ -76,6 +76,9 @@ jobs:
           cat pipeline-ingest-report.json
       - name: Step summary (report readout)
         if: always()
+        # Readout only (#317 nit): never mask the
+        # dispatch step's outcome.
+        continue-on-error: true
         run: python3 -m pipeline.ingest.step_summary --report pipeline-ingest-report.json --title "Pipeline ingest"
       - name: Upload ingest report
         uses: actions/upload-artifact@v4
