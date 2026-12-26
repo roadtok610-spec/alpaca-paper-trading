@@ -394,8 +394,8 @@ def delete_on_reject(client, decisions, *, dry_run=True,
         }
         report["results"].append(result)
         if not dry_run:
-            client.delete_object(key)
             report["deletes_attempted"] += 1
+            client.delete_object(key)
     if dry_run:
         return report
     if report["deletes_attempted"] == 0:
@@ -449,6 +449,15 @@ def audit_bodies(client, *, dates=None, reject_decision_ids=None,
     undecided body was filed as rejected). Returns the counted
     report; deletes nothing. Listing pages are Class A,
     reserved before request like the other entrypoints.
+
+    Wiring status: no production caller yet -- the
+    maximize-passes cycle PR is the deferred caller that will
+    supply reject decisions and surface this report, so the
+    fixtures here are not live coverage until that lands.
+    ``reject_decision_ids`` entries may be plain article_ids
+    (match any date) or ``(date, article_id)`` pairs (match
+    that date only); unparseable keys under either body prefix
+    are flagged, never silently skipped.
     """
     lister = _Lister(client, cap_counter)
     if dates is None:
@@ -458,14 +467,19 @@ def audit_bodies(client, *, dates=None, reject_decision_ids=None,
             prefix + _check_date(day) + "/"
             for prefix in BODY_PREFIXES for day in dates]
     present = {BODIES_PREFIX: {}, BODIES_REJECTED_PREFIX: {}}
+    violations = []
     for prefix in prefixes:
         for obj in lister.list_prefix(prefix):
             parsed = parse_any_body_key(obj["key"])
             if parsed is None:
+                violations.append({
+                    "article_id": obj["key"], "date": None,
+                    "reason": "unparseable_body_key",
+                    "key": obj["key"],
+                })
                 continue
             owner, day, article_id = parsed
             present[owner][(day, article_id)] = obj["key"]
-    violations = []
     for day, article_id in sorted(
             set(present[BODIES_PREFIX])
             & set(present[BODIES_REJECTED_PREFIX])):
@@ -477,11 +491,22 @@ def audit_bodies(client, *, dates=None, reject_decision_ids=None,
                 present[BODIES_REJECTED_PREFIX][(day, article_id)],
         })
     if reject_decision_ids is not None:
-        decided = {_check_id(i, "reject decision article_id")
-                   for i in reject_decision_ids}
+        decided_ids = set()
+        decided_pairs = set()
+        for entry in reject_decision_ids:
+            if isinstance(entry, (tuple, list)):
+                day, article_id = entry
+                decided_pairs.add((
+                    _check_date(day),
+                    _check_id(article_id,
+                              "reject decision article_id")))
+            else:
+                decided_ids.add(_check_id(
+                    entry, "reject decision article_id"))
         for (day, article_id), key in sorted(
                 present[BODIES_REJECTED_PREFIX].items()):
-            if article_id not in decided:
+            if article_id not in decided_ids and \
+                    (day, article_id) not in decided_pairs:
                 violations.append({
                     "article_id": article_id, "date": day,
                     "reason": "rejected_body_without_decision_record",
@@ -638,11 +663,16 @@ def move_on_reject(client, decisions, *, dry_run=True,
                     _sha256_hex(copy) != _sha256_hex(original):
                 result["state"] = "copy_verification_failed"
                 failed.append(article_id)
+                # The Put landed, so the same article_id now sits
+                # in both prefixes: that is exactly the duplicate
+                # bodies_invariant_violation exists to name.
+                if article_id not in violations:
+                    violations.append(article_id)
                 continue
             result["state"] = "moved"
         try:
-            client.delete_object(key)
             report["deletes_attempted"] += 1
+            client.delete_object(key)
         except Exception:
             result["state"] = "move_incomplete_delete_failed"
             failed.append(article_id)

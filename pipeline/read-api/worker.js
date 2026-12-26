@@ -252,7 +252,11 @@ function curatedWriteSuffixInvalid(suffix) {
     // accepted/<id>.reject.txt would match the brief arm with
     // "<id>.reject" as the ID; folder/suffix must agree.
     (suffix.includes("/accepted/") &&
-      suffix.endsWith(".reject.txt"));
+      suffix.endsWith(".reject.txt")) ||
+    // accepted/rejects-headline.txt matches the brief arm but
+    // classify_curated_key rejects it; refuse creating a key
+    // that would fail-loud dedupe enumeration.
+    suffix.endsWith("/accepted/rejects-headline.txt");
 }
 
 async function handlePutCurated(request, env, suffix) {

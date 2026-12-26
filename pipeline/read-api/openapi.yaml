@@ -9,7 +9,7 @@ info:
     card-provisioned bearer token, without holding S3 key pairs.
 
     Two-token model: READ_TOKEN (agents) authorizes GET/HEAD on
-    `raw/`, `normalized/`, `manifests/`, `curated/`, `bodies/`, `bodies-rejected/`, `bodies-rejected/`,
+    `raw/`, `normalized/`, `manifests/`, `curated/`, `bodies/`, `bodies-rejected/`,
     and `curated-index/triage-reports/` (bodies/ so Data can
     list scraped bodies to verify body deletion;
     triage-reports/ read-only so Data/QA can independently

@@ -256,6 +256,14 @@ r = await handle(req("/v1/curated/2026-12-21/run-1/accepted/x.txt",
   { method: "PUT", headers: { authorization: "Bearer write-token", "content-type": "application/octet-stream" }, body: "zz" }), env);
 assert.equal(r.status, 415, "bad content-type -> 415");
 
+// accepted/rejects-headline.txt refused: matches the brief arm
+// but enumeration rejects it, so never create that key.
+r = await handle(req("/v1/curated/2026-12-21/run-1/accepted/rejects-headline.txt",
+  { method: "PUT", headers: writeAuth, body: "log" }), env);
+assert.equal(r.status, 400, "accepted/rejects-headline.txt -> 400");
+assert.ok(!store.has("curated/2026-12-21/run-1/accepted/rejects-headline.txt"),
+  "headline log not created under accepted/");
+
 // Traversal / malformed encoding -> 400, cannot escape curated/
 r = await handle(req("/v1/curated/..%2Fraw%2Fevil.json",
   { method: "PUT", headers: writeAuth, body: "{}" }), env);

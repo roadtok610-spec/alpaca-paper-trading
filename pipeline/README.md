@@ -611,7 +611,11 @@ fails loud named. New writes emit only the split layout
 (Worker PUT/batch enforce the shape; DELETE still removes
 legacy flat keys). Existing canary objects stay put — no
 retroactive move; the 2 rerun rejected bodies await Ben's
-call. Nothing enabled by this layout change.
+call. Nothing enabled by this layout change. `audit_bodies`
+(both-prefix duplicate + recordless bodies-rejected occupant +
+unparseable body key) has no production caller yet: the
+maximize-passes cycle PR is the deferred caller, so its
+fixtures are not live coverage until that wiring lands.
 
 ## Read API + curated write (deployed)
 

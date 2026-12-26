@@ -316,6 +316,36 @@ class MoveDispatchTest(unittest.TestCase):
         self.assertEqual(
             report["bodies_invariant_violation_ids"], ["a1"])
         self.assertFalse(report["results"][0]["move_completed"])
+        # The failed attempt is still a delete attempt in the
+        # ledger (incremented before the call, like puts).
+        self.assertEqual(report["deletes_attempted"], 1)
+
+    def test_copy_verification_failure_names_violation(self):
+        # Put lands with wrong bytes: read-back mismatch, the
+        # same article_id sits in both prefixes, so the report
+        # must name it a bodies_invariant_violation (not 0).
+        store = FakeStore({
+            "curated/%s/%s/rejected/a1.reject.txt" % (DATE, RUN):
+                reject_record("a1"),
+            "bodies/%s/a1.txt" % DATE: b"body-a1",
+        })
+        real_put = store.put_object
+        store.put_object = lambda key, body: real_put(
+            key, b"wrong-bytes!")
+        with self.assertRaises(
+                deletion.DeletionVerificationError) as ctx:
+            run_deletion_dispatch(
+                store, operation="move-on-reject", run_id=RUN,
+                date_str=DATE, reject_ids=["a1"], dry_run=False)
+        report = ctx.exception.report
+        self.assertEqual(report["bodies_invariant_violation"], 1)
+        self.assertEqual(
+            report["bodies_invariant_violation_ids"], ["a1"])
+        self.assertEqual(
+            report["results"][0]["state"],
+            "copy_verification_failed")
+        self.assertFalse(report["results"][0]["move_completed"])
+        self.assertIn("bodies/%s/a1.txt" % DATE, store.objects)
 
 
 class AuditAndPurgeTest(unittest.TestCase):
@@ -332,6 +362,23 @@ class AuditAndPurgeTest(unittest.TestCase):
         self.assertEqual(
             report["bodies_invariant_violation_ids"],
             ["a1", "a9"])
+
+    def test_audit_flags_unparseable_and_date_mismatched(self):
+        store = FakeStore({
+            "bodies-rejected/%s/a1.txt" % DATE: b"x",
+            "bodies/%s/stray.bin" % DATE: b"y",
+        })
+        # (date, id) decision for a different date does not
+        # cover this occupant; unparseable key is flagged,
+        # never silently skipped.
+        report = deletion.audit_bodies(
+            store,
+            reject_decision_ids=[("2026-12-24", "a1")])
+        reasons = sorted(v["reason"] for v in report["violations"])
+        self.assertEqual(reasons, [
+            "rejected_body_without_decision_record",
+            "unparseable_body_key"])
+        self.assertEqual(report["bodies_invariant_violation"], 2)
 
     def test_weekend_purge_covers_both_prefixes(self):
         store = FakeStore({
