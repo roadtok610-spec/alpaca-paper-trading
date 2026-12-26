@@ -74,6 +74,9 @@ jobs:
         run: |
           python3 -m pipeline.ingest.main --mode "$INGEST_MODE" --report pipeline-ingest-report.json
           cat pipeline-ingest-report.json
+      - name: Step summary (report readout)
+        if: always()
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-ingest-report.json --title "Pipeline ingest"
       - name: Upload ingest report
         uses: actions/upload-artifact@v4
         with:
