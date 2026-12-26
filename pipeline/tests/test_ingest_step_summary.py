@@ -43,7 +43,7 @@ def _triage_report(survivors=2):
         "rejects_key": "curated/2026-12-26/run/rejected/"
                        "rejects-headline.txt",
         "reject_log_lines": 292,
-        "triage_report_key": "curated-index/triage-reports/"
+        "triage_report_key": "triage-reports/"
                              "2026-12-26/run.json",
         "triage_report": {
             "reject_ids": ["secret-reject-1", "secret-reject-2"],
@@ -92,7 +92,7 @@ class RenderSummaryTests(unittest.TestCase):
             "items_seen=300 = headline_rejects=292 + "
             "survivors=8 + already_curated=0 (complete)", text)
         self.assertIn(
-            "triage_report_key: curated-index/triage-reports/",
+            "triage_report_key: triage-reports/",
             text)
         self.assertIn("- audit_sample_size: 5", text)
         self.assertIn("decode: attempted=1 resolved=0 failed=1",
