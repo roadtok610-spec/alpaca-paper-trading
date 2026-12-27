@@ -216,9 +216,31 @@ class OutletParseTestCase(unittest.TestCase):
         # the registry at run time (see dispatch test), not invented
         # by the parser.
         self.assertEqual(first.source_name, "")
+        self.assertEqual(first.body_source, "")
         self.assertEqual(len(result.failures), 1)
         self.assertEqual(result.failures[0]["field"], "link")
         self.assertTrue(result.failures[0]["terminal"])
+
+    def test_benzinga_description_stamped_full_text(self):
+        # Ben ruling Dec 27, 2026: Benzinga RSS description is
+        # verified full text; stamp it for triage
+        # materialization. Other outlets stamp nothing, and a
+        # blank Benzinga description claims no body.
+        feed = (b"<rss><channel>"
+                b"<item><title>T</title>"
+                b"<link>https://www.benzinga.com/x</link>"
+                b"<description>full text here</description>"
+                b"</item>"
+                b"<item><title>T2</title>"
+                b"<link>https://www.benzinga.com/y</link>"
+                b"<description> </description></item>"
+                b"</channel></rss>")
+        records = parse_rss(feed, "benzinga").records
+        self.assertEqual(records[0].body_source,
+                         "benzinga-rss-full-text")
+        self.assertEqual(records[1].body_source, "")
+        self.assertEqual(
+            parse_rss(feed, "cnbc").records[0].body_source, "")
 
 
 class _FixtureTransport:

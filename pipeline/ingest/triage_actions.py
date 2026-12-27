@@ -164,7 +164,7 @@ from .headline_triage import (
     parse_id_list,
     validate_triage,
 )
-from .scraper import ScraperError, scrape_survivors
+from .scraper import FEED_BODY_DEPTHS, ScraperError, body_key, scrape_survivors
 from .writer import (
     NullWriter,
     R2StoreError,
@@ -428,6 +428,31 @@ def _read_existing_triage_report(store, report_key, caps, *,
             "existing triage report %r is invalid (%s); "
             "refusing to overwrite it or proceed as if absent"
             % (report_key, exc.detail)) from exc
+
+
+def _existing_body_content_hash(store, caps, date_str,
+                                article_id):
+    """Stored bodies/ header content_hash, or None.
+
+    One Class B attempt reserved before the read, counted even
+    when absent. Absent / undecodable / headerless bodies
+    return None: materialization re-Puts (overwrite) rather
+    than trusting an unprovenanced object as current.
+    """
+    caps.reserve(class_b=1)
+    try:
+        body = store.get_object(body_key(date_str, article_id))
+    except StoreObjectAbsent:
+        return None
+    try:
+        header = body.decode("utf-8", errors="strict") \
+            .split("\n---\n", 1)[0]
+    except (UnicodeDecodeError, AttributeError):
+        return None
+    for line in header.splitlines():
+        if line.startswith("content_hash: "):
+            return line.split(": ", 1)[1].strip() or None
+    return None
 
 
 def run_triage_dispatch(store, transport, *, run_id, date_str,
@@ -751,34 +776,49 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "survivor fetched. Rerun the same run_id to repair "
             "(deterministic key, byte-identical report)."
             % (report_key, type(exc).__name__, exc)) from exc
+    # Feed-body materialization (Ben ruling Dec 27, 2026):
+    # Benzinga RSS full text + Alpaca include_content summary
+    # are already in the record snippet, stamped in
+    # provenance.body_source at ingest; triage materializes a
+    # bodies/ entry from the record for ranked-pool items
+    # only (one Put, zero publisher fetch -- Benzinga fetch is
+    # bot-walled, Alpaca canonical URLs are wrong pages).
+    # Source+stamp must agree: a stamped record from the
+    # wrong source, summary-only, and pre-stamp records scrape
+    # as before (next ingest tick stamps fresh Benzinga
+    # records; old manifests are not retro-claimed full text).
+    scrape_now = now or datetime.now(timezone.utc)
     survivors = []
     for article_id in ranked_pool_ids:
         record = by_id[article_id]
         provenance = record.get("provenance") or {}
-        # Alpaca News include_content (Dec 27, 2026): body is
-        # already in the record snippet (summary-depth, named
-        # in provenance.body_source); scraping its canonical
-        # URL fetches a wrong page, so skip the fetch. Summary-
-        # only / pre-fix records (no body_source) scrape as
-        # before.
-        body_in_record = (
-            record.get("source") == "alpaca-news"
-            and provenance.get("body_source")
-            == "alpaca-include-content"
+        body_source = provenance.get("body_source")
+        feed_body = (
+            (record.get("source"), body_source) in (
+                ("benzinga", "benzinga-rss-full-text"),
+                ("alpaca-news", "alpaca-include-content"))
+            and body_source in FEED_BODY_DEPTHS
             and bool((record.get("snippet") or "").strip()))
         survivors.append({
             "article_id": article_id,
             "canonical_url": record.get("canonical_url"),
             "outlet_name": provenance.get("outlet_name"),
-            "body_in_record": body_in_record,
-            "body_source": provenance.get("body_source"),
+            "feed_body_text": (record.get("snippet")
+                               if feed_body else None),
+            "body_source": body_source,
+            "content_hash": record.get("content_hash"),
         })
     scrape = scrape_survivors(
         survivors, transport, writer=writer, dry_run=dry_run,
-        now=now, user_agent_contact=user_agent_contact,
+        now=scrape_now, user_agent_contact=user_agent_contact,
         target_scraped=TARGET_FETCHABLE,
         tranche_sizes=WAVE_TRANCHES,
-        time_budget_seconds=WAVE_TIME_BUDGET_SECONDS)
+        time_budget_seconds=WAVE_TIME_BUDGET_SECONDS,
+        existing_body_lookup=lambda article_id:
+            _existing_body_content_hash(
+                store, caps,
+                scrape_now.astimezone(timezone.utc)
+                .strftime("%Y-%m-%d"), article_id))
     items_seen = completeness["items_seen"]
     yield_report = {
         "items_seen": items_seen,

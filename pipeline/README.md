@@ -180,11 +180,11 @@ terms reading).
   `content` is stored as the record snippet with
   `provenance.body_source=alpaca-include-content`
   (summary-depth only, not primary text — briefs name that),
-  triage skips survivor scraping for such records
-  (`body_in_record`, counted fetchable, never fetched/Put),
-  and summary fallback (`alpaca-summary`) does not skip
-  scraping. No enablement/cadence change.
-  data. Parallel ingest only — the live trading
+  triage materializes a `bodies/` entry from the record for
+  ranked-pool items (one Put, never fetched; header/result
+  carry `body_depth: summary (not full text)`), and summary
+  fallback (`alpaca-summary`) does not skip scraping. No
+  enablement/cadence change. Parallel ingest only — the live trading
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
@@ -207,7 +207,13 @@ terms reading).
   Statistical-only reconciliation. Outlet items carry no `<source>`
   element, so outlet name/url are stamped from the registry into
   provenance when the item lacks them (item-level `<source>` is never
-  overwritten). Benzinga category tags are not mapped to tickers at
+  overwritten). Benzinga's RSS description is verified full text
+  (Dec 27, 2026): stamped `body_source=benzinga-rss-full-text` at
+  ingest, and triage materializes a `bodies/` entry from the record
+  for ranked-pool items instead of fetching Benzinga (bot-wall
+  403s) — same mechanism as Alpaca `include_content`, with
+  `body_depth` distinguishing full text from summary. Benzinga
+  category tags are not mapped to tickers at
   ingest — that is an enablement-review decision. MarketWatch
   MarketPulse/real-time-headlines are reported stale since mid-2025
   and are deliberately not registered. Yahoo Finance and Zacks

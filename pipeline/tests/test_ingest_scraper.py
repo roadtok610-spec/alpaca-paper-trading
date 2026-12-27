@@ -880,35 +880,133 @@ class GoogleNewsDecodeTestCase(unittest.TestCase):
 
 
 
-class BodyInRecordTestCase(unittest.TestCase):
-    def test_body_in_record_never_fetched_counts_fetchable(self):
-        # Alpaca include_content (Dec 27, 2026): canonical URL
-        # resolves to a wrong page, body already in the record.
+class FeedBodyMaterializationTestCase(unittest.TestCase):
+    """Ben ruling Dec 27, 2026: feed bodies materialize a
+    bodies/ entry at triage (Benzinga full text + Alpaca
+    summary), superseding #331 never-Put body_in_record."""
+
+    def recording_writer(self, caps=None):
+        class RecordingWriter(NullWriter):
+            def __init__(self, caps=None):
+                super().__init__(caps)
+                self.bodies = {}
+            def put(self, key, body, content_type=None):
+                result = super().put(key, body, content_type)
+                self.bodies[key] = body
+                return result
+        return RecordingWriter(caps)
+
+    def feed(self, article_id, source="benzinga-rss-full-text",
+             text=None, content_hash="hash-1"):
+        return dict(
+            survivor(article_id, "https://www.benzinga.com/story"),
+            feed_body_text=text or ("full text body " * 30),
+            body_source=source, content_hash=content_hash)
+
+    def test_materializes_never_fetched_counts_split(self):
         transport = FakeTransport(ok_routes())
+        writer = self.recording_writer()
         pool = [
-            dict(survivor("a" * 64, "https://wrong.example/profile"),
-                 body_in_record=True,
-                 body_source="alpaca-include-content"),
+            self.feed("a" * 64),
             survivor("b" * 64),
             survivor("c" * 64, "https://example.com/other"),
         ]
         report = scrape_survivors(
-            pool, transport, now=NOW, target_scraped=2,
-            tranche_sizes=(3,))
+            pool, transport, writer=writer, now=NOW,
+            target_scraped=2, tranche_sizes=(3,))
         self.assertEqual(
             [r["status"] for r in report["results"]],
-            ["body_in_record", "scraped",
+            ["body_materialized", "scraped",
              "not_attempted_target_reached"])
-        self.assertEqual(report["body_in_record"], 1)
-        self.assertEqual(report["scraped"], 1)
+        self.assertEqual(report["body_materialized"], 1)
+        self.assertEqual(report["bodies_stored"], 2)
         self.assertEqual(report["fetchable_bodies"], 2)
-        self.assertTrue(report["target_reached"])
-        self.assertTrue(report["complete"])
-        self.assertEqual(report["not_attempted_target_reached"], 1)
-        self.assertNotIn("https://wrong.example/profile",
+        # Materialization is not a fetch attempt.
+        self.assertEqual(report["attempted"], 1)
+        self.assertEqual(report["tranches"][0]["attempted"], 1)
+        self.assertEqual(report["tranches"][0]["stored"], 2)
+        self.assertEqual(report["tranches"][0]["fetch_rate"], 1.0)
+        self.assertNotIn("https://www.benzinga.com/story",
                          transport.requested)
+        key = body_key("2026-12-24", "a" * 64)
+        self.assertEqual(report["results"][0]["key"], key)
+        header = writer.bodies[key].split("\n---\n")[0]
+        self.assertIn("body_source: benzinga-rss-full-text",
+                      header)
+        self.assertIn("body_depth: full_text", header)
+        self.assertIn("content_hash: hash-1", header)
+        self.assertEqual(report["results"][0]["body_depth"],
+                         "full_text")
+
+    def test_alpaca_summary_depth_survives_materialization(self):
+        writer = self.recording_writer()
+        report = scrape_survivors(
+            [self.feed("a" * 64,
+                       source="alpaca-include-content",
+                       text="summary paragraph " * 20)],
+            FakeTransport({}), writer=writer, now=NOW)
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "body_materialized")
+        self.assertEqual(entry["body_depth"], "summary")
+        header = writer.bodies[entry["key"]].split("\n---\n")[0]
+        self.assertIn("body_depth: summary (not full text)",
+                      header)
+
+    def test_feed_body_after_target_does_not_overshoot(self):
+        # Data nit 2 on #331, re-derived: stop checks run
+        # before materialization.
+        report = scrape_survivors(
+            [survivor("b" * 64), self.feed("a" * 64)],
+            FakeTransport(ok_routes()), now=NOW,
+            target_scraped=1, tranche_sizes=(2,))
         self.assertEqual(
-            report["tranches"][0]["body_in_record"], 1)
+            [r["status"] for r in report["results"]],
+            ["scraped", "not_attempted_target_reached"])
+        self.assertEqual(report["fetchable_bodies"], 1)
+        self.assertEqual(report["body_materialized"], 0)
+
+    def test_existing_same_hash_no_put_changed_hash_rematerializes(self):
+        writer = self.recording_writer()
+        pool = [self.feed("a" * 64, content_hash="same"),
+                self.feed("b" * 64, content_hash="new")]
+        existing = {"a" * 64: "same", "b" * 64: "old"}
+        report = scrape_survivors(
+            pool, FakeTransport({}), writer=writer, now=NOW,
+            existing_body_lookup=existing.get)
+        self.assertEqual(
+            [r["status"] for r in report["results"]],
+            ["body_materialized_existing", "body_materialized"])
+        self.assertEqual(report["bodies_stored"], 1)
+        self.assertEqual(len(writer.would_be), 1)
+        self.assertEqual(writer.would_be[0]["key"],
+                         body_key("2026-12-24", "b" * 64))
+
+    def test_existing_body_not_deferred_by_put_budget(self):
+        # Data nit 1 split: already-stored needs no Put slot.
+        caps = CapCounter()
+        caps.reserve(class_a=100, put=80)
+        report = scrape_survivors(
+            [self.feed("a" * 64, content_hash="same"),
+             self.feed("b" * 64, content_hash="new")],
+            FakeTransport({}), writer=NullWriter(caps), now=NOW,
+            existing_body_lookup=lambda i: "same"
+            if i == "a" * 64 else None)
+        self.assertEqual(
+            [r["status"] for r in report["results"]],
+            ["body_materialized_existing", "deferred_cap"])
+        self.assertEqual(report["fetchable_bodies"], 1)
+
+    def test_short_feed_body_counted_failure_never_fetched(self):
+        transport = FakeTransport(ok_routes())
+        report = scrape_survivors(
+            [self.feed("a" * 64, text="too short")],
+            transport, now=NOW)
+        self.assertEqual(report["results"][0]["status"],
+                         "failed")
+        self.assertEqual(report["results"][0]["reason"],
+                         "feed_body_too_short")
+        self.assertEqual(transport.requested, [])
+        self.assertEqual(report["attempted"], 0)
 
 
 if __name__ == "__main__":

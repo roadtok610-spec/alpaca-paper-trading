@@ -175,14 +175,25 @@ def _scrape_lines(report):
             not_target = 0
         if not _is_count(not_time):
             not_time = 0
-        body_in_record = scrape.get("body_in_record", 0)
-        if not _is_count(body_in_record):
-            body_in_record = 0
+        materialized = scrape.get("body_materialized", 0)
+        if not _is_count(materialized):
+            materialized = 0
+        materialized_existing = scrape.get(
+            "body_materialized_existing", 0)
+        if not _is_count(materialized_existing):
+            materialized_existing = 0
+        body_in_record = materialized + materialized_existing
+        if not body_in_record:
+            # Pre-materialization reports (#331 shape).
+            legacy = scrape.get("body_in_record", 0)
+            body_in_record = legacy if _is_count(legacy) else 0
         line = (
             "- scrape: survivors=%d scraped=%d failed=%d "
             "deferred_cap=%d" % tuple(scrape[k] for k in keys))
         if body_in_record:
-            line += " body_in_record=%d" % body_in_record
+            line += (" body_materialized=%d "
+                     "body_materialized_existing=%d"
+                     % (materialized, materialized_existing))
         if not_target or not_time:
             line += (
                 " not_attempted_target_reached=%d "
