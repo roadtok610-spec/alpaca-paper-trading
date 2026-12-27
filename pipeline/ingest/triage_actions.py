@@ -115,6 +115,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from datetime import datetime, timezone
 
 from .caps import (
@@ -634,10 +635,16 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             force=force_window, dry_run=False,
             claimed_at=claimed_at,
             existing_claim_keys=existing_claims,
-            claim_id="%s-%s" % (
+            # Dispatch-unique suffix: run_id is reused by
+            # construction and claimed_at has second
+            # resolution, so a same-second force retry would
+            # otherwise collide with its own superseded
+            # claim key and be blocked as same-run_id.
+            claim_id="%s-%s-%s" % (
                 run_id,
                 (claimed_at or "unknown").replace("-", "")
-                .replace(":", "")))
+                .replace(":", ""),
+                uuid.uuid4().hex[:8]))
     if caps.class_a_attempts + 2 > CLASS_A_PER_RUN \
             or caps.put_attempts + 2 > PUT_PER_RUN \
             or caps.bytes_written + len(log_body) \

@@ -284,14 +284,29 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     duplicate_guard = None
     window_key_error = None
     try:
-        window_key = (validate_window_key(window_key)
-                      if window_key is not None
-                      else derive_window_key(now))
         if not isinstance(force_window, bool):
             raise DuplicateGuardError(
                 "invalid_window_key",
                 "force_window must be a bool, got %r"
                 % (force_window,))
+        if window_key is not None:
+            window_key = validate_window_key(window_key)
+            # An explicit key for a different slot than now
+            # (old-window retry, or a second seat picking
+            # another slot) bypasses the duplicate check for
+            # the current window, so it is only allowed as a
+            # recorded force -- never a silent bypass.
+            if window_key != derive_window_key(now) \
+                    and not force_window:
+                raise DuplicateGuardError(
+                    "window_key_force_required",
+                    "explicit window_key %r differs from the "
+                    "current slot %r; re-dispatch with "
+                    "force_window=true so the bypass is "
+                    "recorded, or omit window_key"
+                    % (window_key, derive_window_key(now)))
+        else:
+            window_key = derive_window_key(now)
     except DuplicateGuardError as exc:
         window_key_error = exc
     guard = RuntimeGuard(deadline_seconds=deadline_seconds)

@@ -738,9 +738,15 @@ manifest-in-last-N-minutes. Ingest/triage write mode list
 run_id) before the first fetch/Put; an existing claim -- a
 completed or crashed/partial first run -- fails loud with zero
 further writes, and retry is only via the explicit
-`force_window` input with a new run_id, superseded claim keys
-preserved under their own keys and named in the claim, report,
-manifest (ingest), and step summary. Dry-run puts no claim and
+`force_window` input, superseded claim keys preserved under
+their own keys and named in the claim, report, manifest
+(ingest), and step summary. Ingest retry takes a new run_id,
+and an explicit ingest `window_key` differing from the
+current slot requires `force_window=true` so the bypass is a
+recorded force, never silent. Triage retry reuses the ingest
+run_id by construction; its claim_id carries a
+dispatch-unique suffix so a same-second force retry cannot
+collide with its superseded claim. Dry-run puts no claim and
 reports an existing one where it can read the store (production
 ingest dry-run holds no credentials and records the check as
 not run). Dedupe runs the same derivation/validation plus a
