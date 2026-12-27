@@ -254,8 +254,15 @@ class Phase3RunbookTestCase(unittest.TestCase):
         # vocabulary, not stale undecided-item language. Pin both
         # directions: the identifier passes, bare phrasing fails.
         def has_bare_undecided(text):
-            return "undecided" in text.replace(
-                "body_expired_undecided", "")
+            # Maximize-passes ruled terms (pool_undecided,
+            # undecided buckets) are current vocabulary, like
+            # body_expired_undecided; bare stale usage is not.
+            for ruled in ("body_expired_undecided",
+                          "pool_undecided", "pool-undecided",
+                          "undecided buckets",
+                          "undecided IDs"):
+                text = text.replace(ruled, "")
+            return "undecided" in text
 
         self.assertFalse(has_bare_undecided(
             "expired bodies are body_expired_undecided"))

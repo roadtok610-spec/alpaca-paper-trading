@@ -9,7 +9,12 @@ IDs as workflow_dispatch inputs. Code -- never Data -- generates
 verifies the IDs against the run manifest, and enforces the
 completeness invariant every run:
 
-    headline rejects + survivors = items seen
+    headline rejects + ranked pool + not-selected-below-pool
+    + already_curated = items seen (maximize-passes ruling,
+    Primary #curation ts 1798301316.074459: the pool is ranked
+    by headline merit, order = rank; below-pool is NOT a
+    reject -- it is never indexed, never in reject stats, and
+    resurfaces next cycle through normal dedupe)
 
 Unknown, duplicate, overlapping, or missing IDs fail loudly, never
 silently -- a limbo article (in neither list) is impossible by
@@ -34,6 +39,19 @@ _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SPLIT_RE = re.compile(r"[,\s]+")
+
+# Maximize-passes starting hypothesis (Primary ruling
+# #curation ts 1798301316.074459): pool 24 / target_fetchable
+# 12, waves 10/7/7 inside one dispatch. Not evidence-sized;
+# per-cycle yield reporting is what sizes them. Priors are
+# tiebreak-only, default-keep, no code priors table in v1.
+MAX_RANKED_POOL = 24
+TARGET_FETCHABLE = 12
+WAVE_TRANCHES = (10, 7, 7)
+# Elapsed scrape budget inside the 5-minute workflow timeout;
+# a starting hypothesis like the pool numbers, reported via
+# the time_budget stop reason when it binds.
+WAVE_TIME_BUDGET_SECONDS = 240
 
 
 class TriageError(Exception):
@@ -129,32 +147,55 @@ def _check_list(ids, label):
     return ids
 
 
-def validate_triage(manifest, *, reject_ids, survivor_ids,
+def validate_triage(manifest, *, reject_ids, survivor_ids=None,
+                    ranked_pool_ids=None, below_pool_ids=(),
                     already_curated_ids=()):
-    """Enforce rejects + survivors (+ already_curated) = items seen.
+    """Enforce the four-bucket partition = items seen, ID-level.
 
-    Returns the completeness report. Unknown IDs (not in the
-    manifest), IDs in more than one list, duplicates within a list,
-    and missing IDs (limbo) all raise TriageError naming the
-    offenders.
+    Buckets, in explicit classification precedence (Data/QA
+    conditions, Primary ruling ts 1798301316.074459):
 
-    ``already_curated_ids`` is the cross-tick dedupe bucket (Ben
-    ruling Dec 24, 2026; cross_tick_dedupe.py): records code
-    filtered before headline triage because an exact
-    (record_id, content_hash) pair was curated in a prior tick.
-    It extends the partition, never loosens it -- the three lists
-    must be disjoint and cover the manifest exactly, so a repeat
-    tick neither fails completeness nor drops repeats silently.
-    The default empty bucket keeps the original two-list invariant
-    for runs with no dedupe filtering.
+    1. ``already_curated`` -- code-filtered before headline
+       triage (cross-tick dedupe exact pair already decided);
+    2. ``headline_reject`` -- Data's headline decision;
+    3. ``ranked_pool`` -- Data's ranked survivors, order =
+       rank preserved verbatim (``survivor_ids`` is the legacy
+       alias for this bucket);
+    4. ``not_selected_below_pool`` -- neither rejected nor
+       pooled: undecided, never indexed, never in reject
+       stats, resurfaces next cycle.
+
+    Precedence is classification order for the operator, not
+    silent reassignment: an ID submitted in two buckets is an
+    overlap error naming the offender, never quietly moved to
+    the higher-precedence bucket -- attribution is audit data.
+    Unknown, duplicate, overlapping, or missing (limbo) IDs
+    all raise TriageError. A pool over MAX_RANKED_POOL (24)
+    refuses: max 24 scrapes/cycle is the ruled budget.
     """
+    if ranked_pool_ids is not None and survivor_ids is not None:
+        raise TriageError(
+            "ranked_pool_ids and survivor_ids are the same "
+            "bucket under two names; submit one")
+    if ranked_pool_ids is None:
+        ranked_pool_ids = survivor_ids if survivor_ids is not None \
+            else ()
     items = manifest_record_ids(manifest)
     item_set = set(items)
     rejects = _check_list(reject_ids, "reject list")
-    survivors = _check_list(survivor_ids, "survivor list")
+    pool = _check_list(ranked_pool_ids, "ranked pool list")
+    below = _check_list(
+        below_pool_ids, "not_selected_below_pool list")
     already_curated = _check_list(
         already_curated_ids, "already_curated list")
-    submitted = rejects + survivors + already_curated
+    if len(pool) > MAX_RANKED_POOL:
+        raise TriageError(
+            "ranked pool has %d IDs, over the ruled pool cap "
+            "%d (max %d scrapes/cycle); move the remainder to "
+            "not_selected_below_pool, which resurfaces next "
+            "cycle undecided"
+            % (len(pool), MAX_RANKED_POOL, MAX_RANKED_POOL))
+    submitted = rejects + pool + below + already_curated
     unknown = [i for i in submitted if i not in item_set]
     if unknown:
         raise TriageError(
@@ -168,8 +209,9 @@ def validate_triage(manifest, *, reject_ids, survivor_ids,
         seen.add(article_id)
     if overlap:
         raise TriageError(
-            "article_ids in more than one of reject, survivor, "
-            "and already_curated lists: %s"
+            "article_ids in more than one of already_curated, "
+            "headline_reject, ranked_pool, and "
+            "not_selected_below_pool lists: %s"
             % ", ".join(sorted(overlap)))
     missing = [i for i in items if i not in seen]
     if missing:
@@ -179,7 +221,9 @@ def validate_triage(manifest, *, reject_ids, survivor_ids,
     return {
         "items_seen": len(items),
         "headline_rejects": len(rejects),
-        "survivors": len(survivors),
+        "ranked_pool": len(pool),
+        "survivors": len(pool),
+        "not_selected_below_pool": len(below),
         "already_curated": len(already_curated),
         "complete": True,
     }

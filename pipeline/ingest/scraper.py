@@ -1026,15 +1026,36 @@ def _header(headers, name):
 def scrape_survivors(survivors, transport, writer=None, *,
                      dry_run=True, now=None, timeout=10,
                      sleep=time.sleep, clock=time.monotonic,
-                     user_agent_contact=None):
+                     user_agent_contact=None,
+                     target_scraped=None, tranche_sizes=None,
+                     time_budget_seconds=None):
     """Scrape headline survivors; return the counted report.
 
     ``survivors`` are normalized-record-shaped dicts (article_id or
-    record_id, canonical_url/url/link, outlet_name). Duplicates or
-    malformed IDs raise ScraperError before any fetch. Every
-    survivor ends exactly one of scraped / failed (with reason) /
-    deferred_cap, so survivors = scraped + failed + deferred_cap
-    holds by construction and is reported, not assumed.
+    record_id, canonical_url/url/link, outlet_name), in rank
+    order when they are a ranked pool. Duplicates or malformed
+    IDs raise ScraperError before any fetch.
+
+    Legacy mode (no ``target_scraped``): every survivor ends
+    exactly one of scraped / failed (with reason) /
+    deferred_cap, so survivors = scraped + failed +
+    deferred_cap holds by construction.
+
+    Maximize-passes wave mode (Primary ruling #curation
+    ts 1798301316.074459): scrape in rank order in tranches
+    (``tranche_sizes``, e.g. 10/7/7) inside this one call,
+    stopping checked *inside* a tranche -- once fetchable
+    (scraped/stored) bodies reach ``target_scraped`` the
+    remainder is ``not_attempted_target_reached``, never
+    scraped just to finish the tranche. Stop reasons are
+    distinguished, never conflated: ``target_reached`` vs
+    ``deferred_cap`` (Put/Class-A budget) vs ``time_budget``
+    (``time_budget_seconds`` elapsed, checked before each
+    attempt) vs ``pool_exhausted``. Per-tranche attempted /
+    stored / failed-by-reason / deferred_cap / not-attempted
+    and fetch rate are reported; that yield data sizes the
+    pool. Unattempted pool members are undecided: no body, no
+    decision, they resurface through normal dedupe.
     """
     if not isinstance(dry_run, bool):
         raise WritePathUnavailable(
@@ -1054,6 +1075,25 @@ def scrape_survivors(survivors, transport, writer=None, *,
             "dry_run=False but no real R2 writer was supplied; "
             "enabling writes is Ben's Phase 3 go-ahead, refusing "
             "rather than writing")
+    for label, value in (("target_scraped", target_scraped),
+                         ("time_budget_seconds",
+                          time_budget_seconds)):
+        if value is not None and (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool) or value <= 0):
+            raise ScraperError(
+                "%s must be a positive number or None, got %r"
+                % (label, value))
+    if tranche_sizes is not None:
+        if isinstance(tranche_sizes, (str, bytes, dict)) \
+                or not tranche_sizes or any(
+                    not isinstance(t, int)
+                    or isinstance(t, bool) or t <= 0
+                    for t in tranche_sizes):
+            raise ScraperError(
+                "tranche_sizes must be positive ints, got %r"
+                % (tranche_sizes,))
+        tranche_sizes = tuple(tranche_sizes)
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ScraperError(
@@ -1079,11 +1119,51 @@ def scrape_survivors(survivors, transport, writer=None, *,
     scraper = _Scraper(transport, writer, now=now, timeout=timeout,
                        sleep=sleep, clock=clock,
                        user_agent_contact=user_agent_contact)
+    # Tranche boundaries by rank position; a pool smaller than
+    # the tranche plan simply has short/empty later tranches,
+    # and any pool past the plan is one final tranche (the
+    # triage dispatch caps the pool at the plan sum, 24).
+    if tranche_sizes is None:
+        tranche_sizes = (len(prepared),) if prepared else ()
+    bounds = []
+    start = 0
+    for size in tranche_sizes:
+        bounds.append((min(start, len(prepared)),
+                       min(start + size, len(prepared))))
+        start += size
+    if start < len(prepared):
+        bounds.append((start, len(prepared)))
+    tranche_of = {}
+    for index, (lo, hi) in enumerate(bounds):
+        for position in range(lo, hi):
+            tranche_of[position] = index
     results = []
     scraped_so_far = 0
     caps_exhausted = False
-    for survivor in prepared:
-        if caps_exhausted or scraped_so_far >= budget:
+    started_at = clock()
+    stop_reason = None
+    for position, survivor in enumerate(prepared):
+        # Stop checks before each attempt, in precedence
+        # order: target reached (success) first, then the
+        # elapsed-time budget, then the caps budget -- so a
+        # success stop is never reported as a cap bind.
+        not_attempted = None
+        if target_scraped is not None \
+                and scraped_so_far >= target_scraped:
+            not_attempted = "not_attempted_target_reached"
+        elif time_budget_seconds is not None and \
+                clock() - started_at >= time_budget_seconds:
+            not_attempted = "not_attempted_time_budget"
+        elif caps_exhausted or scraped_so_far >= budget:
+            not_attempted = "deferred_cap"
+        if not_attempted is not None:
+            if stop_reason is None:
+                stop_reason = {
+                    "not_attempted_target_reached":
+                        "target_reached",
+                    "not_attempted_time_budget": "time_budget",
+                    "deferred_cap": "deferred_cap",
+                }[not_attempted]
             url = survivor.get("canonical_url") \
                 or survivor.get("url") or survivor.get("link")
             valid = _valid_http_url(url)
@@ -1095,9 +1175,14 @@ def scrape_survivors(survivors, transport, writer=None, *,
                     if valid else None),
                 "source_url": url if valid else None,
                 "final_url": None,
-                "status": "deferred_cap", "reason": "deferred_cap"})
+                "status": not_attempted,
+                "reason": not_attempted,
+                "rank": position + 1,
+                "tranche": tranche_of[position] + 1})
             continue
         entry = scraper.scrape_one(survivor)
+        entry["rank"] = position + 1
+        entry["tranche"] = tranche_of[position] + 1
         if entry["status"] == "scraped":
             scraped_so_far += 1
         if entry["reason"] == "cap_exceeded":
@@ -1106,7 +1191,39 @@ def scrape_survivors(survivors, transport, writer=None, *,
             # repeatedly into the same exhausted cap.
             caps_exhausted = True
         results.append(entry)
-
+    if stop_reason is None:
+        stop_reason = "pool_exhausted"
+    tranches = []
+    for index, (lo, hi) in enumerate(bounds):
+        rows = results[lo:hi]
+        attempted_rows = [r for r in rows if r["status"] in
+                          ("scraped", "failed")]
+        stored = sum(1 for r in rows if r["status"] == "scraped")
+        failed_rows = [r for r in rows if r["status"] == "failed"]
+        by_reason = {}
+        for row in failed_rows:
+            by_reason[row["reason"]] = \
+                by_reason.get(row["reason"], 0) + 1
+        tranches.append({
+            "tranche": index + 1,
+            "rank_from": lo + 1,
+            "rank_to": hi,
+            "pool": hi - lo,
+            "attempted": len(attempted_rows),
+            "stored": stored,
+            "failed": len(failed_rows),
+            "failed_by_reason": by_reason,
+            "deferred_cap": sum(
+                1 for r in rows if r["status"] == "deferred_cap"),
+            "not_attempted_target_reached": sum(
+                1 for r in rows
+                if r["status"] == "not_attempted_target_reached"),
+            "not_attempted_time_budget": sum(
+                1 for r in rows
+                if r["status"] == "not_attempted_time_budget"),
+            "fetch_rate": (round(stored / len(attempted_rows), 4)
+                           if attempted_rows else None),
+        })
     failures_by_outlet, failures_by_reason = {}, {}
     for entry in results:
         if entry["status"] == "failed":
@@ -1118,6 +1235,12 @@ def scrape_survivors(survivors, transport, writer=None, *,
     failed = sum(1 for r in results if r["status"] == "failed")
     deferred = sum(1 for r in results
                    if r["status"] == "deferred_cap")
+    not_target = sum(
+        1 for r in results
+        if r["status"] == "not_attempted_target_reached")
+    not_time = sum(
+        1 for r in results
+        if r["status"] == "not_attempted_time_budget")
     decode_attempted = scraper.decode_attempted
     decode_resolved = scraper.decode_resolved
     decode_failures = scraper.decode_failures_by_reason
@@ -1140,7 +1263,18 @@ def scrape_survivors(survivors, transport, writer=None, *,
         "scraped": scraped,
         "failed": failed,
         "deferred_cap": deferred,
-        "complete": len(results) == scraped + failed + deferred,
+        "attempted": scraped + failed,
+        "not_attempted_target_reached": not_target,
+        "not_attempted_time_budget": not_time,
+        "target_scraped": target_scraped,
+        "stop_reason": stop_reason,
+        "pool_exhausted": stop_reason == "pool_exhausted",
+        "target_reached": (
+            target_scraped is not None
+            and scraped >= target_scraped),
+        "tranches": tranches,
+        "complete": len(results) == scraped + failed + deferred
+        + not_target + not_time,
         "scrape_budget": budget,
         "robots_fetches": scraper.robots_fetches,
         "article_fetches": scraper.article_fetches,

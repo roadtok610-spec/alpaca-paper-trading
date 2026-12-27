@@ -4,9 +4,12 @@ Primary slicing ruling #pipeline ts 1798214721.744649, design
 note ``pipeline/docs/decision-index-design.md`` section 3. Data
 dispatches explicitly after a run's decisions are complete
 (run_id + date, workflow_dispatch only, inputs via env); this
-module verifies the four-bucket exact cover (headline rejects +
-briefs + body rejects + already_curated = the manifest exactly,
-already_curated count-only, never re-indexed), then appends the
+module verifies the exact cover (maximize-passes amendment,
+Primary #prs ts 1798387779.071829: headline rejects + briefs +
+body rejects + already_curated + not_selected_below_pool +
+pool_undecided = the manifest exactly, ID-level; undecided
+buckets count-only, never re-indexed, brief/body-reject only
+from the ranked pool), then appends the
 run to ``curated-index/<date>.json`` as one Put through the pure
 core (``decision_index.merge_run``).
 
@@ -387,6 +390,15 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             headline_reject_ids=report["reject_ids"],
             brief_ids=brief_ids, body_reject_ids=body_ids,
             already_curated_ids=report["already_curated_ids"],
+            # v2 report: pool + below-pool buckets amend the
+            # cover. v1 report: ranked_pool_ids is the legacy
+            # survivor bucket, below-pool empty; undecided
+            # survivors count pool_undecided under the same
+            # amended cover (explicit close dispatch is the
+            # operator attestation decisions are complete).
+            ranked_pool_ids=report["ranked_pool_ids"],
+            below_pool_ids=report[
+                "not_selected_below_pool_ids"],
             date_str=date_str)
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
@@ -428,6 +440,16 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
         except DecisionIndexError as exc:
             raise CloseActionsError(
                 exc.reason, exc.detail) from exc
+        # Data #329 nit 1: pending_other_runs is populated in
+        # both branches -- other listed folders not yet in
+        # the index are pending regardless of whether this
+        # close creates the index or appends to it.
+        indexed_ids = {run["run_id"]
+                       for run in existing["runs"]}
+        pending_others = sorted(
+            other_id for other_id in folders
+            if other_id != run_id
+            and other_id not in indexed_ids)
 
     generated_at = now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
@@ -460,6 +482,27 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
         "counts": run_entry["counts"],
         "already_curated_count":
             run_entry["already_curated_count"],
+        "below_pool_count": run_entry["below_pool_count"],
+        "pool_undecided_count":
+            run_entry["pool_undecided_count"],
+        "false_negative_sampling": {
+            "denominators": {
+                "headline_rejects": len(report["reject_ids"]),
+                "not_selected_below_pool": len(
+                    report["not_selected_below_pool_ids"]),
+            },
+        },
+        "yield": {
+            "items_seen": len(pairs),
+            "briefs": run_entry["counts"]["brief"],
+            "briefs_per_100_headlines": (
+                round(100.0 * run_entry["counts"]["brief"]
+                      / len(pairs), 4) if pairs else None),
+            "ranked_pool": len(report["ranked_pool_ids"]),
+            "not_selected_below_pool":
+                run_entry["below_pool_count"],
+            "pool_undecided": run_entry["pool_undecided_count"],
+        },
         "entries": len(run_entry["entries"]),
         "runs_in_index": merge_report["runs"],
         "pending_other_runs": pending_others,

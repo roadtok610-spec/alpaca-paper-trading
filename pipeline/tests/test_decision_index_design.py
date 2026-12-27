@@ -29,8 +29,10 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
     def test_note_states_slice1_and_gates(self):
         self.assertIn("slice 1 (pure core)", self.note)
         self.assertIn("1798214721.744649", self.note)
-        self.assertIn("slice 2b (close-run dispatch) is the PR",
+        self.assertIn("slice 2b (close-run dispatch) merged as #329",
                       self.note)
+        self.assertIn("maximize-passes amendment", self.note)
+        self.assertNotIn("this slice;", self.note)
         self.assertIn("Ben-authorized curation write window",
                       self.note)
         self.assertIn("Merging\nslice 2b enables nothing either",

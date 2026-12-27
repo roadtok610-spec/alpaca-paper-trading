@@ -330,7 +330,10 @@ terms reading).
   sampling (seed + sampled run_ids for the dispatch report),
   and cap projection pinning 37/40/53. No R2/workflow imports,
   no writer in the core. Slice 2a adds the strict
-  triage-report schema (`triage-report/v1`) here and persists
+  triage-report schema (now `triage-report/v2`, maximize-
+  passes: ranked pool order = rank verbatim incl. declared
+  `rank_tie_break`, below-pool fourth bucket; v1 reports
+  still parse for close) here and persists
   it from the triage dispatch at
   `curated-index/triage-reports/<date>/<run-id>.json` inside
   the existing curation gate -- Put immediately after the
@@ -354,6 +357,21 @@ terms reading).
   Fresh-run_id-barred-while-pending and
   `decision_index_pending_expired` fail-loud are slice-4
   dedupe behaviour, deferred-binding, not proven here.
+  Maximize-passes close amendment: the exact cover is
+  headline rejects + briefs + body rejects + already_curated
+  + below-pool + pool-undecided = manifest, ID-level, brief/
+  body-reject only from the ranked pool; undecided buckets
+  are count-only in the index (`below_pool_count` /
+  `pool_undecided_count`, pre-amendment runs parse as 0/0),
+  never entries. Per-cycle yield: fetchable/100 headlines +
+  per-tranche fetch rate + stop reason at triage,
+  briefs/100 headlines at close; resurface count reported
+  when the operator supplies the prior cycle's
+  not-yet-decided IDs, else null (never a fabricated zero). Priors
+  tiebreak-only, default-keep, no code priors table in v1;
+  pool 24 / target 12 / 240s wave time budget are starting
+  hypotheses. Budget: max 24 scrapes, worst-case ~26 Puts
+  (24 bodies + reject log + triage report) inside the 80 cap.
   Plus a read-only
   `curated-index/triage-reports/` read-api allowlist (full
   prefix in slice 4, no write-route widening).
@@ -472,13 +490,23 @@ terms reading).
   own audit surface).
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
-  Data dispatches `run_id` + reject/survivor ID lists plus
-  the dedupe `already_curated_ids` bucket (inputs
-  via env, never shell interpolation); code locates the run
+  Data dispatches `run_id` + reject/ranked-pool/below-pool ID
+  lists plus the dedupe `already_curated_ids` bucket (inputs
+  via env, never shell interpolation; `survivor_ids` is the
+  legacy alias for the ranked pool); code locates the run
   manifest, reads the normalized batches it names, verifies
-  completeness before any Put/fetch, generates
-  `rejects-headline.txt`, scrapes survivors with the scraper
-  core, and samples rejects for the audit, all on one caps
+  the four-bucket partition (already_curated > headline_reject
+  > ranked_pool > not_selected_below_pool precedence, ID-level
+  disjoint/exhaustive, pool <= 24, order = rank) before any
+  Put/fetch, generates `rejects-headline.txt`, scrapes the
+  pool in waves 10/7/7 inside the one dispatch stopping
+  in-tranche at target_fetchable=12 (stop reasons
+  target_reached / deferred_cap / time_budget /
+  pool_exhausted distinguished; below-pool and unscraped
+  remainder not-yet-decided, never indexed or in reject stats,
+  resurface next cycle), and samples headline rejects and
+  below-pool separately for the false-negative audit
+  (denominators named), all on one caps
   ledger (listing pages Class A, object reads Class B, log +
   body Puts). The store is an injected protocol
   (get/list/delete, `delete_object` idempotent-absent per the

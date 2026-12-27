@@ -495,8 +495,9 @@ class TriageThreadingTests(unittest.TestCase):
                 already_curated_ids=[self.A2, self.A3])
         self.assertEqual(report["completeness"], {
             "items_seen": 3, "headline_rejects": 1,
-            "survivors": 0, "already_curated": 2,
-            "complete": True})
+            "ranked_pool": 0, "survivors": 0,
+            "not_selected_below_pool": 0,
+            "already_curated": 2, "complete": True})
         self.assertEqual(report["already_curated_ids"],
                          [self.A2, self.A3])
 

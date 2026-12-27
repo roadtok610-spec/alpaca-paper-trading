@@ -2,8 +2,11 @@
 
 Status: **design ruled (#310 merged); slice 1 (pure core)
 merged as #311; slice 2a (triage-report persistence) merged as
-#312; slice 2b (close-run dispatch) is the PR carrying this
-update. Nothing here enables or writes an index outside a
+#312; slice 2b (close-run dispatch) merged as #329;
+maximize-passes amendment (triage-report/v2 + close exact-
+cover amendment, Primary #curation ts 1798301316.074459 and
+#prs ts 1798387779.071829) is the PR carrying this update.
+Nothing here enables or writes an index outside a
 Ben-authorized curation write window.** Primary's slicing ruling (#pipeline
 ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
 ts 1798214150.999339) cut implementation into slice 1 core
@@ -212,6 +215,22 @@ existing curation dispatch surface, inputs via env,
    (`headline_triage.validate_triage`): **headline-reject IDs +
    brief keys + body-reject keys + `already_curated` IDs = the
    manifest's record IDs exactly, all four buckets disjoint.**
+   Maximize-passes amendment (Primary #prs
+   ts 1798387779.071829, so the two covers never drift): with
+   a triage-report/v2 the cover is **headline rejects + briefs
+   + body rejects + `already_curated` +
+   `not_selected_below_pool` + pool-undecided (ranked pool
+   minus brief/body-reject) = manifest exactly, ID-level**;
+   brief/body-reject IDs must come from the ranked pool, and
+   below-pool / pool-undecided are count-only in the index
+   (`below_pool_count` / `pool_undecided_count`), never
+   entries — undecided records resurface through normal
+   dedupe and stay out of reject stats. Triage partition
+   precedence: already_curated, then headline_reject, then
+   ranked_pool (order = rank verbatim, `rank_tie_break`
+   declared, priors tiebreak-only), then
+   not_selected_below_pool; overlap is an error, never silent
+   reassignment.
    The first draft omitted the `already_curated` bucket; at q15
    most runs have `already_curated > 0` (records filtered
    pre-triage because a prior run decided them, so this run
@@ -243,8 +262,11 @@ triage report at
 **`curated-index/triage-reports/<date>/<run-id>.json`** — one Put
 by the triage dispatch, inside the same curation gate, charged to
 the triage dispatch's own caps ledger — carrying at least
-`run_id`, `date`, `manifest_key`, `reject_ids`, `survivor_ids`,
-`already_curated_ids`, and the completeness counts. Close reads
+`run_id`, `date`, `manifest_key`, `reject_ids`,
+`ranked_pool_ids` (order = rank), `not_selected_below_pool_ids`,
+`already_curated_ids`, `rank_tie_break`, and the completeness
+counts (triage-report/v2; v1 reports with `survivor_ids` still
+parse for close of pre-amendment runs). Close reads
 that report and validates it before trusting the bucket: report
 `run_id`/`date`/`manifest_key` must match the close inputs and the
 manifest read; `already_curated_ids` must be disjoint from the
@@ -450,10 +472,10 @@ Migration order, so no dispatch ever faces a half-indexed window
 (1) index core + format validation (pure, fixture-tested) and
 the retention prefix -- merged #311; (2a) triage-report
 persistence (first gated writer under `curated-index/`, read-only
-allowlist amendment lands here, no write-route widening) --
-this slice;
+allowlist amendment, no write-route widening) -- merged #312;
 (2b) close-run dispatch, dormant behind the existing gate --
-this slice;
+merged #329; maximize-passes triage-report/v2 + close
+exact-cover amendment -- the PR carrying this update;
 (3) backfill for the dates then in the window, under a bounded
 Ben-authorized write window; (4) dedupe read path switches to the
 index with the §4 checks, age provenance enforced end-to-end

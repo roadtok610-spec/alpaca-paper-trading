@@ -128,14 +128,28 @@ def _completeness_line(report):
             "already_curated")
     if not all(_is_count(completeness.get(k)) for k in keys):
         return None
-    line = (
-        "- exact cover: items_seen=%d = headline_rejects=%d + "
-        "survivors=%d + already_curated=%d"
-        % tuple(completeness[k] for k in keys))
-    if completeness["items_seen"] != (
-            completeness["headline_rejects"]
-            + completeness["survivors"]
-            + completeness["already_curated"]):
+    below = completeness.get("not_selected_below_pool")
+    if _is_count(below):
+        line = (
+            "- exact cover: items_seen=%d = headline_rejects=%d "
+            "+ ranked_pool=%d + not_selected_below_pool=%d + "
+            "already_curated=%d"
+            % (completeness["items_seen"],
+               completeness["headline_rejects"],
+               completeness["survivors"], below,
+               completeness["already_curated"]))
+        total = (completeness["headline_rejects"]
+                 + completeness["survivors"] + below
+                 + completeness["already_curated"])
+    else:
+        line = (
+            "- exact cover: items_seen=%d = headline_rejects=%d + "
+            "survivors=%d + already_curated=%d"
+            % tuple(completeness[k] for k in keys))
+        total = (completeness["headline_rejects"]
+                 + completeness["survivors"]
+                 + completeness["already_curated"])
+    if completeness["items_seen"] != total:
         # The equation is checked, not trusted (#317 nit): a
         # complete=True flag cannot paper over counts that do
         # not foot.
@@ -154,16 +168,51 @@ def _scrape_lines(report):
     lines = []
     keys = ("survivors", "scraped", "failed", "deferred_cap")
     if all(_is_count(scrape.get(k)) for k in keys):
+        not_target = scrape.get(
+            "not_attempted_target_reached", 0)
+        not_time = scrape.get("not_attempted_time_budget", 0)
+        if not _is_count(not_target):
+            not_target = 0
+        if not _is_count(not_time):
+            not_time = 0
         line = (
             "- scrape: survivors=%d scraped=%d failed=%d "
             "deferred_cap=%d" % tuple(scrape[k] for k in keys))
+        if not_target or not_time:
+            line += (
+                " not_attempted_target_reached=%d "
+                "not_attempted_time_budget=%d"
+                % (not_target, not_time))
         if scrape["survivors"] != (
                 scrape["scraped"] + scrape["failed"]
-                + scrape["deferred_cap"]):
+                + scrape["deferred_cap"] + not_target
+                + not_time):
             line += " (scrape EQUATION MISMATCH)"
         elif scrape.get("complete") is True:
             line += " (complete)"
         lines.append(line)
+    stop = scrape.get("stop_reason")
+    if isinstance(stop, str) and stop:
+        lines.append("- stop_reason: %s" % _clean(stop, 40))
+    tranches = scrape.get("tranches")
+    if isinstance(tranches, list):
+        for tranche in tranches:
+            if not isinstance(tranche, dict):
+                continue
+            tkeys = ("tranche", "attempted", "stored",
+                     "failed", "deferred_cap")
+            if all(_is_count(tranche.get(k)) for k in tkeys):
+                rate = tranche.get("fetch_rate")
+                lines.append(
+                    "- tranche %d: attempted=%d stored=%d "
+                    "failed=%d deferred_cap=%d fetch_rate=%s"
+                    % (tranche["tranche"],
+                       tranche["attempted"], tranche["stored"],
+                       tranche["failed"],
+                       tranche["deferred_cap"],
+                       rate if isinstance(rate, (int, float))
+                       and not isinstance(rate, bool)
+                       else "n/a"))
     decode = scrape.get("decode")
     if isinstance(decode, dict):
         dkeys = ("attempted", "resolved", "failed")
@@ -286,6 +335,17 @@ def render_summary(report, title):
     audit = report.get("audit_sample_ids")
     if isinstance(audit, list):
         lines.append("- audit_sample_size: %d" % len(audit))
+    if _is_count(report.get("resurface_count")):
+        lines.append("- resurface_count: %d"
+                     % report["resurface_count"])
+    yield_report = report.get("yield")
+    if isinstance(yield_report, dict):
+        for key in ("fetchable_per_100_headlines",
+                    "briefs_per_100_headlines"):
+            value = yield_report.get(key)
+            if isinstance(value, (int, float)) \
+                    and not isinstance(value, bool):
+                lines.append("- %s: %s" % (key, value))
     for key in _COUNTER_FIELDS:
         line = _counter_line(key, report.get(key))
         if line:
