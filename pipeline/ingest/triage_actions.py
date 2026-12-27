@@ -755,10 +755,23 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     for article_id in ranked_pool_ids:
         record = by_id[article_id]
         provenance = record.get("provenance") or {}
+        # Alpaca News include_content (Dec 27, 2026): body is
+        # already in the record snippet (summary-depth, named
+        # in provenance.body_source); scraping its canonical
+        # URL fetches a wrong page, so skip the fetch. Summary-
+        # only / pre-fix records (no body_source) scrape as
+        # before.
+        body_in_record = (
+            record.get("source") == "alpaca-news"
+            and provenance.get("body_source")
+            == "alpaca-include-content"
+            and bool((record.get("snippet") or "").strip()))
         survivors.append({
             "article_id": article_id,
             "canonical_url": record.get("canonical_url"),
             "outlet_name": provenance.get("outlet_name"),
+            "body_in_record": body_in_record,
+            "body_source": provenance.get("body_source"),
         })
     scrape = scrape_survivors(
         survivors, transport, writer=writer, dry_run=dry_run,
@@ -773,9 +786,12 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "ranked_pool": len(ranked_pool_ids),
         "not_selected_below_pool": len(below_pool_ids),
         "already_curated": len(already_curated_ids),
-        "fetchable_bodies": scrape["scraped"],
+        "fetchable_bodies": scrape.get(
+            "fetchable_bodies", scrape["scraped"]),
         "fetchable_per_100_headlines": (
-            round(100.0 * scrape["scraped"] / items_seen, 4)
+            round(100.0 * scrape.get(
+                "fetchable_bodies", scrape["scraped"])
+                / items_seen, 4)
             if items_seen else None),
         # Briefs are decided after this dispatch; briefs/100
         # headlines is reported at close, not guessed here.

@@ -70,6 +70,7 @@ def build_raw_observation(observation, *, source, feed_url, fetched_at,
         "pub_date_raw": observation.pub_date_raw,
         "guid": observation.guid,
         "tickers": list(observation.tickers),
+        "body_source": observation.body_source,
     }
 
 
@@ -107,5 +108,9 @@ def build_normalized_record(observation, *, source, feed_url, fetched_at,
             "outlet_url": observation.source_url,
             "feed_url": feed_url,
             "feed_item_guid": observation.guid,
+            # Summary-depth vs full-text provenance (Alpaca News
+            # include_content, Dec 27, 2026); empty when the
+            # feed carries no such distinction.
+            "body_source": observation.body_source,
         },
     }

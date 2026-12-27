@@ -30,6 +30,10 @@ class RawObservation:
     # Tickers/entities when structurally present in the payload
     # (Alpaca News symbols); empty for feeds that carry none.
     tickers: tuple = ()
+    # Where description/body text came from when that is
+    # load-bearing for brief source quality (Alpaca News
+    # include_content vs summary); empty for ordinary feeds.
+    body_source: str = ""
 
 
 @dataclass

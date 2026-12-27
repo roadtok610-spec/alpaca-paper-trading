@@ -879,6 +879,38 @@ class GoogleNewsDecodeTestCase(unittest.TestCase):
             "failures_by_reason": {}, "breakage": None})
 
 
+
+class BodyInRecordTestCase(unittest.TestCase):
+    def test_body_in_record_never_fetched_counts_fetchable(self):
+        # Alpaca include_content (Dec 27, 2026): canonical URL
+        # resolves to a wrong page, body already in the record.
+        transport = FakeTransport(ok_routes())
+        pool = [
+            dict(survivor("a" * 64, "https://wrong.example/profile"),
+                 body_in_record=True,
+                 body_source="alpaca-include-content"),
+            survivor("b" * 64),
+            survivor("c" * 64, "https://example.com/other"),
+        ]
+        report = scrape_survivors(
+            pool, transport, now=NOW, target_scraped=2,
+            tranche_sizes=(3,))
+        self.assertEqual(
+            [r["status"] for r in report["results"]],
+            ["body_in_record", "scraped",
+             "not_attempted_target_reached"])
+        self.assertEqual(report["body_in_record"], 1)
+        self.assertEqual(report["scraped"], 1)
+        self.assertEqual(report["fetchable_bodies"], 2)
+        self.assertTrue(report["target_reached"])
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["not_attempted_target_reached"], 1)
+        self.assertNotIn("https://wrong.example/profile",
+                         transport.requested)
+        self.assertEqual(
+            report["tranches"][0]["body_in_record"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

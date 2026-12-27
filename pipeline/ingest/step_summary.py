@@ -175,9 +175,14 @@ def _scrape_lines(report):
             not_target = 0
         if not _is_count(not_time):
             not_time = 0
+        body_in_record = scrape.get("body_in_record", 0)
+        if not _is_count(body_in_record):
+            body_in_record = 0
         line = (
             "- scrape: survivors=%d scraped=%d failed=%d "
             "deferred_cap=%d" % tuple(scrape[k] for k in keys))
+        if body_in_record:
+            line += " body_in_record=%d" % body_in_record
         if not_target or not_time:
             line += (
                 " not_attempted_target_reached=%d "
@@ -186,7 +191,7 @@ def _scrape_lines(report):
         if scrape["survivors"] != (
                 scrape["scraped"] + scrape["failed"]
                 + scrape["deferred_cap"] + not_target
-                + not_time):
+                + not_time + body_in_record):
             line += " (scrape EQUATION MISMATCH)"
         elif scrape.get("complete") is True:
             line += " (complete)"
