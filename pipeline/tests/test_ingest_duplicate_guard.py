@@ -8,7 +8,7 @@ import os
 import tempfile
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -103,6 +103,21 @@ class WindowKeyTestCase(unittest.TestCase):
                 validate_window_key(bad)
             self.assertEqual(ctx.exception.reason,
                              "invalid_window_key")
+
+    def test_derive_window_key_converts_to_utc_before_flooring(self):
+        # #322 nit 3: minute-offset zones. 01:37+05:30 is
+        # 20:07 UTC, in the 20:00 slot -- flooring the local
+        # minute first would wrongly give 20:30.
+        ist = timezone(timedelta(hours=5, minutes=30))
+        self.assertEqual(
+            derive_window_key(
+                datetime(2026, 12, 27, 1, 37, tzinfo=ist)),
+            WINDOW)
+        nst = timezone(timedelta(hours=-3, minutes=-30))
+        self.assertEqual(
+            derive_window_key(
+                datetime(2026, 12, 26, 16, 37, tzinfo=nst)),
+            WINDOW)
 
     def test_non_timestamp_run_id_has_no_derived_window(self):
         self.assertIsNone(window_key_from_run_id("run-1"))
@@ -335,11 +350,40 @@ class IngestWiringTestCase(unittest.TestCase):
         self.assertEqual(r2.calls, [])
 
 
+    def test_explicit_other_window_without_force_fails_prefetch(self):
+        # #322 nit 1: an explicit window_key differing from
+        # the now-slot is a bypass unless force_window=true
+        # records it.
+        r2 = FakeR2Transport([])
+        report, feed = self.run_write(
+            r2, window_key="20261226T1945Z")
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"],
+                         "window_key_force_required")
+        self.assertEqual(feed.calls, [])
+        self.assertEqual(r2.calls, [])
+
+    def test_explicit_other_window_with_force_is_recorded(self):
+        r2 = FakeR2Transport([
+            (404, {}, b"<Error><Code>NoSuchKey</Code></Error>"),
+            (200, {}, list_xml()),
+            (200, {}, b""), (200, {}, b""),
+            (200, {}, b""), (200, {}, b""),
+        ])
+        report, feed = self.run_write(
+            r2, window_key="20261226T1945Z", force_window=True)
+        self.assertEqual(report["outcome"], "success", report)
+        self.assertEqual(report["window_key"], "20261226T1945Z")
+        self.assertTrue(report["duplicate_guard"]["force"])
+        self.assertIn("claims/ingest/20261226T1945Z/",
+                      r2.calls[2]["url"])
+
+
 class TriageWiringTestCase(unittest.TestCase):
     """Crashed triage claim (claim, no report): blocked, then
     force retry with the same run_id supersedes it."""
 
-    def seed(self, root):
+    def seed(self, root, claim_stamp="20261224T110500Z"):
         a1, a2 = "a1" * 32, "a2" * 32
         manifest = {
             "run_id": "20261224T110000Z-run1",
@@ -366,7 +410,7 @@ class TriageWiringTestCase(unittest.TestCase):
             "batch-0001.json": {"records": records},
             # Crashed first triage dispatch: claim, no report.
             "claims/triage/20261224T1100Z/"
-            "20261224T110000Z-run1-20261224T110500Z.json":
+            "20261224T110000Z-run1-%s.json" % claim_stamp:
                 {"window_key": "20261224T1100Z"},
         }
         for key, payload in files.items():
@@ -403,6 +447,20 @@ class TriageWiringTestCase(unittest.TestCase):
             self.assertEqual(guard["status"], "forced")
             self.assertEqual(len(guard["superseded_claim_keys"]),
                              1)
+            self.assertNotEqual(
+                guard["claim_key"],
+                guard["superseded_claim_keys"][0])
+
+    def test_same_second_force_retry_claim_id_unique(self):
+        # #322 nit 2: crashed claim stamped in the same
+        # second as the force retry (dispatch now 11:10:00)
+        # must not collide with the retry's own claim key.
+        with tempfile.TemporaryDirectory() as root:
+            self.seed(root, claim_stamp="20261224T111000Z")
+            report, writer = self.dispatch(root, force=True)
+            self.assertEqual(report["outcome"], "success")
+            guard = report["duplicate_guard"]
+            self.assertEqual(guard["status"], "forced")
             self.assertNotEqual(
                 guard["claim_key"],
                 guard["superseded_claim_keys"][0])

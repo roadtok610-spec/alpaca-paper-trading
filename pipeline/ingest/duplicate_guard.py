@@ -130,9 +130,12 @@ def derive_window_key(moment):
         raise DuplicateGuardError(
             "invalid_window_key",
             "cannot derive a window_key from naive %r" % (moment,))
-    slot = moment.astimezone(timezone.utc).replace(
-        minute=(moment.minute // 15) * 15, second=0,
-        microsecond=0)
+    # Convert to UTC before flooring: flooring the local
+    # minute first is wrong for minute-offset zones
+    # (+05:30, -03:30), where the UTC minute differs.
+    utc = moment.astimezone(timezone.utc)
+    slot = utc.replace(minute=(utc.minute // 15) * 15,
+                       second=0, microsecond=0)
     return slot.strftime("%Y%m%dT%H%MZ")
 
 
