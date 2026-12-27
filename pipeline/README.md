@@ -250,6 +250,15 @@ terms reading).
   (`cadence.py`) landed first per Primary's ruling, and Ben's
   free key plus a further Primary ruling gate registration and
   any live poll.
+- `docs/cadence-comparison-preregistration.md` — CNBC/Benzinga
+  cadence comparison pre-registration (Ben Dec 26, 2026 via
+  Primary #pipeline ts 1798330242.817139; materiality bars
+  locked Primary ts 1798337335.447189): sequential ABBA blocks,
+  offset-q30 bar >=10% AND >=0.5 first-seen/15, q15 bar >=20%
+  AND >=1.0/15 behind a per-feed sub-30 terms record, paired
+  majority + throttle denominator floor/cluster rules, frozen
+  definitions. Pre-registration only — no variant enabled, no
+  block dispatched, wiring is a later dormant slice.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
   and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
   amended Dec 23 with Primary's rulings on Data's §6 answers
