@@ -356,9 +356,26 @@ terms reading).
   dedupe behaviour, deferred-binding, not proven here.
   Plus a read-only
   `curated-index/triage-reports/` read-api allowlist (full
-  prefix in slice 4, no write-route widening). Close (2b),
-  backfill (3), and the dedupe read-path switch (4) are later
-  dormant slices.
+  prefix in slice 4, no write-route widening).
+- `close_actions.py` + `.github/workflows/pipeline-close.yml`
+  — decision-index slice 2b close-run dispatch: Data dispatches
+  explicitly (run_id + date, dispatch-only, per-date
+  concurrency group) after a run's decisions are complete; the
+  dispatch lists the date's curated folders, reads the triage
+  report + manifest + headline log (absent log = zero only when
+  the report declares zero, else `missing_reject_log`; log vs
+  report disagreement fails loud), verifies the four-bucket
+  exact cover, and appends the run to
+  `curated-index/<date>.json` as one Put inside the existing
+  curation gate, own caps ledger. First close may create an
+  absent index only when every other folder is young pending
+  within the 2h bound, else `decision_index_missing` (repair
+  is backfill, slice 3). Re-close identical is a no-op with no
+  Put; same run_id with different entries never overwrites.
+  Dormant: dry-run holds no credentials, write needs
+  `CURATION_WRITES_ENABLED` (Ben gate); backfill (3) and the
+  dedupe read-path switch (4) are later dormant slices, and
+  the merged R + D dedupe path stands until slice 4.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still

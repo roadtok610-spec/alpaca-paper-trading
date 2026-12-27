@@ -29,7 +29,11 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
     def test_note_states_slice1_and_gates(self):
         self.assertIn("slice 1 (pure core)", self.note)
         self.assertIn("1798214721.744649", self.note)
-        self.assertIn("Nothing here enables or writes an\nindex",
+        self.assertIn("slice 2b (close-run dispatch) is the PR",
+                      self.note)
+        self.assertIn("Ben-authorized curation write window",
+                      self.note)
+        self.assertIn("Merging\nslice 2b enables nothing either",
                       self.note)
         self.assertIn("fail-loud stands with no silent narrowing",
                       self.note)
@@ -138,16 +142,19 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("**probabilistic sampling**", self.note)
         self.assertIn("not guaranteed rotation", self.note)
 
-    def test_slice2a_surfaces_only_no_workflow_paths(self):
-        # Slice 2a guard (QA, carried from slice 1): allowing
-        # curated-index in the 2a surfaces does not
+    def test_slice2b_surfaces_only(self):
+        # Slice 2b guard (QA, carried from slice 1/2a): allowing
+        # curated-index in the 2b surfaces does not
         # blanket-allow write paths. The prefix may appear only
         # in the pure core, retention cover, the triage
         # dispatch (report Put inside the existing curation
+        # gate), the close dispatch (index Put inside the same
         # gate), the read-api read-only triage-reports/
         # allowlist + openapi + worker tests, and the
-        # decision-index/triage tests; every other pipeline/
-        # code file and every workflow stays clean until 2b.
+        # decision-index/triage/close tests; every other
+        # pipeline/ code file stays clean, and of the workflows
+        # only pipeline-close.yml may name the prefix (in
+        # comments) until slice 4.
         # This walk covers pipeline/ only; .github/workflows/
         # lives at the repo root and is checked separately
         # below when present.
@@ -156,6 +163,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
             os.path.join(PIPELINE_DIR, "ingest", "retention.py"),
             os.path.join(PIPELINE_DIR, "ingest",
                          "triage_actions.py"),
+            os.path.join(PIPELINE_DIR, "ingest",
+                         "close_actions.py"),
             os.path.join(PIPELINE_DIR, "read-api", "worker.js"),
             os.path.join(PIPELINE_DIR, "read-api", "openapi.yaml"),
             os.path.join(PIPELINE_DIR, "read-api", "tests",
@@ -166,6 +175,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                          "test_ingest_decision_index.py"),
             os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_triage_actions.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_close_actions.py"),
             os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_r2_store.py"),
         }
@@ -195,12 +206,14 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                     self.assertNotIn(
                         "curated-index", fh.read(),
                         "%s references curated-index outside the "
-                        "slice 2a surfaces" % path)
+                        "slice 2b surfaces" % path)
         workflows_dir = os.path.join(
             os.path.dirname(PIPELINE_DIR), ".github", "workflows")
         if os.path.isdir(workflows_dir):
             for name in os.listdir(workflows_dir):
                 if not name.endswith((".yaml", ".yml")):
+                    continue
+                if name == "pipeline-close.yml":
                     continue
                 path = os.path.join(workflows_dir, name)
                 with open(path, encoding="utf-8",
@@ -208,7 +221,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                     self.assertNotIn(
                         "curated-index", fh.read(),
                         "%s references curated-index in a "
-                        "workflow before 2b" % path)
+                        "workflow other than pipeline-close.yml"
+                        % path)
         with open(REGISTRY_PATH, encoding="utf-8") as fh:
             registry = json.load(fh)
         enabled = [s["id"] for s in registry["sources"]

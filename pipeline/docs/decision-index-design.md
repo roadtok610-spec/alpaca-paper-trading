@@ -1,9 +1,10 @@
 # Per-date decision index — design note (q15 dedupe cap)
 
 Status: **design ruled (#310 merged); slice 1 (pure core)
-merged as #311; slice 2a (triage-report persistence) is the PR
-carrying this update. Nothing here enables or writes an
-index.** Primary's slicing ruling (#pipeline
+merged as #311; slice 2a (triage-report persistence) merged as
+#312; slice 2b (close-run dispatch) is the PR carrying this
+update. Nothing here enables or writes an index outside a
+Ben-authorized curation write window.** Primary's slicing ruling (#pipeline
 ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
 ts 1798214150.999339) cut implementation into slice 1 core
 (`ingest/decision_index.py`, pure, fixture-tested, dormant),
@@ -34,6 +35,11 @@ the Data BLOCK and QA concurrence. The read-credential choice and
 the 2-body purge authorization remain Ben decisions via Primary in
 waking hours; Phase 4 scheduled writes, recurring curation, and any
 q15 enablement remain Ben-gated exactly as before. Merging
+slice 2b enables nothing either: the close dispatch is
+workflow_dispatch-only, dry-run by default, secrets only behind
+mode=write AND `CURATION_WRITES_ENABLED`, per-date concurrency
+group; slice 4's read-path switch is still not built, so the
+merged R + D dedupe path stands. Merging
 slice 2a enables nothing: the triage-report Put rides the
 existing `CURATION_WRITES_ENABLED` gate exactly like the
 reject log, lands immediately after it and before any scrape
@@ -446,7 +452,8 @@ the retention prefix -- merged #311; (2a) triage-report
 persistence (first gated writer under `curated-index/`, read-only
 allowlist amendment lands here, no write-route widening) --
 this slice;
-(2b) close-run dispatch, dormant behind the existing gate;
+(2b) close-run dispatch, dormant behind the existing gate --
+this slice;
 (3) backfill for the dates then in the window, under a bounded
 Ben-authorized write window; (4) dedupe read path switches to the
 index with the §4 checks, age provenance enforced end-to-end
@@ -497,8 +504,13 @@ The first draft's four open questions, ruled by Primary
 
 Slice 1 was core only; slice 2a persists the triage report
 inside the existing gate and adds the read-only
-triage-reports/ allowlist, no workflow change, no index
-writer yet (2b). Implementation remains
+triage-reports/ allowlist. Slice 2b adds the close-run
+dispatch (`ingest/close_actions.py` +
+`.github/workflows/pipeline-close.yml`): explicit Data
+dispatch, four-bucket exact cover, absent-log zero rule,
+first-close absent-index rule, idempotent single-Put update,
+own caps ledger, per-date concurrency group -- dormant behind
+the existing gate, no read-path change. Implementation remains
 sequenced PRs, each dormant, each reviewed (Data reviews, QA
 second-checks, Primary merges). Writing any index object -- close or
 backfill -- needs the same Ben-authorized curation write window as any other

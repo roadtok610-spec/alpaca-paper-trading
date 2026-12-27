@@ -1,0 +1,559 @@
+"""Close-run dispatch: decision-index slice 2b.
+
+Primary slicing ruling #pipeline ts 1798214721.744649, design
+note ``pipeline/docs/decision-index-design.md`` section 3. Data
+dispatches explicitly after a run's decisions are complete
+(run_id + date, workflow_dispatch only, inputs via env); this
+module verifies the four-bucket exact cover (headline rejects +
+briefs + body rejects + already_curated = the manifest exactly,
+already_curated count-only, never re-indexed), then appends the
+run to ``curated-index/<date>.json`` as one Put through the pure
+core (``decision_index.merge_run``).
+
+Dormancy, stated plainly: the Put rides the existing
+``CURATION_WRITES_ENABLED`` gate exactly like triage -- the
+workflow wires R2 secrets only when mode=write AND the variable
+is truthy, so dry-run/disabled dispatches receive no credentials
+and this CLI fails closed before any store read
+(``r2_store_unavailable_phase3`` dry-run, ``writes_not_enabled``
+write-with-variable-off). Nothing here sets the variable or
+dispatches anything; writing an index object needs the same
+Ben-authorized curation write window as any other curation
+write. Slice 4 (dedupe read-path switch) is not built here: the
+merged R + D dedupe path stands until it merges.
+
+Rules enforced, all fail-loud named, nothing indexed on failure:
+
+- The persisted triage report (slice 2a) is the only source of
+  the already_curated bucket; missing/mismatched report fails
+  loud (``triage_report_missing`` / core validation reasons).
+- Absent headline log is zero rejects only when the report
+  positively declares zero (empty reject_ids); otherwise
+  ``missing_reject_log``. A present log must agree with the
+  report's reject_ids exactly (``decision_index_disagreement``).
+- First close of a date may create an absent index only when
+  every other listed run folder is young pending within the 2h
+  bound (age from the R2-adapter listing's last_modified, the
+  slice-1 provenance pin); an older folder refuses
+  ``decision_index_missing`` -- the repair is backfill (slice 3),
+  never a fresh index that silently shrinks the decided set.
+- Re-closing an identical run is an idempotent no-op (no Put);
+  the same run_id with different entries fails loud in the core,
+  never overwrites. Two closes racing on one date can lose an
+  update; the loss is detected by slice 4's listing cross-check
+  and repaired by re-running close. The workflow's per-date
+  concurrency group makes the race rare; detection is the
+  guarantee, serialization is only hygiene.
+- Own caps ledger (design nit d): listing pages Class A, reads
+  Class B (report + manifest + log-if-present + index attempt,
+  counted even when absent), one Put; cap projection for the
+  Put is checked before it, and an idempotent no-op spends no
+  Put at all.
+"""
+import argparse
+import json
+import os
+from datetime import datetime, timezone
+
+from .caps import (
+    BYTES_PER_RUN,
+    CLASS_A_PER_RUN,
+    PUT_PER_RUN,
+    CapCounter,
+    CapExceeded,
+    CounterUnavailable,
+)
+from .cross_tick_dedupe import (
+    DedupeError,
+    classify_curated_key,
+    parse_headline_reject_log,
+)
+from .decision_index import (
+    PENDING_AGE_BOUND_SECONDS,
+    DecisionIndexError,
+    build_closed_run,
+    index_key,
+    merge_run,
+    parse_index,
+    parse_triage_report,
+    pending_run_age_seconds,
+    serialize_index,
+    triage_report_key,
+)
+from .headline_triage import TriageError, curated_rejects_key
+from .triage_actions import LocalDirectoryStore
+from .writer import (
+    NullWriter,
+    R2StoreError,
+    R2WriteError,
+    StoreObjectAbsent,
+    WritePathUnavailable,
+    make_kill_switch_guard,
+    make_r2_store,
+    make_writer,
+)
+
+CURATED_PREFIX = "curated/"
+
+
+class CloseActionsError(Exception):
+    """The dispatch cannot proceed; ``reason`` is machine-readable."""
+
+    def __init__(self, reason, detail):
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def _list_all_objects(store, prefix, caps):
+    """Every listing object under prefix; Class A per page.
+
+    Objects (not just keys) because first-close age provenance
+    needs each folder's earliest last_modified. Malformed page,
+    key outside the prefix, duplicate key, or repeating token
+    all fail loud: a listing that cannot prove completeness must
+    never be presented as complete.
+    """
+    objects = []
+    seen_keys = set()
+    seen_tokens = set()
+    token = None
+    while True:
+        caps.reserve(class_a=1)
+        page = store.list_page(prefix, token)
+        if not isinstance(page, dict) \
+                or not isinstance(page.get("objects"), list):
+            raise CloseActionsError(
+                "store_listing_malformed",
+                "list_page(%r) returned a malformed page; "
+                "enumeration completeness cannot be proven"
+                % (prefix,))
+        for obj in page["objects"]:
+            if not isinstance(obj, dict) \
+                    or not isinstance(obj.get("key"), str) \
+                    or not obj["key"].startswith(prefix):
+                raise CloseActionsError(
+                    "store_listing_malformed",
+                    "listing for %r contains an object outside "
+                    "the prefix: %r" % (prefix, obj))
+            if obj["key"] in seen_keys:
+                raise CloseActionsError(
+                    "store_listing_malformed",
+                    "listing for %r returned key %r twice; "
+                    "enumeration completeness cannot be proven"
+                    % (prefix, obj["key"]))
+            seen_keys.add(obj["key"])
+            objects.append(obj)
+        token = page.get("continuation_token")
+        if not token:
+            return objects
+        if not isinstance(token, str) or token in seen_tokens:
+            raise CloseActionsError(
+                "store_listing_malformed",
+                "listing for %r returned a repeating or "
+                "non-string continuation token %r; refusing "
+                "to loop or guess completeness" % (prefix, token))
+        seen_tokens.add(token)
+
+
+def _get_bytes(store, key, caps):
+    """Object bytes, or None when absent; Class B either way."""
+    caps.reserve(class_b=1)
+    try:
+        body = store.get_object(key)
+    except StoreObjectAbsent:
+        return None
+    if not isinstance(body, (bytes, bytearray)):
+        raise CloseActionsError(
+            "store_object_unreadable",
+            "object %r read back as %r, not bytes"
+            % (key, type(body).__name__))
+    return bytes(body)
+
+
+def _load_manifest_pairs(store, manifest_key, caps, *,
+                         run_id, date_str):
+    """[(record_id, content_hash)] from the run's own manifest.
+
+    The hash join is lookup only; a manifest without parallel
+    record_ids/content_hashes per source cannot support exact
+    matching and fails loud rather than degrading to ID-only.
+    """
+    body = _get_bytes(store, manifest_key, caps)
+    if body is None:
+        raise CloseActionsError(
+            "manifest_not_found",
+            "triage report names manifest %r but it is absent; "
+            "refusing to index against a guessed manifest"
+            % (manifest_key,))
+    try:
+        manifest = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise CloseActionsError(
+            "store_object_unreadable",
+            "manifest %r is not readable JSON: %s"
+            % (manifest_key, exc))
+    if not isinstance(manifest, dict) \
+            or manifest.get("run_id") != run_id:
+        raise CloseActionsError(
+            "manifest_run_id_mismatch",
+            "manifest %r does not carry run_id %r"
+            % (manifest_key, run_id))
+    if manifest.get("outcome") != "success":
+        raise CloseActionsError(
+            "manifest_not_success",
+            "manifest %r outcome is %r; close runs on a "
+            "successful ingest run only"
+            % (manifest_key, manifest.get("outcome")))
+    started = manifest.get("started_at")
+    if not isinstance(started, str) or started[:10] != date_str:
+        raise CloseActionsError(
+            "date_run_mismatch",
+            "dispatch date %r does not match manifest "
+            "started_at %r; curated keys file under the run date"
+            % (date_str, started))
+    sources = manifest.get("sources")
+    if not isinstance(sources, list):
+        raise CloseActionsError(
+            "manifest_hashes_missing",
+            "manifest %r has no sources list; record hashes "
+            "cannot be joined" % (manifest_key,))
+    pairs = []
+    seen = set()
+    for source in sources:
+        if not isinstance(source, dict) \
+                or not isinstance(source.get("record_ids"), list) \
+                or not isinstance(
+                    source.get("content_hashes"), list) \
+                or len(source["record_ids"]) \
+                != len(source["content_hashes"]):
+            raise CloseActionsError(
+                "manifest_hashes_missing",
+                "manifest %r source %r does not carry parallel "
+                "record_ids/content_hashes; exact (record_id, "
+                "content_hash) matching cannot be proven from it"
+                % (manifest_key,
+                   source.get("source")
+                   if isinstance(source, dict) else source))
+        for record_id, content_hash in zip(
+                source["record_ids"], source["content_hashes"]):
+            if record_id in seen:
+                raise CloseActionsError(
+                    "manifest_record_duplicate",
+                    "manifest %r lists record_id %r twice; "
+                    "refusing an ambiguous hash join"
+                    % (manifest_key, record_id))
+            seen.add(record_id)
+            pairs.append((record_id, content_hash))
+    return pairs
+
+
+def run_close_dispatch(store, *, run_id, date_str, writer=None,
+                       dry_run=True, now=None,
+                       kill_switch_guard=None):
+    """One close-run dispatch; returns the counted report.
+
+    Order is deliberate: dormancy + kill-switch checks before
+    any store read, folder listing and exact-cover verification
+    before any Put, first-close age rule before creating an
+    index, cap projection before the single Put.
+    """
+    if not isinstance(dry_run, bool):
+        raise WritePathUnavailable(
+            "dry_run must be a bool, got %r" % (dry_run,))
+    writer = writer if writer is not None else NullWriter()
+    if dry_run and (not isinstance(writer, NullWriter)
+                    or getattr(writer, "is_real_r2_writer", False)):
+        raise WritePathUnavailable(
+            "dry_run=True with a writing writer; refusing before "
+            "any store read")
+    if not dry_run and not getattr(writer, "is_real_r2_writer",
+                                   False):
+        raise WritePathUnavailable(
+            "dry_run=False but no real R2 writer was supplied; "
+            "enabling writes is Ben's curation go-ahead")
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise CloseActionsError(
+            "invalid_now",
+            "now must be an aware datetime, got %r" % (now,))
+    # Validate date + run_id shape before touching the store.
+    try:
+        curated_rejects_key(date_str, run_id)
+    except TriageError as exc:
+        raise CloseActionsError("invalid_dispatch", str(exc))
+    if kill_switch_guard is not None \
+            and kill_switch_guard.kill_switch_tripped():
+        raise CloseActionsError(
+            "kill_switch_tripped",
+            "kill-switch flag is tripped or unreadable; "
+            "refusing before any store read or Put")
+    caps = writer.caps
+
+    objects = _list_all_objects(
+        store, CURATED_PREFIX + date_str + "/", caps)
+    folders = {}
+    for obj in objects:
+        try:
+            entry = classify_curated_key(obj["key"])
+        except DedupeError as exc:
+            raise CloseActionsError(
+                "curated_key_unrecognised", str(exc)) from exc
+        folders.setdefault(entry["run_id"], []).append(
+            (entry, obj))
+    if run_id not in folders:
+        raise CloseActionsError(
+            "run_folder_missing",
+            "no curated/%s/%s/ folder is listed; the run was "
+            "never triaged, so there is nothing to close"
+            % (date_str, run_id))
+    brief_ids, body_ids, log_keys = [], [], []
+    for entry, _obj in folders[run_id]:
+        if entry["kind"] == "brief":
+            brief_ids.append(entry["record_id"])
+        elif entry["kind"] == "body_reject":
+            body_ids.append(entry["record_id"])
+        elif entry["kind"] == "headline_log":
+            log_keys.append(entry["key"])
+    if len(log_keys) > 1:
+        raise CloseActionsError(
+            "decision_index_disagreement",
+            "run %s folder lists %d headline logs (%s); "
+            "refusing to pick one"
+            % (run_id, len(log_keys), ", ".join(sorted(log_keys))))
+
+    report_key = triage_report_key(date_str, run_id)
+    report_body = _get_bytes(store, report_key, caps)
+    if report_body is None:
+        raise CloseActionsError(
+            "triage_report_missing",
+            "no triage report at %r; the already_curated bucket "
+            "exists only in that persisted report, so close "
+            "cannot exact-cover and nothing is indexed"
+            % (report_key,))
+    try:
+        report = parse_triage_report(
+            report_body, expected_date=date_str,
+            expected_run_id=run_id)
+    except DecisionIndexError as exc:
+        raise CloseActionsError(exc.reason, exc.detail) from exc
+    manifest_key = report["manifest_key"]
+    pairs = _load_manifest_pairs(
+        store, manifest_key, caps, run_id=run_id,
+        date_str=date_str)
+
+    if log_keys:
+        log_body = _get_bytes(store, log_keys[0], caps)
+        if log_body is None:
+            raise CloseActionsError(
+                "missing_reject_log",
+                "headline log %r was listed but reads absent; "
+                "absence is never conflated with zero"
+                % (log_keys[0],))
+        try:
+            log_text = log_body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise CloseActionsError(
+                "store_object_unreadable",
+                "headline log %r is not readable UTF-8 text: %s"
+                % (log_keys[0], exc))
+        try:
+            decisions = parse_headline_reject_log(
+                log_text, run_id=run_id)
+        except DedupeError as exc:
+            raise CloseActionsError(
+                "headline_log_unreadable", str(exc)) from exc
+        log_ids = sorted(d["record_id"] for d in decisions)
+        if log_ids != sorted(report["reject_ids"]):
+            raise CloseActionsError(
+                "decision_index_disagreement",
+                "headline log %r IDs %s disagree with triage "
+                "report reject_ids %s; refusing to index either"
+                % (log_keys[0], log_ids,
+                   sorted(report["reject_ids"])))
+    elif report["reject_ids"]:
+        raise CloseActionsError(
+            "missing_reject_log",
+            "no headline log in run %s folder but the triage "
+            "report declares %d headline rejects; absence is "
+            "never conflated with zero"
+            % (run_id, len(report["reject_ids"])))
+
+    try:
+        run_entry = build_closed_run(
+            run_id=run_id, manifest_key=manifest_key,
+            manifest_records=pairs,
+            headline_reject_ids=report["reject_ids"],
+            brief_ids=brief_ids, body_reject_ids=body_ids,
+            already_curated_ids=report["already_curated_ids"],
+            date_str=date_str)
+    except DecisionIndexError as exc:
+        raise CloseActionsError(exc.reason, exc.detail) from exc
+
+    idx_key = index_key(date_str)
+    index_body = _get_bytes(store, idx_key, caps)
+    pending_others = []
+    if index_body is None:
+        # First-close rule: create only when every other folder
+        # is young pending; an older folder means an index that
+        # should exist may have been lost (repair = backfill).
+        for other_id in sorted(folders):
+            if other_id == run_id:
+                continue
+            other_objects = [obj for _e, obj in folders[other_id]]
+            try:
+                age = pending_run_age_seconds(
+                    other_objects, now=now, run_id=other_id)
+            except DecisionIndexError as exc:
+                raise CloseActionsError(
+                    exc.reason, exc.detail) from exc
+            if age > PENDING_AGE_BOUND_SECONDS:
+                raise CloseActionsError(
+                    "decision_index_missing",
+                    "index %r is absent but run folder %s is "
+                    "%ds old, past the %ds pending bound; an "
+                    "index that should exist may have been "
+                    "lost, and creating a fresh one would "
+                    "silently shrink the decided set -- repair "
+                    "is backfill (slice 3)"
+                    % (idx_key, other_id, age,
+                       PENDING_AGE_BOUND_SECONDS))
+            pending_others.append(other_id)
+        existing = None
+    else:
+        try:
+            existing = parse_index(index_body,
+                                   expected_date=date_str)
+        except DecisionIndexError as exc:
+            raise CloseActionsError(
+                exc.reason, exc.detail) from exc
+
+    generated_at = now.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    try:
+        merged, merge_report = merge_run(
+            existing, date_str=date_str,
+            generated_at=generated_at, run=run_entry)
+    except DecisionIndexError as exc:
+        raise CloseActionsError(exc.reason, exc.detail) from exc
+
+    if merge_report["outcome"] != "idempotent_noop":
+        body = serialize_index(merged)
+        if caps.class_a_attempts + 1 > CLASS_A_PER_RUN \
+                or caps.put_attempts + 1 > PUT_PER_RUN \
+                or caps.bytes_written + len(body) > BYTES_PER_RUN:
+            raise CapExceeded(
+                "cap projection refuses before the index Put: "
+                "1 Class A / 1 Put / %d bytes do not fit the "
+                "remaining ledger %s"
+                % (len(body), caps.usage()))
+        writer.put(idx_key, body, content_type="application/json")
+
+    return {
+        "outcome": merge_report["outcome"],
+        "dry_run": dry_run,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": manifest_key,
+        "index_key": idx_key,
+        "counts": run_entry["counts"],
+        "already_curated_count":
+            run_entry["already_curated_count"],
+        "entries": len(run_entry["entries"]),
+        "runs_in_index": merge_report["runs"],
+        "pending_other_runs": pending_others,
+        "cap_usage": caps.usage(),
+        "would_be_objects": list(getattr(writer, "would_be", [])),
+        "writes_attempted": writer.writes_attempted,
+    }
+
+
+def _curation_writes_enabled_from_env():
+    # Curation's own enable variable, separate from ingest's
+    # PIPELINE_WRITES_ENABLED (which stays deleted/absent): the
+    # surfaces enable independently, Ben-gated each.
+    return os.environ.get("CURATION_WRITES_ENABLED", "").strip() \
+        .lower() in ("1", "true", "yes")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Close-run dispatch (dry-run default).")
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--date", required=True,
+                        help="Run date YYYY-MM-DD (UTC).")
+    parser.add_argument("--mode", choices=("dry-run", "write"),
+                        default="dry-run")
+    parser.add_argument("--store-dir", default=None,
+                        help="Local store directory (fixtures/dev "
+                             "only; the workflow never passes it).")
+    parser.add_argument("--report", default=None)
+    args = parser.parse_args(argv)
+
+    def emit(report, code):
+        text = json.dumps(report, indent=2, sort_keys=True)
+        if args.report:
+            with open(args.report, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        print(text)
+        return code
+
+    writer = None
+    try:
+        curation_enabled = _curation_writes_enabled_from_env()
+        caps = CapCounter()
+        if args.store_dir:
+            # Local fixtures/dev only; the workflow never
+            # passes --store-dir. No kill-switch guard locally:
+            # it reads real R2 and local runs hold no credentials.
+            writer = make_writer(
+                args.mode, curation_enabled, caps=caps)
+            store = LocalDirectoryStore(args.store_dir)
+            guard = None
+        elif args.mode == "write" and not curation_enabled:
+            raise CloseActionsError(
+                "writes_not_enabled",
+                "write mode but CURATION_WRITES_ENABLED is not "
+                "set; both switches must be on before any real "
+                "R2 read or Put, and enabling them is Ben's "
+                "call. Nothing was read or written.")
+        elif args.mode != "write":
+            raise CloseActionsError(
+                "r2_store_unavailable_phase3",
+                "dry-run dispatch holds no R2 credentials (the "
+                "workflow wires secrets only for mode=write "
+                "with CURATION_WRITES_ENABLED set), so the run "
+                "folder cannot be read; dispatch inputs were "
+                "received, nothing was read or written.")
+        else:
+            # Both gates on: real store + writer + guard on
+            # one caps ledger. Construction fails closed on
+            # missing/invalid R2 config before any request.
+            writer = make_writer(args.mode, True, caps=caps)
+            store = make_r2_store(args.mode, True, caps=caps)
+            guard = make_kill_switch_guard(
+                args.mode, True, caps=caps)
+        report = run_close_dispatch(
+            store, run_id=args.run_id, date_str=args.date,
+            writer=writer, dry_run=(args.mode == "dry-run"),
+            now=datetime.now(timezone.utc),
+            kill_switch_guard=guard)
+        return emit(report, 0)
+    except (CloseActionsError, DecisionIndexError,
+            WritePathUnavailable, R2StoreError, R2WriteError,
+            CapExceeded, CounterUnavailable) as exc:
+        return emit({
+            "outcome": "failed",
+            "reason": getattr(exc, "reason", type(exc).__name__),
+            "detail": str(exc),
+            "run_id": args.run_id,
+            # Actual attempts, not a hardcoded 0.
+            "writes_attempted": (
+                writer.writes_attempted if writer is not None
+                else 0),
+        }, 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
