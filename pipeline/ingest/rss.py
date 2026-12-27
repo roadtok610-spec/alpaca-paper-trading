@@ -107,11 +107,26 @@ def parse_rss(feed_bytes, source_id):
                 "terminal": True,
             })
             continue
+        description = _child_text(item, "description")
+        # Benzinga feed-body (Ben ruling Dec 27, 2026, via Data
+        # #pipeline ts 1798393643.285189 / 1798393795.969899):
+        # the RSS description is verified full text (1.7-5k
+        # chars, first/last paragraphs and subheadings matching
+        # the live article; content:encoded is still neither
+        # parsed nor stored). Stamp it so triage materializes a
+        # bodies/ entry from the record instead of fetching
+        # Benzinga (12/12 bot_wall_or_forbidden_http_403 in the
+        # fresh curation test). Blank description stamps
+        # nothing: no body in the record, no claim.
+        body_source = ("benzinga-rss-full-text"
+                       if source_id == "benzinga"
+                       and description.strip() else "")
         result.records.append(RawObservation(
             source_native_id=guid or link,
             title=title,
             link=link,
-            description=_child_text(item, "description"),
+            description=description,
+            body_source=body_source,
             pub_date_raw=_child_text(item, "pubDate"),
             guid=guid,
             source_name=_child_text(item, "source"),

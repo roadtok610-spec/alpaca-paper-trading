@@ -149,6 +149,48 @@ class DispatchTestCase(unittest.TestCase):
         # (absent counts, #312 BLOCK fix).
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
 
+    def test_feed_body_pool_materializes_without_fetch(self):
+        # Benzinga full text + Alpaca summary (Ben Dec 27):
+        # bodies/ entries from the record, zero publisher
+        # fetch; an already-stored same-hash body is existing
+        # (no Put), depth stamps differ.
+        records = []
+        for article_id, source, stamp, depth_hash in (
+                (A2, "benzinga", "benzinga-rss-full-text", "h2"),
+                (A3, "alpaca-news", "alpaca-include-content",
+                 "h3")):
+            rec = record(article_id)
+            rec.update(source=source, content_hash=depth_hash,
+                       snippet="feed body text " * 30)
+            rec["provenance"]["body_source"] = stamp
+            records.append(rec)
+        batch = os.path.join(
+            self.tmp.name,
+            "normalized/2026-12-24/run-1/batch-0001.json")
+        with open(batch, "w", encoding="utf-8") as fh:
+            json.dump({"records": [record(A1)] + records}, fh)
+        existing = os.path.join(
+            self.tmp.name, "bodies/2026-12-24/%s.txt" % A3)
+        os.makedirs(os.path.dirname(existing), exist_ok=True)
+        with open(existing, "w", encoding="utf-8") as fh:
+            fh.write("article_id: %s\ncontent_hash: h3\n"
+                     "---\nold\n" % A3)
+        report = self.dispatch()
+        scrape = report["scrape"]
+        self.assertEqual(
+            [r["status"] for r in scrape["results"]],
+            ["body_materialized",
+             "body_materialized_existing"])
+        self.assertEqual(
+            [r["body_depth"] for r in scrape["results"]],
+            ["full_text", "summary"])
+        self.assertEqual(scrape["attempted"], 0)
+        self.assertEqual(scrape["bodies_stored"], 1)
+        self.assertEqual(self.transport.calls, [])
+        keys = [o["key"] for o in report["would_be_objects"]]
+        self.assertIn("bodies/2026-12-24/%s.txt" % A2, keys)
+        self.assertNotIn("bodies/2026-12-24/%s.txt" % A3, keys)
+
     def test_incomplete_triage_fails_before_fetch_or_put(self):
         writer = NullWriter()
         with self.assertRaises(TriageError):

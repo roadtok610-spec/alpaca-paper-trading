@@ -87,6 +87,35 @@ between successive survivors' decode starts; decoder requests
 are not paced by any publisher's robots Crawl-delay, which
 applies only at the resolved publisher origin, after decode.
 
+Feed-body survivors (Ben ruling Dec 27, 2026, via Data
+#pipeline ts 1798393795.969899, uniformity confirmed
+ts 1798397172.615419): Benzinga RSS description (verified
+full text, body_source=benzinga-rss-full-text) and Alpaca News
+include_content (summary-depth, body_source=
+alpaca-include-content) already carry the body in the ingest
+record, and fetching either is wrong (Benzinga 12/12 bot-wall
+403; Alpaca canonical URLs resolve to wrong pages). Triage
+therefore materializes a bodies/<date>/<article_id>.txt entry
+from the record for ranked-pool items only -- one Put per pool
+item, zero publisher fetch, delete-on-reject uniform, brief
+Body filepath points at a real bodies/ key. This supersedes
+#331's never-Put body_in_record. Provenance depth survives
+materialization: the stored header and the result carry
+body_source + body_depth (full_text vs summary), so an Alpaca
+summary never reads as full text because it has a bodies/ key.
+Counters are split (Data nits 1-2 on #331, re-derived):
+materialization is not a fetch attempt (never in attempted /
+fetch_rate / throttle denominators), it consumes Put budget
+(stored_so_far) and counts fetchable toward the wave target
+(fetchable_so_far); the stop checks run before materializing,
+so a feed body ranked after the target is
+not_attempted_target_reached, never a free overshoot.
+Idempotency (Data/QA pins): an existing bodies/ key whose
+header content_hash matches the record's is
+body_materialized_existing -- no Put, no Put-budget charge,
+still fetchable; a changed content_hash re-materializes
+(overwrite) rather than serving the stale body.
+
 EDGAR filing-index survivors (Dec 25, 2026 cycle-1 blocker): an
 EDGAR record's canonical URL is the SEC filing-index page, and
 extracting it stored the index itself -- primary document and
@@ -127,6 +156,14 @@ from .gnews_decoder import (
 from .writer import NullWriter, WritePathUnavailable
 
 EXTRACTOR_VERSION = "body-extractor/v2"
+FEED_BODY_MATERIALIZER_VERSION = "feed-body-materializer/v1"
+# body_source -> provenance depth carried through
+# materialization. Benzinga snippet is verified full text;
+# Alpaca include_content is summary-depth only.
+FEED_BODY_DEPTHS = {
+    "benzinga-rss-full-text": "full_text",
+    "alpaca-include-content": "summary",
+}
 USER_AGENT = "alpaca-paper-trading-news-ingest/1.0"
 # The product token robots.txt groups are matched against.
 ROBOTS_TOKEN = "alpaca-paper-trading-news-ingest"
@@ -1022,13 +1059,104 @@ def _header(headers, name):
     return None
 
 
+def _materialize_feed_body(survivor, writer, *, now,
+                           existing_body_lookup,
+                           caps_exhausted, stored_so_far,
+                           budget):
+    """Materialize a bodies/ entry from the ingest record.
+
+    No publisher fetch. Idempotent on record+content_hash via
+    ``existing_body_lookup(article_id) -> content_hash|None``
+    (the triage dispatch charges the Class B read; absent /
+    unparseable header returns None and re-materializes).
+    """
+    url = survivor.get("canonical_url") or survivor.get("url") \
+        or survivor.get("link")
+    valid = _valid_http_url(url)
+    body_source = survivor.get("body_source")
+    depth = FEED_BODY_DEPTHS[body_source]
+    text = survivor["feed_body_text"].strip()
+    entry = {
+        "article_id": survivor["article_id"],
+        "outlet": _sanitize_outlet(
+            survivor.get("outlet_name"),
+            urllib.parse.urlparse(url).hostname if valid else None),
+        "source_url": url if valid else None,
+        "final_url": None,
+        "status": "failed",
+        "reason": None,
+        "body_source": body_source,
+        "body_depth": depth,
+        "content_hash": survivor.get("content_hash"),
+        "extracted_chars": len(text),
+    }
+    if len(text) < MIN_BODY_CHARS:
+        # A feed body too short to full-read is a counted
+        # failure, never fetched instead (fetching is the
+        # bot-wall / wrong-page path this exists to avoid)
+        # and never stored as if it were a body.
+        entry["reason"] = "feed_body_too_short"
+        return entry
+    key = body_key(now.strftime("%Y-%m-%d"),
+                   survivor["article_id"])
+    entry["key"] = key
+    existing_hash = None
+    if existing_body_lookup is not None:
+        existing_hash = existing_body_lookup(
+            survivor["article_id"])
+        if existing_hash is not None and not isinstance(
+                existing_hash, str):
+            raise ScraperError(
+                "existing_body_lookup returned %r, expected "
+                "content_hash string or None" % (existing_hash,))
+    if existing_hash and survivor.get("content_hash") \
+            and existing_hash == survivor["content_hash"]:
+        entry.update(status="body_materialized_existing",
+                     reason="already_stored_same_content_hash")
+        return entry
+    if caps_exhausted or stored_so_far >= budget:
+        entry.update(status="deferred_cap",
+                     reason="deferred_cap")
+        return entry
+    materialized_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    depth_line = ("full_text" if depth == "full_text"
+                  else "summary (not full text)")
+    stored = (
+        "article_id: %s\n"
+        "source_url: %s\n"
+        "final_url: \n"
+        "outlet: %s\n"
+        "fetched_at: %s\n"
+        "extractor: %s (%s)\n"
+        "body_source: %s\n"
+        "body_depth: %s\n"
+        "content_hash: %s\n"
+        "---\n%s\n") % (
+        survivor["article_id"],
+        entry["source_url"] or "",
+        entry["outlet"], materialized_at,
+        FEED_BODY_MATERIALIZER_VERSION, body_source,
+        body_source, depth_line,
+        survivor.get("content_hash") or "", text)
+    try:
+        put = writer.put(key, stored, content_type="text/plain")
+    except CapExceeded:
+        entry.update(status="deferred_cap",
+                     reason="cap_exceeded")
+        return entry
+    entry.update(status="body_materialized", reason=None,
+                 size=put["size"], fetched_at=materialized_at,
+                 extractor=FEED_BODY_MATERIALIZER_VERSION)
+    return entry
+
 
 def scrape_survivors(survivors, transport, writer=None, *,
                      dry_run=True, now=None, timeout=10,
                      sleep=time.sleep, clock=time.monotonic,
                      user_agent_contact=None,
                      target_scraped=None, tranche_sizes=None,
-                     time_budget_seconds=None):
+                     time_budget_seconds=None,
+                     existing_body_lookup=None):
     """Scrape headline survivors; return the counted report.
 
     ``survivors`` are normalized-record-shaped dicts (article_id or
@@ -1037,15 +1165,16 @@ def scrape_survivors(survivors, transport, writer=None, *,
     IDs raise ScraperError before any fetch.
 
     Legacy mode (no ``target_scraped``): every survivor ends
-    exactly one of scraped / failed (with reason) /
-    deferred_cap / body_in_record, so survivors = scraped +
-    failed + deferred_cap + body_in_record holds by
-    construction. A survivor carrying ``body_in_record=True``
-    (Alpaca News include_content, Dec 27, 2026: canonical URLs
-    resolve to wrong pages, body arrives with the record) is
-    never fetched and never Put; it counts as a fetchable body
-    toward the wave target, named separately from scraped so
-    stored-body counts never overstate Puts.
+    exactly one of scraped / body_materialized /
+    body_materialized_existing / failed (with reason) /
+    deferred_cap, so the counts foot by construction. A
+    survivor carrying ``feed_body_text`` + a known
+    ``body_source`` (Benzinga full text / Alpaca summary, see
+    module docstring) is never fetched; it materializes a
+    bodies/ entry (one Put) unless ``existing_body_lookup``
+    proves the same record+content_hash already stored.
+    ``body_in_record`` in the report is a deprecated alias for
+    materialized + materialized_existing.
 
     Maximize-passes wave mode (Primary ruling #curation
     ts 1798301316.074459): scrape in rank order in tranches
@@ -1144,43 +1273,60 @@ def scrape_survivors(survivors, transport, writer=None, *,
         for position in range(lo, hi):
             tranche_of[position] = index
     results = []
-    scraped_so_far = 0
+    # Split counters (Data nits 1-2 on #331): fetchable counts
+    # toward the wave target; stored counts Puts against the
+    # caps budget. A materialized feed body is both; an
+    # already-stored one is fetchable only; a scraped body is
+    # both. Neither materialization is a fetch attempt.
+    fetchable_so_far = 0
+    stored_so_far = 0
     caps_exhausted = False
     started_at = clock()
     stop_reason = None
     for position, survivor in enumerate(prepared):
-        if survivor.get("body_in_record"):
-            url = survivor.get("canonical_url") \
-                or survivor.get("url") or survivor.get("link")
-            valid = _valid_http_url(url)
-            results.append({
-                "article_id": survivor["article_id"],
-                "outlet": _sanitize_outlet(
-                    survivor.get("outlet_name"),
-                    urllib.parse.urlparse(url).hostname
-                    if valid else None),
-                "source_url": url if valid else None,
-                "final_url": None,
-                "status": "body_in_record",
-                "reason": survivor.get("body_source")
-                or "body_in_record",
-                "rank": position + 1,
-                "tranche": tranche_of[position] + 1})
-            scraped_so_far += 1
-            continue
-        # Stop checks before each attempt, in precedence
-        # order: target reached (success) first, then the
-        # elapsed-time budget, then the caps budget -- so a
-        # success stop is never reported as a cap bind.
+        feed_body = survivor.get("feed_body_text")
+        is_feed_body = isinstance(feed_body, str) \
+            and bool(feed_body.strip()) \
+            and survivor.get("body_source") in FEED_BODY_DEPTHS
+        # Stop checks before each attempt/materialization, in
+        # precedence order: target reached (success) first,
+        # then the elapsed-time budget, then the caps budget
+        # -- so a success stop is never reported as a cap
+        # bind, and a feed body ranked after the target does
+        # not overshoot it for free (nit 2). The caps check
+        # is deferred for feed bodies until the existing-body
+        # lookup: an already-stored body needs no Put.
         not_attempted = None
         if target_scraped is not None \
-                and scraped_so_far >= target_scraped:
+                and fetchable_so_far >= target_scraped:
             not_attempted = "not_attempted_target_reached"
         elif time_budget_seconds is not None and \
                 clock() - started_at >= time_budget_seconds:
             not_attempted = "not_attempted_time_budget"
-        elif caps_exhausted or scraped_so_far >= budget:
+        elif not is_feed_body and (
+                caps_exhausted or stored_so_far >= budget):
             not_attempted = "deferred_cap"
+        if not_attempted is None and is_feed_body:
+            entry = _materialize_feed_body(
+                survivor, writer, now=now,
+                existing_body_lookup=existing_body_lookup,
+                caps_exhausted=caps_exhausted,
+                stored_so_far=stored_so_far, budget=budget)
+            entry["rank"] = position + 1
+            entry["tranche"] = tranche_of[position] + 1
+            if entry["status"] in (
+                    "body_materialized",
+                    "body_materialized_existing"):
+                fetchable_so_far += 1
+            if entry["status"] == "body_materialized":
+                stored_so_far += 1
+            if entry.get("reason") == "cap_exceeded":
+                caps_exhausted = True
+            if entry["status"] == "deferred_cap" \
+                    and stop_reason is None:
+                stop_reason = "deferred_cap"
+            results.append(entry)
+            continue
         if not_attempted is not None:
             if stop_reason is None:
                 stop_reason = {
@@ -1209,7 +1355,8 @@ def scrape_survivors(survivors, transport, writer=None, *,
         entry["rank"] = position + 1
         entry["tranche"] = tranche_of[position] + 1
         if entry["status"] == "scraped":
-            scraped_so_far += 1
+            fetchable_so_far += 1
+            stored_so_far += 1
         if entry["reason"] == "cap_exceeded":
             # The writer's caps are exhausted (e.g. bytes): defer
             # the rest unfetched instead of fetch-then-fail
@@ -1222,8 +1369,21 @@ def scrape_survivors(survivors, transport, writer=None, *,
     for index, (lo, hi) in enumerate(bounds):
         rows = results[lo:hi]
         attempted_rows = [r for r in rows if r["status"] in
-                          ("scraped", "failed")]
-        stored = sum(1 for r in rows if r["status"] == "scraped")
+                          ("scraped", "failed")
+                          and r.get("reason")
+                          != "feed_body_too_short"]
+        scraped_rows = sum(
+            1 for r in rows if r["status"] == "scraped")
+        materialized_rows = sum(
+            1 for r in rows
+            if r["status"] == "body_materialized")
+        existing_rows = sum(
+            1 for r in rows
+            if r["status"] == "body_materialized_existing")
+        # stored = Puts this run; fetchable also counts the
+        # already-stored bodies. attempted/fetch_rate are
+        # fetch-only: materialization never enters them.
+        stored = scraped_rows + materialized_rows
         failed_rows = [r for r in rows if r["status"] == "failed"]
         by_reason = {}
         for row in failed_rows:
@@ -1246,11 +1406,14 @@ def scrape_survivors(survivors, transport, writer=None, *,
             "not_attempted_time_budget": sum(
                 1 for r in rows
                 if r["status"] == "not_attempted_time_budget"),
-            "body_in_record": sum(
-                1 for r in rows
-                if r["status"] == "body_in_record"),
-            "fetch_rate": (round(stored / len(attempted_rows), 4)
-                           if attempted_rows else None),
+            "scraped": scraped_rows,
+            "body_materialized": materialized_rows,
+            "body_materialized_existing": existing_rows,
+            "body_in_record": materialized_rows + existing_rows,
+            "fetchable": stored + existing_rows,
+            "fetch_rate": (
+                round(scraped_rows / len(attempted_rows), 4)
+                if attempted_rows else None),
         })
     failures_by_outlet, failures_by_reason = {}, {}
     for entry in results:
@@ -1260,8 +1423,13 @@ def scrape_survivors(survivors, transport, writer=None, *,
             failures_by_reason[entry["reason"]] = \
                 failures_by_reason.get(entry["reason"], 0) + 1
     scraped = sum(1 for r in results if r["status"] == "scraped")
-    body_in_record = sum(
-        1 for r in results if r["status"] == "body_in_record")
+    materialized = sum(
+        1 for r in results
+        if r["status"] == "body_materialized")
+    materialized_existing = sum(
+        1 for r in results
+        if r["status"] == "body_materialized_existing")
+    body_in_record = materialized + materialized_existing
     failed = sum(1 for r in results if r["status"] == "failed")
     deferred = sum(1 for r in results
                    if r["status"] == "deferred_cap")
@@ -1291,11 +1459,18 @@ def scrape_survivors(survivors, transport, writer=None, *,
         "extractor": EXTRACTOR_VERSION,
         "survivors": len(results),
         "scraped": scraped,
+        "body_materialized": materialized,
+        "body_materialized_existing": materialized_existing,
         "body_in_record": body_in_record,
+        "bodies_stored": scraped + materialized,
         "fetchable_bodies": scraped + body_in_record,
         "failed": failed,
         "deferred_cap": deferred,
-        "attempted": scraped + failed,
+        # Fetch attempts only; a feed-body failure is counted
+        # in failed/failures_by_reason, never as a fetch.
+        "attempted": scraped + sum(
+            1 for r in results if r["status"] == "failed"
+            and r.get("reason") != "feed_body_too_short"),
         "not_attempted_target_reached": not_target,
         "not_attempted_time_budget": not_time,
         "target_scraped": target_scraped,

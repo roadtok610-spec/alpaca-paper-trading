@@ -252,6 +252,20 @@ class ParseAlpacaNewsTestCase(unittest.TestCase):
             [("fallback summary", "alpaca-summary"),
              ("s3", "alpaca-summary")])
 
+    def test_content_plain_text_angle_brackets_not_markup(self):
+        # Data nit 3 on #331: "guidance <$5B, >$4B" is plain
+        # text, not tags; entities still unescape.
+        body = json.dumps({"news": [{
+            "id": 1, "headline": "H",
+            "url": "https://example.invalid/1",
+            "created_at": "2026-12-27T00:00:00Z",
+            "summary": "short",
+            "content": "guidance <$5B, >$4B &amp; rising",
+        }]}).encode()
+        record = parse_alpaca_news(body).records[0]
+        self.assertEqual(record.description,
+                         "guidance <$5B, >$4B & rising")
+
     def test_missing_url_is_terminal_failure_not_dropped(self):
         result = parse_alpaca_news(fixture_bytes("alpaca-news.json"))
         self.assertEqual(len(result.failures), 1)

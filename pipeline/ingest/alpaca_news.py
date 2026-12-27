@@ -26,7 +26,8 @@ exact article's content (summary-depth paragraph, 305-615 chars
 on the six failed survivors, not full primary text). The content
 is stored as the record description/snippet with
 body_source="alpaca-include-content" so briefs name the depth,
-and triage skips survivor scraping for such records. Absent/
+and triage materializes a bodies/ entry from the record
+(summary-depth stamp carried through) instead of fetching. Absent/
 blank content falls back to summary with
 body_source="alpaca-summary" (scraping not skipped on summary
 alone). Fixture remains synthetic; the first dry-run tick after
@@ -84,10 +85,14 @@ def _content_text(value):
     if not isinstance(value, str) or not value.strip():
         return ""
     text = value.strip()
-    if "<" in text and ">" in text:
+    # Tag-like opener required (Data nit 3 on #331): plain text
+    # like "guidance <$5B, >$4B" is not markup and must not lose
+    # the span between the angle brackets. Entities unescape in
+    # both branches.
+    if re.search(r"<[a-zA-Z/]", text):
         text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
         text = re.sub(r"(?s)<[^>]+>", " ", text)
-        text = html.unescape(text)
+    text = html.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
