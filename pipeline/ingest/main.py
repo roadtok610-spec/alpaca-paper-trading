@@ -98,6 +98,13 @@ def main(argv=None):
                         help="Local RSS file to fetch instead of the "
                              "network (local dev only).")
     parser.add_argument("--run-id", default=None)
+    parser.add_argument("--window-key", default=None,
+                        help="Duplicate-guard q15 slot "
+                             "YYYYMMDDTHHMMZ; default derives "
+                             "the slot containing now.")
+    parser.add_argument("--force-window", action="store_true",
+                        help="Explicit recorded retry past an "
+                             "existing ingest claim.")
     parser.add_argument("--cadence-state", default=None,
                         help="JSON file holding last-attempt cadence "
                              "state; must exist (missing fails "
@@ -201,6 +208,8 @@ def main(argv=None):
             writes_enabled=(False if scheduled
                             else _writes_enabled_from_env()),
             run_id=args.run_id, cadence_state=cadence_state,
+            window_key=args.window_key or None,
+            force_window=args.force_window,
             # Explicit so tests can patch time.sleep instead of
             # waiting out the per-host spacing interval.
             sleep=time.sleep)

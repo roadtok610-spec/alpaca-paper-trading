@@ -60,6 +60,16 @@ name: Pipeline headline triage (dormant, manual dispatch)
         default: "dry-run"
         type: choice
         options: [dry-run, write]
+      window_key:
+        description: "Duplicate-guard q15 slot YYYYMMDDTHHMMZ; must match the run's derived slot. Empty derives it."
+        required: false
+        default: ""
+        type: string
+      force_window:
+        description: "Explicit recorded retry past an existing triage claim (crashed/partial first dispatch)."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -100,7 +110,11 @@ jobs:
           TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
           TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
           TRIAGE_MODE: ${{ inputs.mode }}
+          TRIAGE_WINDOW_KEY: ${{ inputs.window_key }}
+          TRIAGE_FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
+          FORCE_FLAG=""
+          if [ "$TRIAGE_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
           python3 -m pipeline.ingest.triage_actions \
             --run-id "$TRIAGE_RUN_ID" \
             --date "$TRIAGE_DATE" \
@@ -109,6 +123,8 @@ jobs:
             --already-curated-ids "$TRIAGE_ALREADY_CURATED_IDS" \
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \
+            --window-key "$TRIAGE_WINDOW_KEY" \
+            $FORCE_FLAG \
             --report pipeline-triage-report.json
           cat pipeline-triage-report.json
       - name: Step summary (report readout)

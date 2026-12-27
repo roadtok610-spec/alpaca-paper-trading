@@ -37,6 +37,16 @@ name: Pipeline cross-tick dedupe (manual dispatch, read-only)
         description: "Current run date YYYY-MM-DD (UTC); lookback is this partition + previous 3 UTC dates."
         required: true
         type: string
+      window_key:
+        description: "Duplicate-guard q15 slot YYYYMMDDTHHMMZ; must match the run's derived slot. Empty derives it. Read-only check only."
+        required: false
+        default: ""
+        type: string
+      force_window:
+        description: "Recorded for guard-shape parity; dedupe is read-only and blocks nothing."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -61,13 +71,19 @@ jobs:
         env:
           DEDUPE_RUN_ID: ${{ inputs.run_id }}
           DEDUPE_DATE: ${{ inputs.date }}
+          DEDUPE_WINDOW_KEY: ${{ inputs.window_key }}
+          DEDUPE_FORCE_WINDOW: ${{ inputs.force_window }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
+          FORCE_FLAG=""
+          if [ "$DEDUPE_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
           python3 -m pipeline.ingest.dedupe_actions \
             --run-id "$DEDUPE_RUN_ID" \
             --date "$DEDUPE_DATE" \
+            --window-key "$DEDUPE_WINDOW_KEY" \
+            $FORCE_FLAG \
             --report pipeline-dedupe-report.json
           cat pipeline-dedupe-report.json
       - name: Step summary (report readout)

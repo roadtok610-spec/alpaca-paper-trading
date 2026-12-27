@@ -86,6 +86,30 @@ cannot double-count under two runs. Fresh-run_id-barred-
 while-pending and ``decision_index_pending_expired``
 fail-loud are slice-4 dedupe behaviour, deferred-binding --
 not implemented or proven in this slice.
+
+Duplicate-dispatch guard (Primary ruling Dec 26, 2026,
+#curation thread ts 1798319121.941199): the triage window is
+the ingest run's q15 slot (derived from the run_id timestamp,
+else the manifest started_at; an explicit window_key must
+match it exactly -- no differently-spelled bypass). After
+completeness validation and the existing-report read (store
+reads only) and before the first Put or scrape fetch, write
+mode lists claims/triage/<window>/ and lands its claim stub.
+Claim + no triage report = crashed/partial first dispatch:
+fail loud, retry only via the explicit force input, which
+records the superseded claim keys. Claim + identical existing
+report is the slice-2a repair path above and proceeds without
+a new claim (deterministic log/report keys, byte-identical
+content; body keys are article_id-deterministic). A shifted
+partition stays already_complete even under force -- force
+never overwrites another run's headline decisions. Dry-run
+lists claims read-only, reports an existing claim, and puts
+no claim. Force-retry pre-existing objects (QA pin): log and
+report keys overwrite identically for the same partition;
+body objects are keyed by article_id, so a force re-scrape
+overwrites the same body key -- the force input is the
+operator attestation for that overwrite, recorded in the
+claim and report.
 """
 import argparse
 import json
@@ -107,6 +131,14 @@ from .decision_index import (
     parse_triage_report,
     serialize_triage_report,
     triage_report_key,
+)
+from .duplicate_guard import (
+    DuplicateGuardError,
+    check_and_claim,
+    derive_window_key,
+    list_claim_keys,
+    validate_window_key,
+    window_key_from_run_id,
 )
 from .fetcher import NoFollowTransport
 from .headline_triage import (
@@ -390,7 +422,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
                         kill_switch_guard=None,
-                        user_agent_contact=None):
+                        user_agent_contact=None, window_key=None,
+                        force_window=False):
     """One headline-triage dispatch; returns the counted report.
 
     Order is deliberate: dormancy check before any store read,
@@ -418,6 +451,13 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # Validate the curated key shape before touching the store:
     # a malformed date/run_id is a loud refusal, not a read.
     rejects_key = curated_rejects_key(date_str, run_id)
+    if window_key is not None:
+        validate_window_key(window_key)
+    if not isinstance(force_window, bool):
+        raise DuplicateGuardError(
+            "invalid_window_key",
+            "force_window must be a bool, got %r"
+            % (force_window,))
     if kill_switch_guard is not None \
             and kill_switch_guard.kill_switch_tripped():
         raise TriageActionsError(
@@ -492,6 +532,35 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     existing_report = _read_existing_triage_report(
         store, report_key, caps, date_str=date_str,
         run_id=run_id)
+    # Duplicate-dispatch guard window: the ingest run's q15
+    # slot. An explicit window_key must match the derived
+    # slot exactly -- a differently-spelled or different-slot
+    # key for the same run is the bypass QA pinned shut.
+    derived_window = window_key_from_run_id(run_id)
+    if derived_window is None:
+        started_dt = datetime.strptime(
+            started, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc)
+        derived_window = derive_window_key(started_dt)
+    if window_key is not None and window_key != derived_window:
+        raise DuplicateGuardError(
+            "window_key_mismatch",
+            "window_key %r does not match run %r's derived "
+            "slot %r; refusing a differently-keyed dispatch "
+            "for the same run" % (window_key, run_id,
+                                  derived_window))
+    window_key = derived_window
+    existing_claims = list_claim_keys(
+        store, "triage", window_key, caps)
+    duplicate_guard = {
+        "workflow": "triage",
+        "window_key": window_key,
+        "status": "unchecked",
+        "force": force_window,
+        "claim_key": None,
+        "existing_claim_keys": existing_claims,
+        "superseded_claim_keys": [],
+    }
     if existing_report is not None:
         if existing_report["manifest_key"] != manifest_key:
             raise TriageActionsError(
@@ -521,11 +590,54 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                     existing_report["reject_ids"],
                     audit_sample_size, run_id=run_id),
                 "scrape": None,
+                "window_key": window_key,
+                "duplicate_guard": dict(
+                    duplicate_guard,
+                    status="already_complete_no_claim"),
                 "cap_usage": caps.usage(),
                 "would_be_objects": list(
                     getattr(writer, "would_be", [])),
                 "writes_attempted": writer.writes_attempted,
             }
+    claimed_at = (now.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ") if now is not None else None)
+    if dry_run:
+        duplicate_guard = check_and_claim(
+            store, writer, caps, workflow="triage",
+            window_key=window_key, run_id=run_id,
+            force=force_window, dry_run=True,
+            claimed_at=claimed_at,
+            existing_claim_keys=existing_claims)
+    elif existing_report is not None and existing_claims:
+        # Slice-2a repair: identical partition (shifted
+        # returned already_complete above), deterministic
+        # keys/content. No new claim; the existing claim is
+        # named in the report.
+        duplicate_guard = dict(
+            duplicate_guard, status="existing_claim_repair")
+    else:
+        # First dispatch, pre-guard repair (report, no claim),
+        # or crashed/partial (claim, no report -- check_and_
+        # claim fails loud unless force, superseded recorded).
+        # Project claim + log + report before the claim Put
+        # so a cap refusal strands no claim.
+        if caps.class_a_attempts + 3 > CLASS_A_PER_RUN \
+                or caps.put_attempts + 3 > PUT_PER_RUN:
+            raise CapExceeded(
+                "cap projection refuses before the claim Put: "
+                "claim + reject log + triage report (3 Class "
+                "A / 3 Put) do not fit the remaining ledger %s"
+                % (caps.usage(),))
+        duplicate_guard = check_and_claim(
+            store, writer, caps, workflow="triage",
+            window_key=window_key, run_id=run_id,
+            force=force_window, dry_run=False,
+            claimed_at=claimed_at,
+            existing_claim_keys=existing_claims,
+            claim_id="%s-%s" % (
+                run_id,
+                (claimed_at or "unknown").replace("-", "")
+                .replace(":", "")))
     if caps.class_a_attempts + 2 > CLASS_A_PER_RUN \
             or caps.put_attempts + 2 > PUT_PER_RUN \
             or caps.bytes_written + len(log_body) \
@@ -582,6 +694,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "audit_sample_ids": audit_sample(
             reject_ids, audit_sample_size, run_id=run_id),
         "scrape": scrape,
+        "window_key": window_key,
+        "duplicate_guard": duplicate_guard,
         "cap_usage": caps.usage(),
         "would_be_objects": list(getattr(writer, "would_be", [])),
         "writes_attempted": writer.writes_attempted,
@@ -613,6 +727,13 @@ def main(argv=None):
     parser.add_argument("--audit-sample-size", type=int, default=0)
     parser.add_argument("--mode", choices=("dry-run", "write"),
                         default="dry-run")
+    parser.add_argument("--window-key", default=None,
+                        help="Duplicate-guard q15 slot "
+                             "YYYYMMDDTHHMMZ; must match the "
+                             "run's derived slot.")
+    parser.add_argument("--force-window", action="store_true",
+                        help="Explicit recorded retry past an "
+                             "existing triage claim.")
     parser.add_argument("--store-dir", default=None,
                         help="Local store directory (fixtures/dev "
                              "only; the workflow never passes it).")
@@ -686,9 +807,12 @@ def main(argv=None):
             # uses; workflow maps it only behind both curation
             # gates). Header-only: never in report/body.
             user_agent_contact=os.environ.get(
-                "USER_AGENT_CONTACT"))
+                "USER_AGENT_CONTACT"),
+            window_key=args.window_key or None,
+            force_window=args.force_window)
         return emit(report, 0)
     except (TriageError, TriageActionsError, ScraperError,
+            DuplicateGuardError,
             WritePathUnavailable, R2StoreError, R2WriteError,
             CapExceeded, CounterUnavailable) as exc:
         # R2WriteError included now that the real writer can

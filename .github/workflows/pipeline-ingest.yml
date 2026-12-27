@@ -31,6 +31,11 @@ name: Pipeline ingest (dormant, dry-run default)
 # dry-run ticks (incl. the Cloudflare q15 dispatch) fetch EDGAR and
 # count records, writing nothing; EDGAR records reach R2 only in a
 # Ben-authorized mode=write window like every other source.
+# Duplicate-dispatch guard (Dec 26, 2026 ruling): window_key /
+# force_window inputs feed the claim check in
+# pipeline/ingest/duplicate_guard.py; the concurrency group
+# below serializes same-workflow runs, which is what makes
+# check-then-claim race-free -- do not remove or split it.
 # dormancy test pins this file dispatch-only. See pipeline/README.md.
 "on":
   workflow_dispatch:
@@ -41,6 +46,16 @@ name: Pipeline ingest (dormant, dry-run default)
         default: "dry-run"
         type: choice
         options: [dry-run, write]
+      window_key:
+        description: "Duplicate-guard q15 slot YYYYMMDDTHHMMZ (MM 00/15/30/45). Empty derives the slot containing now; write mode claims it before any fetch."
+        required: false
+        default: ""
+        type: string
+      force_window:
+        description: "Explicit recorded retry past an existing ingest claim for window_key. Never a silent bypass."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -64,6 +79,8 @@ jobs:
       - name: Ingest (dry-run default)
         env:
           INGEST_MODE: ${{ inputs.mode || 'dry-run' }}
+          INGEST_WINDOW_KEY: ${{ inputs.window_key }}
+          INGEST_FORCE_WINDOW: ${{ inputs.force_window }}
           PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}
           # EDGAR fair-access contact (Ben's secret, added Dec 25,
           # 2026): mapped in every mode because dry-run shadow
@@ -89,7 +106,9 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
           R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
         run: |
-          python3 -m pipeline.ingest.main --mode "$INGEST_MODE" --report pipeline-ingest-report.json
+          FORCE_FLAG=""
+          if [ "$INGEST_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
+          python3 -m pipeline.ingest.main --mode "$INGEST_MODE" --window-key "$INGEST_WINDOW_KEY" $FORCE_FLAG --report pipeline-ingest-report.json
           cat pipeline-ingest-report.json
       - name: Step summary (report readout)
         if: always()

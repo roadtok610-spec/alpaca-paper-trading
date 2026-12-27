@@ -71,10 +71,17 @@ from .normalize import (
 )
 from .registry import RegistryError, enabled_sources, feed_url
 from .rss import FeedParseError, parse_rss
+from .duplicate_guard import (
+    DuplicateGuardError,
+    check_and_claim,
+    derive_window_key,
+    validate_window_key,
+)
 from .writer import (
     R2WriteError,
     WritePathUnavailable,
     make_kill_switch_guard,
+    make_r2_store,
     make_writer,
 )
 
@@ -212,7 +219,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                sleep=time.sleep, conditional_state=None,
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
                environ=None, cadence_state=None, r2_transport=None,
-               r2_clock=None):
+               r2_clock=None, window_key=None, force_window=False,
+               claim_store=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
@@ -251,6 +259,22 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     date_str = now.strftime("%Y-%m-%d")
     run_id = run_id or "%s-%s" % (compact, uuid.uuid4().hex[:8])
     caps = caps or CapCounter()
+    # Duplicate-guard window: validate/derive before any
+    # fetch, store read, or Put. An invalid manual window_key
+    # fails the run named, with zero requests.
+    duplicate_guard = None
+    window_key_error = None
+    try:
+        window_key = (validate_window_key(window_key)
+                      if window_key is not None
+                      else derive_window_key(now))
+        if not isinstance(force_window, bool):
+            raise DuplicateGuardError(
+                "invalid_window_key",
+                "force_window must be a bool, got %r"
+                % (force_window,))
+    except DuplicateGuardError as exc:
+        window_key_error = exc
     guard = RuntimeGuard(deadline_seconds=deadline_seconds)
     conditional_state = (conditional_state
                          if conditional_state is not None else {})
@@ -268,6 +292,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     writer = None
 
     try:
+        if window_key_error is not None:
+            raise window_key_error
         if mode == "write" and not writes_enabled:
             raise _RunFailed("writes_not_enabled",
                              "write mode requested but the repo variable "
@@ -326,6 +352,48 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         writer = make_writer(
             mode, writes_enabled, caps=caps, environ=environ,
             transport=r2_transport, clock=r2_clock)
+        # Duplicate-dispatch guard, after the kill switch and
+        # the EDGAR contact preflight (a run that cannot fetch
+        # must not burn the window) and before the first fetch
+        # or Put: write mode lists claims/<window>/ and lands
+        # its claim stub; a duplicate/crashed claim fails loud
+        # here with zero fetches and zero further writes.
+        if mode == "write" and writes_enabled:
+            store_for_claims = claim_store
+            if store_for_claims is None:
+                store_for_claims = make_r2_store(
+                    mode, writes_enabled, caps=caps,
+                    environ=environ, transport=r2_transport,
+                    clock=r2_clock)
+            duplicate_guard = check_and_claim(
+                store_for_claims, writer, caps,
+                workflow="ingest", window_key=window_key,
+                run_id=run_id, force=force_window,
+                dry_run=False, claimed_at=started_at)
+            objects.append({
+                "key": duplicate_guard["claim_key"],
+                "size": duplicate_guard["claim_size"],
+                "records": 0, "layer": "claim"})
+        elif claim_store is not None:
+            # Dry-run with a readable store (local/tests):
+            # report an existing claim, write no claim.
+            duplicate_guard = check_and_claim(
+                claim_store, writer, caps, workflow="ingest",
+                window_key=window_key, run_id=run_id,
+                force=force_window, dry_run=True,
+                claimed_at=started_at)
+        else:
+            # Production dry-run holds no R2 credentials: say
+            # the check was not run, never claim a clean window.
+            duplicate_guard = {
+                "workflow": "ingest",
+                "window_key": window_key,
+                "status": "not_checked_dry_run_no_credentials",
+                "force": force_window,
+                "claim_key": None,
+                "existing_claim_keys": [],
+                "superseded_claim_keys": [],
+            }
         prior_by_id = {}
         all_raw = []
         all_normalized = []
@@ -615,7 +683,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 cadence_state=(dict(cadence_state)
                                if cadence_state is not None
                                else None),
-                throttled_sources=list(throttled_sources))
+                throttled_sources=list(throttled_sources),
+                window_key=window_key,
+                duplicate_guard=duplicate_guard)
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
             if len(body) == manifest_size:
                 break
@@ -628,6 +698,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         reason = manifest_reason
         objects.append({"key": manifest_key_value, "size": len(body),
                         "records": 0, "layer": "manifest"})
+    except DuplicateGuardError as exc:
+        outcome = "failed"
+        reason = exc.reason
+        failures.append({"reason": exc.reason,
+                         "detail": exc.detail})
     except _RunFailed as exc:
         outcome = "failed"
         reason = exc.reason
@@ -682,6 +757,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "objects": objects,
         "manifest_key": manifest_key_value,
         "manifest": manifest,
+        "window_key": window_key,
+        "duplicate_guard": duplicate_guard,
         "cap_usage": caps.usage(),
         "near_duplicate_hints": hints_all,
         "failures": failures,

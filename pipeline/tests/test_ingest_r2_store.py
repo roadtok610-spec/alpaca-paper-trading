@@ -486,14 +486,18 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
         self.assertIn(
             "curated-index/triage-reports/%s/%s.json"
             % (DATE, RUN), transport.objects)
-        # Reject log + triage report + one body Put, all real.
-        self.assertEqual(report["writes_attempted"], 3)
+        # Duplicate-guard claim + reject log + triage report
+        # + one body Put, all real; claim key landed in R2.
+        self.assertEqual(report["writes_attempted"], 4)
+        self.assertIn(report["duplicate_guard"]["claim_key"],
+                      transport.objects)
         # Guard read + manifest + batch + existing-triage-
         # report read attempt (absent counts, #312 BLOCK fix)
-        # = 4 Class B; manifest listing + 3 Puts = 4 Class A.
+        # = 4 Class B; manifest listing + claims listing +
+        # 4 Puts = 6 Class A.
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 4)
-        self.assertEqual(report["cap_usage"]["put_attempts"], 3)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 6)
+        self.assertEqual(report["cap_usage"]["put_attempts"], 4)
 
     def test_triage_kill_switch_tripped_before_any_read(self):
         transport = self.seed_triage()

@@ -94,8 +94,12 @@ def tick_phase_due(entry, now):
 
     A tick-phase source polls only in the first tick window of
     each interval (q30: the :00 and :30 ticks; q60: :00), so it
-    polls at most once per interval with no cross-run state to
-    lose -- the property the fail-closed state rule protects,
+    polls at most once per interval on scheduled ticks with
+    no cross-run state to lose (the phase window is 15 minutes
+    wide, so a manual dispatch plus the scheduled tick inside
+    one window can poll twice in an interval, and a :14 poll
+    followed by :30 is 16 minutes apart -- bucket semantics,
+    named here so "at most once" reads as scheduled-tick-only) -- the property the fail-closed state rule protects,
     obtained from the clock instead of a store. It is only for
     sources with no quota/auth backoff to protect (outlet RSS,
     registry-validated): a failure retries next interval, never
