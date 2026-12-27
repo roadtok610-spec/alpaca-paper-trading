@@ -1,0 +1,91 @@
+name: Pipeline close run (dormant, manual dispatch)
+# Decision-index slice 2b (Primary slicing ruling #pipeline
+# ts 1798214721.744649; design note
+# pipeline/docs/decision-index-design.md section 3): Data
+# dispatches explicitly after a run's decisions are complete,
+# with run_id + date. The dispatch verifies the four-bucket
+# exact cover and appends the run to curated-index/<date>.json
+# as one Put. Re-closing an identical run is a no-op.
+#
+# Dormant by construction: workflow_dispatch only, no schedule
+# or push trigger, dry-run by default. R2 secrets reach the
+# close step only when mode=write AND CURATION_WRITES_ENABLED
+# is truthy, exactly like triage, so dry-run/disabled dispatches
+# receive no credentials and the CLI fails closed
+# (r2_store_unavailable_phase3 dry-run, writes_not_enabled
+# write-with-variable-off) -- nothing read or written. The
+# variable stays unset until Ben's curation go-ahead; writing an
+# index object needs the same Ben-authorized write window as
+# any other curation write. Inputs reach the CLI through env,
+# never interpolated into the shell script.
+# Closes serialize per date (concurrency group below): a
+# read-modify-write race can lose an update, which slice 4's
+# listing cross-check detects and a re-run repairs -- detection
+# is the guarantee, serialization is only hygiene.
+"on":
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Ingest run_id whose decisions are complete."
+        required: true
+        type: string
+      date:
+        description: "Run date YYYY-MM-DD (UTC)."
+        required: true
+        type: string
+      mode:
+        description: "Run mode. Dry-run writes nothing and holds no R2 credentials; write also requires the CURATION_WRITES_ENABLED repo variable (Ben gate)."
+        required: true
+        default: "dry-run"
+        type: choice
+        options: [dry-run, write]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-close-${{ inputs.date }}
+  cancel-in-progress: false
+
+jobs:
+  close:
+    name: Close-run dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Close run (dry-run default)
+        env:
+          CURATION_WRITES_ENABLED: ${{ vars.CURATION_WRITES_ENABLED }}
+          # Write credentials only when BOTH gates are on; the
+          # truthy set matches the CLI's env check.
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          CLOSE_RUN_ID: ${{ inputs.run_id }}
+          CLOSE_DATE: ${{ inputs.date }}
+          CLOSE_MODE: ${{ inputs.mode }}
+        run: |
+          python3 -m pipeline.ingest.close_actions \
+            --run-id "$CLOSE_RUN_ID" \
+            --date "$CLOSE_DATE" \
+            --mode "$CLOSE_MODE" \
+            --report pipeline-close-report.json
+          cat pipeline-close-report.json
+      - name: Step summary (report readout)
+        if: always()
+        # Readout only: never mask the dispatch step's outcome.
+        continue-on-error: true
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-close-report.json --title "Pipeline close run"
+      - name: Upload close report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-close-report
+          path: pipeline-close-report.json
+          retention-days: 7
