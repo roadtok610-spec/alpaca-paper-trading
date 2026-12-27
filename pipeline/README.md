@@ -157,9 +157,16 @@ terms reading).
   faster than q15); scheduled ticks are dry-run shadow, Phase
   4/recurring writes stay Ben-gated, and no write dispatch may
   include Alpaca News records until storing them is explicitly
-  accepted. Missing/blank env fails the run closed before any
-  fetch (`missing_credentials`, fail-closed kept per the #320
-  ruling — never a counted skip). One 50-item page per q15 poll; a
+  accepted. Missing/blank/malformed env fails the run closed
+  before any fetch (`missing_credentials`, fail-closed kept per
+  the #320 ruling — never a counted skip); credential values are
+  stripped of pasted whitespace before the auth headers (Dec 27,
+  2026, after the first shadow ticks failed `http_401`). An
+  Alpaca auth rejection (`http_401`/`http_403`) in dry-run/shadow
+  is contained to this source — counted `auth_failed` entry,
+  `auth_failed_sources` in report/manifest, other sources still
+  fetch — but the run outcome stays failed and the tick exits
+  red; write mode still raises before any write. One 50-item page per q15 poll; a
   returned `next_page_token` is surfaced as
   `next_page_token_present` in the source report, never silent —
   a token at q15 means the page window is overflowing and is the

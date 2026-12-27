@@ -50,7 +50,7 @@ _SCALAR_FIELDS = (
     "manifest_key", "rejects_key", "reject_log_lines",
     "triage_report_key", "writes_attempted", "deletes_attempted",
     "items_seen", "records_written", "bytes_written",
-    "failures", "throttled_sources",
+    "failures", "throttled_sources", "auth_failed_sources",
 )
 # Nested counter dicts rendered as ``key=value`` pairs; only
 # int/bool values inside them render.

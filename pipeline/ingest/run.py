@@ -25,6 +25,21 @@ tick exits green and other sources continue. It is never silent:
 with the one enabled source throttled the report says records=0,
 reason="throttled". 429 is never retried in-run (the next q15 tick
 is the retry); every other failure still fails the run.
+
+One containment, not an exception (Dec 27, 2026, first Alpaca
+News shadow ticks after the #325 flip all failed http_401 and
+aborted the tick before later sources): an Alpaca News auth
+rejection (http_401/http_403) in dry-run/shadow is contained to
+that source -- a counted auth_failed source entry, a top-level
+failure, auth_failed_sources in report and manifest -- and the
+remaining sources still fetch, but the run outcome is still
+failed and the tick still exits red. It is never a counted
+non-failure like throttled_skip: rejected credentials are a
+config failure for Ben to fix, and missing/blank/malformed env
+still fails the whole run closed before any fetch
+(missing_credentials). Write mode keeps the old behaviour: an
+auth rejection raises before any write, so a write dispatch
+never lands a partial-source manifest as if it were complete.
 """
 import json
 import os
@@ -88,6 +103,10 @@ from .writer import (
 # Fetch reasons that mean "the host is throttling us", not "the
 # feed is broken": a counted non-failure (see module docstring).
 THROTTLED_REASONS = ("http_429", "http_503")
+
+# Alpaca News auth rejection: contained per-source in dry-run
+# only, run still failed (see module docstring).
+AUTH_FAILURE_REASONS = ("http_401", "http_403")
 
 
 class _RunFailed(Exception):
@@ -282,6 +301,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
 
     sources_report = []
     throttled_sources = []
+    auth_failed_sources = []
+    auth_failure_reason = None
     failures = []
     hints_all = []
     objects = []
@@ -445,13 +466,23 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 # any fetch; values never enter the report/manifest.
                 key_name = entry.get("api_key_secret_name") or ""
                 secret_name = entry.get("api_secret_secret_name") or ""
-                key_value = environ.get(key_name) or ""
-                secret_value = environ.get(secret_name) or ""
-                if not key_value.strip() or not secret_value.strip():
+                # Strip pasted whitespace (the EDGAR contact is
+                # stripped the same way): a trailing newline from
+                # pasting a secret into Actions must not ride
+                # into the auth header verbatim and 401 every
+                # tick. Internal whitespace means the value is
+                # malformed, not a credential: fail closed
+                # before any fetch, values never in the report.
+                key_value = (environ.get(key_name) or "").strip()
+                secret_value = (environ.get(secret_name) or "").strip()
+                if (not key_value or not secret_value
+                        or any(c.isspace() for c in key_value)
+                        or any(c.isspace() for c in secret_value)):
                     raise _RunFailed(
                         "missing_credentials",
-                        "alpaca-news env %s/%s not set; refusing to "
-                        "poll unauthenticated"
+                        "alpaca-news env %s/%s not set or "
+                        "malformed; refusing to poll "
+                        "unauthenticated"
                         % (key_name or "?", secret_name or "?"))
                 extra_headers = {
                     "Accept": "application/json",
@@ -494,6 +525,35 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         record_attempt(cadence_state, entry, now,
                                        exc.reason)
                         attempt_recorded = True
+                    if (entry["family"] == "alpaca-news"
+                            and exc.reason in AUTH_FAILURE_REASONS
+                            and mode != "write"):
+                        # Contained, not forgiven (module
+                        # docstring): counted auth_failed entry
+                        # + top-level failure, other sources
+                        # continue, run outcome still failed.
+                        last_fetch_at_by_host[entry["host"]] = \
+                            time.monotonic()
+                        auth_failed_sources.append(entry["id"])
+                        auth_failure_reason = exc.reason
+                        failure = {"reason": exc.reason,
+                                   "detail": str(exc)}
+                        failures.append(failure)
+                        sources_report.append({
+                            "source": entry["id"],
+                            "family": entry["family"],
+                            "feed_url": url,
+                            "fetched_at": fetched_at,
+                            "items_seen": 0,
+                            "records": 0,
+                            "duplicates": 0,
+                            "failures": [failure],
+                            "record_ids": [],
+                            "content_hashes": [],
+                            "auth_failed": True,
+                            "auth_reason": exc.reason,
+                        })
+                        continue
                     if exc.reason not in THROTTLED_REASONS:
                         raise
                     # Throttled host, healthy pipeline: counted
@@ -647,6 +707,14 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             "throttled" if throttled_sources and fetched and all(
                 src.get("throttled_skip") for src in fetched)
             else None)
+        if auth_failed_sources:
+            # Contained auth rejection: batches/manifest still
+            # land (null writer in dry-run) so the tick's other
+            # sources stay measurable, but outcome/reason say
+            # failed -- never a green tick on rejected
+            # credentials.
+            outcome = "failed"
+            manifest_reason = auth_failure_reason
         manifest_key_value = manifest_key(compact, run_id)
         # The manifest ledger must foot: its cap_usage and objects
         # include the manifest put itself. The manifest's own size is
@@ -665,7 +733,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             projected["bytes_written"] += manifest_size
             manifest = build_manifest(
                 run_id=run_id, started_at=started_at,
-                finished_at=finished_at, outcome="success",
+                finished_at=finished_at, outcome=outcome,
                 reason=manifest_reason,
                 sources=sources_report,
                 objects=list(objects) + [{
@@ -684,6 +752,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                if cadence_state is not None
                                else None),
                 throttled_sources=list(throttled_sources),
+                auth_failed_sources=list(auth_failed_sources),
                 window_key=window_key,
                 duplicate_guard=duplicate_guard)
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
@@ -753,6 +822,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "records": sum(src.get("records", 0)
                        for src in sources_report),
         "throttled_sources": throttled_sources,
+        "auth_failed_sources": auth_failed_sources,
         "sources": sources_report,
         "objects": objects,
         "manifest_key": manifest_key_value,
