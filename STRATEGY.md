@@ -9,9 +9,14 @@ that is not `paper-api.alpaca.markets`.
 The paper account actually holds $100,000. The strategy pretends it has
 $2,000, tracked in `state.json` (virtual cash + virtual positions).
 `trade.py` enforces it: any buy that would leave less than $150 virtual
-cash is refused. Never trade TSLA or NVDA (Ben: share price too high for
-this budget). No margin use beyond the paper account's own defaults; keep
-total deployed under the $2,000 virtual budget at all times.
+cash is refused. No ticker exclusions: Ben removed the universe
+constraint and the TSLA/NVDA ban on Dec 27, 2026 — buys are based on
+articles, and all US-listed companies (including listed ADRs) are
+considered; OTC names are flagged scope-unpinned in curation and not
+traded until Ben pins them, and TSX-only listings stay out.
+Liquidity/spread is flagged in the brief and decided at Primary's
+decision time, never a curation reject. No margin use beyond the paper
+account's own defaults; keep total deployed under the $2,000 virtual budget at all times.
 
 ## Basket (prices = Dec 1, 2026 close, live-checked)
 
@@ -24,8 +29,12 @@ small/mid-cap slice in `universe_smallcap.txt`: the S&P 500
 721 symbols in total. `screen.py` fetches 25 daily bars per symbol in batches,
 scores each with `analyze.score_bars` (one score definition: the last 25
 completed bars — issue #36, see the completed-bar policy below), and prints
-the ranked table plus the top buy candidates. TSLA and NVDA are in the
-file but NEVER traded (Ben's ban) — screen.py excludes them. 11 names had
+the ranked table plus the top buy candidates. This universe list and
+screen are interim candidate discovery only, not an eligibility gate
+(Ben, Dec 27, 2026): an article brief on any in-scope name is eligible
+at decision time subject to the shell sizing/liquidity checks, whether
+or not the name is in universe.txt, and TSLA/NVDA are screened and
+tradable like any other name. 11 names had
 no data on the first run (stale IEX feed — their last bars are months
 old); the screener reports them and skips them, which is correct — stale
 bars would corrupt the score. First full screen (Dec 4): 508/521 screened,
@@ -277,7 +286,7 @@ without asking whether the week's results earned one.
    Completed-bar policy above. With `--execute`
    it places the exit sells. Do this before any buy decision.
 5. Execute buys via `trade.py buy-shell SYMBOL` — it enforces the shell
-   in code (SKIP over $300 / under $100, banned symbols, already-held,
+   in code (SKIP over $300 / under $100, already-held,
    benched, max 2 buys/day, $150 cash floor) and records entry,
    entry_date, stop and hold_days in state.json. Plain `trade.py
    buy` does not enforce the shell — use it only for manual, non-shell

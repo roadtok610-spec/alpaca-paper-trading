@@ -8,8 +8,9 @@ Selection rule (pre-registered on issue #92 before any fetch):
   (S&P requires a minimum market cap and liquidity for inclusion), which
   is the issue's market-cap floor, inherited rather than re-measured —
   Alpaca bars carry no market-cap field.
-- Dedupe against universe.txt (521 names) and the BANNED set (TSLA,
-  NVDA — never traded); crypto cannot appear in these lists.
+- Dedupe against universe.txt (521 names; TSLA/NVDA are already in it,
+  so slice selection is unchanged by the Dec 27, 2026 ban removal);
+  crypto cannot appear in these lists.
 - Liquidity floor (screen.passes_liquidity_floor): last completed close >= $5.00
   and trailing-60-bar mean daily dollar volume >= $5M/day, on
   split-adjusted Alpaca bars. The 60-bar window matches the cost
@@ -54,7 +55,7 @@ import trade  # noqa: E402
 from adjust_splits import RATIOS  # noqa: E402
 from cache_freshness import (MANIFEST, check_adjusted_cache,  # noqa: E402
                              write_manifest)
-from screen import (BANNED, MIN_SLICE_DOLLAR_ADV,  # noqa: E402
+from screen import (MIN_SLICE_DOLLAR_ADV,  # noqa: E402
                     MIN_SLICE_PRICE, load_universe,
                     passes_liquidity_floor)
 
@@ -355,7 +356,7 @@ def write_slice_file(symbols, stats, path=SLICE_FILE):
         '# Source: S&P MidCap 400 + S&P SmallCap 600 constituents\n'
         '# (Wikipedia, List_of_S%26P_400_companies /\n'
         '# List_of_S%26P_600_companies, fetched 2026-12-10), minus the\n'
-        '# 521 names already in universe.txt, minus BANNED (TSLA, NVDA).\n'
+        '# 521 names already in universe.txt.\n'
         '# Liquidity floor (screen.passes_liquidity_floor, 60-bar\n'
         '# admission window): last completed close >= $5.00, trailing-60-bar mean\n'
         '# daily dollar volume >= $5M. Ranked by trailing-60-bar dollar\n'
@@ -400,12 +401,12 @@ def main(argv=None, clock=None):
     current = set(load_universe(UNIVERSE))
     candidates = []
     for sym in tickers:
-        if sym in current or sym in BANNED or '/' in sym:
+        if sym in current or '/' in sym:
             continue
         if sym not in candidates:
             candidates.append(sym)
     log(f'  candidates after dedupe: {len(candidates)} '
-        f'(dropped {len(tickers) - len(candidates)} already-held/banned)')
+        f'(dropped {len(tickers) - len(candidates)} already-held)')
 
     log('3. Recent bars for the admission floor ...')
     start = (datetime.datetime.now(datetime.timezone.utc)

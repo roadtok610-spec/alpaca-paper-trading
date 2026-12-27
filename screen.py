@@ -4,8 +4,10 @@ issue #92 small/mid-cap slice in universe_smallcap.txt) in batches.
 
 Fetches 25 daily bars per symbol via Alpaca's multi-symbol bars endpoint,
 scores each with analyze.score_bars (the same score as analyze.py), and
-prints a ranked table plus the top buy candidates. TSLA and NVDA are
-excluded from candidates (Ben's ban — never trade them). Crypto is scored
+prints a ranked table plus the top buy candidates. No ticker
+exclusions (Ben, Dec 27, 2026: TSLA/NVDA ban removed; this universe
+list is interim candidate discovery, not an eligibility gate — article
+briefs on any in-scope name are eligible at decision time). Crypto is scored
 separately via trade.bars (crypto endpoint).
 
 Slice names (universe_smallcap.txt) are admitted conditionally: a slice
@@ -31,7 +33,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trade
 from analyze import score_symbol_bars
 
-BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
 BATCH = 100
 
 # Liquidity floor for the issue #92 small/mid-cap slice (stated on the
@@ -152,7 +153,7 @@ def main(argv=None, clock=None):
     slice_syms = load_slice(os.path.join(here, SLICE_FILE))
     syms = syms + [s for s in slice_syms if s not in syms]
     slice_set = set(slice_syms)
-    stocks = [s for s in syms if '/' not in s and s not in BANNED]
+    stocks = [s for s in syms if '/' not in s]
     cryptos = [s for s in syms if '/' in s]
     bars = fetch_stock_bars(stocks)
 
