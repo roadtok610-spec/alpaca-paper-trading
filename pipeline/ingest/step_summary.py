@@ -46,6 +46,7 @@ _FIELD_CAP = 120
 # unknown future fields) is never rendered.
 _SCALAR_FIELDS = (
     "outcome", "reason", "run_id", "date", "mode", "dry_run",
+    "window_key",
     "manifest_key", "rejects_key", "reject_log_lines",
     "triage_report_key", "writes_attempted", "deletes_attempted",
     "items_seen", "records_written", "bytes_written",
@@ -95,6 +96,28 @@ def _reason_counts(name, counts):
     if not pairs:
         return None
     return "- %s: %s" % (name, ", ".join(pairs))
+
+
+def _duplicate_guard_line(report):
+    guard = report.get("duplicate_guard")
+    if not isinstance(guard, dict):
+        return None
+    status = guard.get("status")
+    if not isinstance(status, str) or not status:
+        return None
+    line = "- duplicate_guard: %s" % _clean(status, 60)
+    if guard.get("force") is True:
+        line += " (force)"
+    superseded = guard.get("superseded_claim_keys")
+    if isinstance(superseded, list) and superseded:
+        line += " superseded_claims=%d (%s)" % (
+            len(superseded),
+            ", ".join(_clean(k, 80) for k in superseded[:3]))
+    existing = guard.get("existing_claim_keys")
+    if isinstance(existing, list) and existing \
+            and status != "forced":
+        line += " existing_claims=%d" % len(existing)
+    return line
 
 
 def _completeness_line(report):
@@ -254,6 +277,9 @@ def render_summary(report, title):
     # "detail" never renders (#317 follow-up nit): at some call
     # sites it is str(exc), not clean by construction. The named
     # reason above is the readout; detail stays in the artifact.
+    line = _duplicate_guard_line(report)
+    if line:
+        lines.append(line)
     line = _completeness_line(report)
     if line:
         lines.append(line)

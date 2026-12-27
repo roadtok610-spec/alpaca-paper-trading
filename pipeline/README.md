@@ -696,6 +696,34 @@ unparseable body key) has no production caller yet: the
 maximize-passes cycle PR is the deferred caller, so its
 fixtures are not live coverage until that wiring lands.
 
+Duplicate-dispatch guard (Primary ruling Dec 26, 2026, after two
+seats dispatched the cycle-5 ingest write in one window):
+duplicate = same `window_key`, the canonical q15 UTC slot
+`YYYYMMDDTHHMMZ` (MM 00/15/30/45) scheduled ticks derive, never
+manifest-in-last-N-minutes. Ingest/triage write mode list
+`claims/<workflow>/<window>/` and land a claim stub
+(`claims/<workflow>/<window>/<run-id>.json`, window_key +
+run_id) before the first fetch/Put; an existing claim -- a
+completed or crashed/partial first run -- fails loud with zero
+further writes, and retry is only via the explicit
+`force_window` input with a new run_id, superseded claim keys
+preserved under their own keys and named in the claim, report,
+manifest (ingest), and step summary. Dry-run puts no claim and
+reports an existing one where it can read the store (production
+ingest dry-run holds no credentials and records the check as
+not run). Dedupe runs the same derivation/validation plus a
+read-only claims check and lands no claim, preserving its
+read-only containment. Listing pages reserve Class A and the
+claim Put reserves Class A/Put/bytes before their requests on
+the run's one caps ledger; an incomplete listing fails loud
+with zero writes. Check-then-claim is race-free only because
+each workflow's concurrency group serializes same-workflow
+runs -- removing or splitting a group reopens the duplicate
+window (the claim Put is not conditional). Nothing is enabled
+by the guard; write gates and Ben's Phase 4/recurring
+go-ahead are unchanged, and no Phase 4/recurring writes
+before this merges.
+
 ## Read API + curated write (deployed)
 
 - `read-api/` — REST schema (OpenAPI 3.1) + Cloudflare Worker

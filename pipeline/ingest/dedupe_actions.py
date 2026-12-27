@@ -92,16 +92,35 @@ A decision folder for the current run itself, if one already
 exists (re-dispatch after triage), counts like any other:
 its decided records are already_curated, so a re-run triages
 only what was never decided instead of double-curating.
+
+Duplicate-dispatch guard (Primary ruling Dec 26, 2026,
+#curation thread ts 1798319121.941199): dedupe runs the same
+window_key derivation/validation as ingest/triage (the run's
+q15 slot; an explicit window_key must match it exactly) and a
+read-only claims check for its own namespace, recorded in the
+report. It lands no claim: dedupe is read-only by Ben's final
+call above, and a duplicate dedupe writes nothing -- its
+report is deterministic for the same manifest/curated state
+-- so there is no duplicate-write exposure to claim against.
+The force input is accepted and recorded for shape parity;
+it bypasses nothing here because nothing is blocked.
 """
 import argparse
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from .caps import (
     CLASS_B_PER_RUN,
     CapCounter,
     CapExceeded,
     CounterUnavailable,
+)
+from .duplicate_guard import (
+    DuplicateGuardError,
+    check_claims_read_only,
+    derive_window_key,
+    validate_window_key,
+    window_key_from_run_id,
 )
 from .cross_tick_dedupe import (
     DedupeError,
@@ -356,7 +375,8 @@ class _ManifestLocator:
         return manifest_key, pairs, manifest
 
 
-def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
+def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
+                        window_key=None, force_window=False):
     """One pre-triage dedupe dispatch; returns the counted report.
 
     ``store`` is the read-only protocol: ``list_page`` +
@@ -374,6 +394,13 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
             "invalid_read_store",
             "read store must provide list_page/get_object; "
             "enumeration runs on a read-only surface only")
+    if window_key is not None:
+        validate_window_key(window_key)
+    if not isinstance(force_window, bool):
+        raise DuplicateGuardError(
+            "invalid_window_key",
+            "force_window must be a bool, got %r"
+            % (force_window,))
     # Validate date + run_id shape before touching the store.
     try:
         curated_rejects_key(date_str, run_id)
@@ -386,6 +413,28 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
     manifest_key, current_pairs, _current_manifest = \
         locator.load(date_str, run_id)
     current_reads = locator.reads
+    # Duplicate-guard read-only check (see module docstring):
+    # derive the run's q15 slot, refuse a mismatched explicit
+    # key, list this workflow's claims for the slot (one
+    # Class A page reserved before the request), record and
+    # continue -- dedupe writes nothing either way.
+    derived_window = window_key_from_run_id(run_id)
+    if derived_window is None:
+        started_dt = datetime.strptime(
+            _current_manifest["started_at"],
+            "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        derived_window = derive_window_key(started_dt)
+    if window_key is not None and window_key != derived_window:
+        raise DuplicateGuardError(
+            "window_key_mismatch",
+            "window_key %r does not match run %r's derived "
+            "slot %r; refusing a differently-keyed dispatch "
+            "for the same run" % (window_key, run_id,
+                                  derived_window))
+    window_key = derived_window
+    duplicate_guard = check_claims_read_only(
+        store, caps, workflow="dedupe", window_key=window_key)
+    duplicate_guard["force"] = force_window
     current_records = [
         {"record_id": record_id, "content_hash": content_hash}
         for record_id, content_hash in current_pairs]
@@ -597,6 +646,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None):
             "current_manifest": current_reads,
             "total": reads_total,
         },
+        "window_key": window_key,
+        "duplicate_guard": duplicate_guard,
         "cap_usage": caps.usage(),
         "writes_attempted": 0,
     }
@@ -614,6 +665,14 @@ def main(argv=None):
     parser.add_argument("--store-dir", default=None,
                         help="Local store directory (fixtures/dev "
                              "only; the workflow never passes it).")
+    parser.add_argument("--window-key", default=None,
+                        help="Duplicate-guard q15 slot "
+                             "YYYYMMDDTHHMMZ; must match the "
+                             "run's derived slot.")
+    parser.add_argument("--force-window", action="store_true",
+                        help="Recorded for guard-shape parity; "
+                             "dedupe is read-only and blocks "
+                             "nothing.")
     parser.add_argument("--report", default=None)
     args = parser.parse_args(argv)
 
@@ -636,7 +695,9 @@ def main(argv=None):
             try:
                 report = run_dedupe_dispatch(
                     LocalDirectoryStore(args.store_dir),
-                    run_id=args.run_id, date_str=args.date)
+                    run_id=args.run_id, date_str=args.date,
+                    window_key=args.window_key or None,
+                    force_window=args.force_window)
             except TriageActionsError as exc:
                 raise DedupeActionsError(exc.reason, exc.detail)
             return emit(report, 0)
@@ -655,9 +716,12 @@ def main(argv=None):
                 "%s. Nothing was read or written; local "
                 "fixtures use --store-dir." % exc)
         report = run_dedupe_dispatch(
-            store, run_id=args.run_id, date_str=args.date)
+            store, run_id=args.run_id, date_str=args.date,
+            window_key=args.window_key or None,
+            force_window=args.force_window)
         return emit(report, 0)
     except (DedupeError, TriageError, DedupeActionsError,
+            DuplicateGuardError,
             R2StoreError, CapExceeded, CounterUnavailable) as exc:
         return emit({
             "outcome": "failed",

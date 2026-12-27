@@ -286,6 +286,11 @@ class ProductionWiringTestCase(unittest.TestCase):
     def test_clear_flag_then_writes_share_caps_ledger(self):
         r2 = FakeR2Transport(responses=[
             (404, {}, b"<Error><Code>NoSuchKey</Code></Error>"),
+            # Duplicate-guard claims listing: empty window.
+            (200, {}, b"<ListBucketResult>"
+                      b"<IsTruncated>false</IsTruncated>"
+                      b"</ListBucketResult>"),
+            (200, {"ETag": '"claim"'}, b""),
             (200, {"ETag": '"raw"'}, b""),
             (200, {"ETag": '"normalized"'}, b""),
             (200, {"ETag": '"manifest"'}, b""),
@@ -295,11 +300,15 @@ class ProductionWiringTestCase(unittest.TestCase):
             environ=dict(FAKE_ENV))
         self.assertEqual(report["outcome"], "success", report)
         self.assertEqual(len(feed.calls), 1)
-        self.assertEqual(r2.methods, ["GET", "PUT", "PUT", "PUT"])
-        self.assertEqual(report["writes_attempted"], 3)
+        # Kill-switch GET, claims-listing GET, then claim +
+        # raw + normalized + manifest Puts on one ledger.
+        self.assertEqual(r2.methods,
+                         ["GET", "GET", "PUT", "PUT", "PUT",
+                          "PUT"])
+        self.assertEqual(report["writes_attempted"], 4)
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 1)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 3)
-        self.assertEqual(report["cap_usage"]["put_attempts"], 3)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 5)
+        self.assertEqual(report["cap_usage"]["put_attempts"], 4)
 
     def test_dry_run_unchanged_no_credentials_no_r2_request(self):
         r2 = FakeR2Transport()

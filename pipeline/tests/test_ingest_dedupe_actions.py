@@ -188,11 +188,15 @@ class DedupeDispatchTests(unittest.TestCase):
         self.assertEqual(report["object_reads"], {
             "reject_logs": 1, "decision_manifests": 1,
             "current_manifest": 1, "total": 3})
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 7)
+        # Class A = P + 1 duplicate-guard claims listing page.
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 8)
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
         self.assertEqual(report["cap_usage"]["put_attempts"], 0)
+        self.assertEqual(
+            report["duplicate_guard"]["status"],
+            "no_existing_claim")
         # The store saw exactly the counted requests.
-        self.assertEqual(len(store.list_calls), 7)
+        self.assertEqual(len(store.list_calls), 8)
         self.assertEqual(len(store.get_calls), 3)
 
     def test_decision_outside_lookback_not_enumerated(self):
@@ -352,7 +356,7 @@ class DedupeDispatchTests(unittest.TestCase):
         class DupStore(FakeReadOnlyStore):
             def list_page(self, prefix, continuation_token=None):
                 self.list_calls.append(prefix)
-                if prefix.startswith("manifests/"):
+                if prefix.startswith(("manifests/", "claims/")):
                     return super().list_page(
                         prefix, continuation_token)
                 key = prefix + "run-prior/b2.txt"

@@ -135,10 +135,15 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(keys[1], report["triage_report_key"])
         self.assertIn("bodies/2026-12-24/%s.txt" % A2, keys)
         # One ledger: log Put + triage-report Put + 2 body
-        # Puts; listing Class A, manifest + batch reads Class B.
+        # Puts; manifest listing + duplicate-guard claims
+        # listing Class A (dry-run puts no claim), manifest +
+        # batch reads Class B.
         self.assertEqual(report["cap_usage"]["put_attempts"], 4)
         self.assertEqual(
-            report["cap_usage"]["class_a_attempts"], 1 + 4)
+            report["cap_usage"]["class_a_attempts"], 2 + 4)
+        self.assertEqual(
+            report["duplicate_guard"]["status"],
+            "no_existing_claim_dry_run")
         # Manifest + batch + existing-triage-report read attempt
         # (absent counts, #312 BLOCK fix).
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
@@ -524,7 +529,11 @@ class CurationCliGateTestCase(unittest.TestCase):
                 "CURATION_WRITES_ENABLED": "yes"})
         self.assertEqual(code, 0)
         self.assertEqual(report["outcome"], "success")
-        self.assertEqual(report["writes_attempted"], 2)
+        # Duplicate-guard claim Put + reject log + triage
+        # report (no survivors in this CLI fixture).
+        self.assertEqual(report["writes_attempted"], 3)
+        self.assertEqual(
+            report["duplicate_guard"]["status"], "claimed")
         self.assertEqual(calls, [("writer", "write", True),
                                  ("store", "write", True),
                                  ("guard", "write", True)])

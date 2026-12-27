@@ -55,7 +55,8 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    reason, sources, objects, cap_usage, writes_attempted,
                    near_duplicate_hints, failures, registry_version,
                    cadence_state=None,
-                   throttled_sources=None):
+                   throttled_sources=None, window_key=None,
+                   duplicate_guard=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -88,4 +89,12 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # rate per source/host stays measurable from manifests
         # alone (Phase 3 precondition input). Empty = none.
         "throttled_sources": list(throttled_sources or []),
+        # Duplicate-dispatch guard (Dec 26, 2026 ruling): the
+        # q15 window slot this run claimed, and the guard
+        # record (claim key, force, superseded claims). A
+        # manifest carrying a window_key another manifest also
+        # carries is a forced retry or a guard breach -- never
+        # silent either way.
+        "window_key": window_key,
+        "duplicate_guard": duplicate_guard,
     }
