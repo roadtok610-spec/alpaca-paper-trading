@@ -66,7 +66,8 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 SCHEMA = "decision-index/v1"
-TRIAGE_REPORT_SCHEMA = "triage-report/v1"
+TRIAGE_REPORT_SCHEMA = "triage-report/v2"
+TRIAGE_REPORT_SCHEMA_V1 = "triage-report/v1"
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 DECISION_KINDS = ("headline_reject", "brief", "body_reject")
@@ -96,7 +97,18 @@ _MANIFEST_KEY_RE = re.compile(
     r"^manifests/(\d{8}T\d{6}Z)-([A-Za-z0-9][A-Za-z0-9._-]*)\.json$")
 
 _INDEX_KEYS = frozenset({"schema", "date", "generated_at", "runs"})
+# below_pool_count / pool_undecided_count are the maximize-
+# passes close amendment (Primary #prs ts 1798387779.071829):
+# undecided buckets are count-only in the index, never entries,
+# so entries + already_curated + below_pool + pool_undecided
+# foots to the manifest. Runs written before the amendment
+# lack the two counts; they parse as 0/0 (their exact cover
+# had no undecided bucket) and normalize to the new shape.
 _RUN_KEYS = frozenset({
+    "run_id", "manifest_key", "counts", "already_curated_count",
+    "below_pool_count", "pool_undecided_count", "entries",
+})
+_RUN_KEYS_LEGACY = frozenset({
     "run_id", "manifest_key", "counts", "already_curated_count",
     "entries",
 })
@@ -190,35 +202,110 @@ def triage_report_key(date_str, run_id):
         _check_run_id(run_id))
 
 
-_TRIAGE_REPORT_KEYS = frozenset({
+_TRIAGE_REPORT_KEYS_V1 = frozenset({
     "schema", "run_id", "date", "manifest_key", "reject_ids",
     "survivor_ids", "already_curated_ids", "counts",
 })
-_TRIAGE_REPORT_COUNT_KEYS = frozenset({
+_TRIAGE_REPORT_COUNT_KEYS_V1 = frozenset({
     "items_seen", "headline_rejects", "survivors",
     "already_curated",
 })
+# triage-report/v2 (maximize-passes ruling, Primary #curation
+# ts 1798301316.074459): ranked_pool_ids order = rank,
+# preserved verbatim incl. the declared rank_tie_break (priors
+# tiebreak-only, default-keep); not_selected_below_pool_ids is
+# the fourth bucket -- undecided, never indexed, never a
+# reject. Other buckets sort for byte-identical repair; pool
+# order is semantic, so a same-set/different-rank resubmission
+# is a shifted partition (already_complete), not a repair.
+_TRIAGE_REPORT_KEYS = frozenset({
+    "schema", "run_id", "date", "manifest_key", "reject_ids",
+    "ranked_pool_ids", "not_selected_below_pool_ids",
+    "already_curated_ids", "rank_tie_break", "counts",
+})
+_TRIAGE_REPORT_COUNT_KEYS = frozenset({
+    "items_seen", "headline_rejects", "ranked_pool",
+    "survivors", "not_selected_below_pool", "already_curated",
+})
+
+
+def _check_ranked_pool(ids, label="ranked_pool_ids"):
+    """Ranked pool bucket: validated, duplicates loud, order
+    preserved verbatim (order = rank; never sorted)."""
+    if isinstance(ids, (str, bytes, dict)) or ids is None:
+        raise _corrupt("%s must be an iterable of record_ids, "
+                       "not %r" % (label, ids))
+    checked = []
+    seen = set()
+    for record_id in ids:
+        _check_record_id(record_id, label=label)
+        if record_id in seen:
+            raise _corrupt("%s lists record_id %s twice"
+                           % (label, record_id))
+        seen.add(record_id)
+        checked.append(record_id)
+    return checked
+
+
+def _check_tie_break(value):
+    if not isinstance(value, str) or not value.strip() \
+            or len(value) > 200 or "\n" in value:
+        raise _corrupt(
+            "rank_tie_break %r is not a declared tie-break "
+            "(non-empty text, <=200 chars, one line); pool "
+            "order = rank must carry the tie-break used, "
+            "priors tiebreak-only" % (value,))
+    return value
 
 
 def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    The report is the only persisted home of the
-    already_curated list close (2b) exact-covers against, so a
-    corrupt or mismatched report must fail loud named, never
-    degrade into a smaller bucket. Buckets must be disjoint
-    record_id lists and counts must foot to them.
+    Accepts triage-report/v2 (current) and v1 (persisted
+    before maximize-passes; normalized to the v2 bucket
+    names with an empty below-pool bucket and its schema
+    preserved, so close can exact-cover old runs and a v1
+    report is never silently rewritten as v2). The report is
+    the only persisted home of the already_curated and
+    below-pool lists close exact-covers against, so a corrupt
+    or mismatched report must fail loud named, never degrade
+    into a smaller bucket. Buckets must be ID-level disjoint
+    and counts must foot to them.
     """
-    if not isinstance(report, dict) \
-            or set(report) != _TRIAGE_REPORT_KEYS:
+    if not isinstance(report, dict):
+        raise _corrupt("triage report %r is not an object"
+                       % (report,))
+    if "ranked_pool_ids" in report and "survivor_ids" in report:
+        # Normalized shape (build/parse return): the legacy
+        # alias must agree with the ranked pool, then the
+        # stored shape is validated strictly below.
+        pool = report["ranked_pool_ids"]
+        alias = report["survivor_ids"]
+        if not isinstance(pool, list) \
+                or not isinstance(alias, list) \
+                or sorted(pool) != sorted(alias):
+            raise _corrupt(
+                "triage report survivor_ids %r disagrees with "
+                "ranked_pool_ids %r" % (alias, pool))
+        report = {k: v for k, v in report.items()
+                  if k != "survivor_ids"}
+    schema = report.get("schema")
+    if schema == TRIAGE_REPORT_SCHEMA_V1:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V1,
+                            _TRIAGE_REPORT_COUNT_KEYS_V1)
+    elif schema == TRIAGE_REPORT_SCHEMA:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS,
+                            _TRIAGE_REPORT_COUNT_KEYS)
+    else:
+        raise _corrupt(
+            "triage report schema %r is not %r or %r"
+            % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V1))
+    if set(report) != keys:
         raise _corrupt(
             "triage report keys %r are not exactly %s"
-            % (sorted(report) if isinstance(report, dict)
-               else report, sorted(_TRIAGE_REPORT_KEYS)))
-    if report["schema"] != TRIAGE_REPORT_SCHEMA:
-        raise _corrupt("triage report schema %r is not %r"
-                       % (report["schema"], TRIAGE_REPORT_SCHEMA))
+            % (sorted(report), sorted(keys)))
     run_id = _check_run_id(report["run_id"])
     date_str = _check_date(report["date"])
     if expected_run_id is not None and run_id != expected_run_id:
@@ -229,11 +316,26 @@ def _validate_triage_report(report, *, expected_date=None,
                        "expected %r" % (date_str, expected_date))
     _check_manifest_key(report["manifest_key"], run_id=run_id,
                         date_str=date_str)
+    if schema == TRIAGE_REPORT_SCHEMA_V1:
+        pool = _check_id_bucket(
+            report["survivor_ids"], "survivor_ids")
+        below = []
+        tie_break = "legacy_v1_not_recorded"
+    else:
+        pool = _check_ranked_pool(report["ranked_pool_ids"])
+        if len(pool) > 24:
+            raise _corrupt(
+                "ranked_pool_ids has %d IDs, over the ruled "
+                "pool cap 24 (max 24 scrapes/cycle)" % len(pool))
+        below = _check_id_bucket(
+            report["not_selected_below_pool_ids"],
+            "not_selected_below_pool_ids")
+        tie_break = _check_tie_break(report["rank_tie_break"])
     buckets = {
         "reject_ids": _check_id_bucket(
             report["reject_ids"], "reject_ids"),
-        "survivor_ids": _check_id_bucket(
-            report["survivor_ids"], "survivor_ids"),
+        "ranked_pool_ids": pool,
+        "not_selected_below_pool_ids": below,
         "already_curated_ids": _check_id_bucket(
             report["already_curated_ids"], "already_curated_ids"),
     }
@@ -246,60 +348,90 @@ def _validate_triage_report(report, *, expected_date=None,
             seen.add(record_id)
     if overlap:
         raise _corrupt(
-            "triage report buckets overlap on %s; rejects, "
-            "survivors and already_curated must be disjoint"
+            "triage report buckets overlap on %s; already_"
+            "curated, headline rejects, ranked pool and "
+            "below-pool must be ID-level disjoint"
             % sorted(overlap))
     counts = report["counts"]
     if not isinstance(counts, dict) \
-            or set(counts) != _TRIAGE_REPORT_COUNT_KEYS:
+            or set(counts) != count_keys:
         raise _corrupt("triage report counts keys %r are not "
                        "exactly %s"
                        % (sorted(counts)
                           if isinstance(counts, dict) else counts,
-                          sorted(_TRIAGE_REPORT_COUNT_KEYS)))
+                          sorted(count_keys)))
     expected_counts = {
         "items_seen": len(seen),
         "headline_rejects": len(buckets["reject_ids"]),
-        "survivors": len(buckets["survivor_ids"]),
+        "ranked_pool": len(pool),
+        "survivors": len(pool),
+        "not_selected_below_pool": len(below),
         "already_curated": len(buckets["already_curated_ids"]),
     }
     for label, expected in expected_counts.items():
-        if _check_count(counts[label], label) != expected:
+        if label in count_keys and _check_count(
+                counts[label], label) != expected:
             raise _corrupt(
                 "triage report counts.%s %r does not foot to "
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
     return {
-        "schema": TRIAGE_REPORT_SCHEMA,
+        "schema": schema,
         "run_id": run_id,
         "date": date_str,
         "manifest_key": report["manifest_key"],
         "reject_ids": buckets["reject_ids"],
-        "survivor_ids": buckets["survivor_ids"],
+        "ranked_pool_ids": pool,
+        "survivor_ids": list(pool),
+        "not_selected_below_pool_ids": below,
         "already_curated_ids": buckets["already_curated_ids"],
+        "rank_tie_break": tie_break,
         "counts": expected_counts,
     }
 
 
 def build_triage_report(*, run_id, date_str, manifest_key,
-                        reject_ids, survivor_ids,
-                        already_curated_ids=()):
-    """The persisted triage report (design note section 3).
+                        reject_ids, survivor_ids=None,
+                        ranked_pool_ids=None, below_pool_ids=(),
+                        already_curated_ids=(),
+                        rank_tie_break=None):
+    """The persisted triage report, triage-report/v2.
 
-    Carries at least run_id, date, manifest_key, the three ID
-    buckets and the completeness counts. Amended pins (Primary
-    ruling on #312, #prs ts 1798229244.558649): ID buckets, not
-    triples/pairs; the report alone proves uniqueness,
-    disjointness across all three buckets, and counts footing
-    (items_seen derived from the buckets) -- exact cover and
-    the content_hash/kind joins are close's (2b) manifest join,
-    and already_curated is never re-indexed. No timestamp and
-    buckets sort, so the content is a pure function of the
-    partition and a same-run_id repair rerun Puts
-    byte-identical bytes regardless of submitted ID order.
+    ``ranked_pool_ids`` order = rank, preserved verbatim;
+    ``survivor_ids`` is the legacy alias for the same bucket.
+    ``rank_tie_break`` declares the tie-break used inside
+    equal headline merit (priors tiebreak-only, default-keep,
+    no code priors table in v1); it is required when the pool
+    is non-empty so rank is never persisted unexplained.
+    No timestamp; non-pool buckets sort, so a same-run_id
+    repair with the identical partition (incl. rank) Puts
+    byte-identical bytes.
     """
+    if ranked_pool_ids is not None and survivor_ids is not None:
+        raise _corrupt(
+            "ranked_pool_ids and survivor_ids are the same "
+            "bucket under two names; submit one")
+    legacy_alias = ranked_pool_ids is None \
+        and survivor_ids is not None
+    if ranked_pool_ids is None:
+        ranked_pool_ids = survivor_ids if survivor_ids is not None \
+            else ()
+    pool = _check_ranked_pool(ranked_pool_ids)
+    if rank_tie_break is None and legacy_alias and pool:
+        # Legacy survivor_ids callers predate the declaration;
+        # record that plainly instead of inventing a tie-break.
+        # The ranked_pool_ids path requires the declaration.
+        rank_tie_break = "not_declared_legacy_survivor_ids"
+    if rank_tie_break is None:
+        if pool:
+            raise _corrupt(
+                "rank_tie_break is required with a non-empty "
+                "ranked pool; declare the tie-break used "
+                "(priors tiebreak-only)")
+        rank_tie_break = "no_pool"
     rejects = _check_id_bucket(reject_ids, "reject_ids")
-    survivors = _check_id_bucket(survivor_ids, "survivor_ids")
+    below = _check_id_bucket(
+        below_pool_ids, "not_selected_below_pool_ids")
     already = _check_id_bucket(
         already_curated_ids, "already_curated_ids")
     return _validate_triage_report({
@@ -308,33 +440,62 @@ def build_triage_report(*, run_id, date_str, manifest_key,
         "date": date_str,
         "manifest_key": manifest_key,
         "reject_ids": rejects,
-        "survivor_ids": survivors,
+        "ranked_pool_ids": pool,
+        "not_selected_below_pool_ids": below,
         "already_curated_ids": already,
+        "rank_tie_break": rank_tie_break,
         "counts": {
-            "items_seen": len(rejects) + len(survivors)
-            + len(already),
+            "items_seen": len(rejects) + len(pool)
+            + len(below) + len(already),
             "headline_rejects": len(rejects),
-            "survivors": len(survivors),
+            "ranked_pool": len(pool),
+            "survivors": len(pool),
+            "not_selected_below_pool": len(below),
             "already_curated": len(already),
         },
     })
 
 
+def _stored_triage_report(validated):
+    """The on-disk shape for a validated report (v2 keys, or
+    v1 keys for a legacy report being re-serialized)."""
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
+        return {
+            "schema": TRIAGE_REPORT_SCHEMA_V1,
+            "run_id": validated["run_id"],
+            "date": validated["date"],
+            "manifest_key": validated["manifest_key"],
+            "reject_ids": validated["reject_ids"],
+            "survivor_ids": validated["survivor_ids"],
+            "already_curated_ids":
+                validated["already_curated_ids"],
+            "counts": {k: validated["counts"][k] for k in
+                       _TRIAGE_REPORT_COUNT_KEYS_V1},
+        }
+    return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
+
+
 def serialize_triage_report(report):
-    """Canonical bytes for the report Put (sorted, compact)."""
+    """Canonical bytes for the report Put (sorted keys,
+    compact; ranked_pool_ids order = rank is preserved).
+    Accepts the stored shape or the normalized shape
+    build/parse return."""
+    if isinstance(report, dict) and "ranked_pool_ids" in report             and "survivor_ids" in report:
+        # Normalized shape: re-validate via the stored shape.
+        report = _stored_triage_report(report)
     validated = _validate_triage_report(report)
-    return (json.dumps(validated, sort_keys=True,
-                       separators=(",", ":")) + "\n") \
-        .encode("utf-8")
+    return (json.dumps(_stored_triage_report(validated),
+                       sort_keys=True,
+                       separators=(",", ":")) + "\n")         .encode("utf-8")
 
 
 def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict. Any corruption raises
-    ``decision_index_corrupt`` named; close (2b) must never
-    trust an unvalidated already_curated bucket.
+    Accepts bytes/str/dict, schema v2 or legacy v1. Any
+    corruption raises ``decision_index_corrupt`` named; close
+    must never trust an unvalidated bucket.
     """
     if isinstance(payload, (bytes, bytearray)):
         try:
@@ -414,16 +575,23 @@ def _validate_run(run, *, date_str=None, manifest_record_count=None):
     """One run object, normalized (entries sorted, counts footed)."""
     if not isinstance(run, dict):
         raise _corrupt("run %r is not an object" % (run,))
-    if set(run) != _RUN_KEYS:
+    if set(run) not in (_RUN_KEYS, _RUN_KEYS_LEGACY):
         raise _corrupt(
-            "run keys %s are not exactly %s; unknown/missing fields "
-            "in a derived cache are corruption, not extensibility"
-            % (sorted(run), sorted(_RUN_KEYS)))
+            "run keys %s are not exactly %s (or legacy %s); "
+            "unknown/missing fields in a derived cache are "
+            "corruption, not extensibility"
+            % (sorted(run), sorted(_RUN_KEYS),
+               sorted(_RUN_KEYS_LEGACY)))
     run_id = _check_run_id(run["run_id"])
     manifest_key = _check_manifest_key(
         run["manifest_key"], run_id=run_id, date_str=date_str)
     already = _check_count(
         run["already_curated_count"], "already_curated_count")
+    below_pool = _check_count(
+        run.get("below_pool_count", 0), "below_pool_count")
+    pool_undecided = _check_count(
+        run.get("pool_undecided_count", 0),
+        "pool_undecided_count")
     counts_in = run["counts"]
     if not isinstance(counts_in, dict) \
             or set(counts_in) != set(DECISION_KINDS):
@@ -458,32 +626,39 @@ def _validate_run(run, *, date_str=None, manifest_record_count=None):
             % (run_id, counts, actual))
     if manifest_record_count is not None:
         _check_count(manifest_record_count, "manifest_record_count")
-        if len(entries) + already != manifest_record_count:
+        if len(entries) + already + below_pool \
+                + pool_undecided != manifest_record_count:
             raise _corrupt(
                 "run %s does not foot to its manifest: %d entries "
-                "+ %d already_curated_count != %d manifest records"
-                % (run_id, len(entries), already,
-                   manifest_record_count))
+                "+ %d already_curated_count + %d below_pool_count "
+                "+ %d pool_undecided_count != %d manifest records"
+                % (run_id, len(entries), already, below_pool,
+                   pool_undecided, manifest_record_count))
     entries.sort(key=lambda t: (t[0], t[1], t[2]))
     return {
         "run_id": run_id,
         "manifest_key": manifest_key,
         "counts": counts,
         "already_curated_count": already,
+        "below_pool_count": below_pool,
+        "pool_undecided_count": pool_undecided,
         "entries": entries,
     }
 
 
 def build_run_entry(*, run_id, manifest_key, entries,
-                    already_curated_count,
+                    already_curated_count, below_pool_count=0,
+                    pool_undecided_count=0,
                     manifest_record_count=None, date_str=None):
     """A validated schema-v1 run object from decision triples.
 
     ``entries`` are the run's own decisions only -- headline
     rejects, briefs, body rejects. ``already_curated`` records get
     no entries here (the prior run owns their kind attribution);
-    only their count is recorded, and when the manifest count is
-    known the footing is checked here, at build time.
+    below-pool and undecided-pool records likewise get no
+    entries (undecided is not a decision -- maximize-passes
+    close amendment); only their counts are recorded, and when
+    the manifest count is known the footing is checked here.
     """
     if isinstance(entries, (str, bytes, dict)) or entries is None:
         raise _corrupt("entries must be an iterable of triples, "
@@ -496,6 +671,8 @@ def build_run_entry(*, run_id, manifest_key, entries,
         {"run_id": run_id, "manifest_key": manifest_key,
          "counts": counts,
          "already_curated_count": already_curated_count,
+         "below_pool_count": below_pool_count,
+         "pool_undecided_count": pool_undecided_count,
          "entries": triples},
         date_str=date_str,
         manifest_record_count=manifest_record_count)
@@ -522,25 +699,69 @@ def _check_id_bucket(ids, label):
 
 def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
                          brief_ids, body_reject_ids,
-                         already_curated_ids):
-    """The four-bucket exact cover close/backfill must prove.
+                         already_curated_ids,
+                         ranked_pool_ids=None, below_pool_ids=()):
+    """The exact cover close/backfill must prove, ID-level.
 
-    Headline-reject IDs + brief IDs + body-reject IDs +
-    already_curated IDs = the manifest's record IDs exactly, all
-    four buckets disjoint (design note section 3 step 2). Returns
-    the counts; any overlap, unknown ID, or limbo record raises
-    ``decision_index_exact_cover_mismatch`` naming the offenders.
+    Maximize-passes amendment (Primary #prs
+    ts 1798387779.071829 -- the close cover moves with the
+    triage partition, never drifts from it): when
+    ``ranked_pool_ids`` is given (triage-report/v2),
+
+        headline_reject + brief + body_reject
+        + already_curated + not_selected_below_pool
+        + pool_undecided = manifest exactly,
+
+    where pool_undecided = ranked_pool - brief - body_reject
+    (unscraped remainder, scrape failures, scraped-but-
+    unbriefed: undecided, never indexed) and brief/body_reject
+    must be subsets of the ranked pool -- a brief naming a
+    below-pool or headline-reject ID fails even when counts
+    foot. Below-pool and pool-undecided IDs are provably
+    absent from the index entries this cover feeds. Without
+    ``ranked_pool_ids`` (legacy v1 report) the pre-amendment
+    four-bucket cover applies unchanged. Any overlap, unknown
+    ID, or limbo record raises
+    ``decision_index_exact_cover_mismatch`` naming offenders.
     """
     manifest_ids = _check_id_bucket(
         manifest_record_ids, "manifest record_ids")
+    headline = _check_id_bucket(
+        headline_reject_ids, "headline_reject_ids")
+    brief = _check_id_bucket(brief_ids, "brief_ids")
+    body = _check_id_bucket(body_reject_ids, "body_reject_ids")
+    already = _check_id_bucket(
+        already_curated_ids, "already_curated_ids")
+    below = _check_id_bucket(
+        below_pool_ids, "not_selected_below_pool_ids")
+    if ranked_pool_ids is None:
+        if below:
+            raise DecisionIndexError(
+                "decision_index_exact_cover_mismatch",
+                "below-pool IDs %s submitted without a ranked "
+                "pool; the v2 cover needs both buckets" % below)
+        pool = sorted(set(brief) | set(body))
+        undecided = []
+    else:
+        pool = _check_ranked_pool(ranked_pool_ids)
+        decided = set(brief) | set(body)
+        outside = sorted(decided - set(pool))
+        if outside:
+            raise DecisionIndexError(
+                "decision_index_exact_cover_mismatch",
+                "brief/body_reject IDs %s are outside the "
+                "ranked pool; only pool members can be "
+                "briefed or body-rejected, below-pool and "
+                "headline-reject IDs are never decided here"
+                % outside)
+        undecided = sorted(set(pool) - decided)
     buckets = {
-        "headline_reject": _check_id_bucket(
-            headline_reject_ids, "headline_reject_ids"),
-        "brief": _check_id_bucket(brief_ids, "brief_ids"),
-        "body_reject": _check_id_bucket(
-            body_reject_ids, "body_reject_ids"),
-        "already_curated": _check_id_bucket(
-            already_curated_ids, "already_curated_ids"),
+        "headline_reject": headline,
+        "brief": brief,
+        "body_reject": body,
+        "already_curated": already,
+        "not_selected_below_pool": below,
+        "pool_undecided": undecided,
     }
     manifest_set = set(manifest_ids)
     submitted = [rid for ids in buckets.values() for rid in ids]
@@ -557,30 +778,37 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
             "decision_index_exact_cover_mismatch",
             "exact cover broken: unknown=%s overlap=%s missing=%s; "
             "headline rejects + briefs + body rejects + "
-            "already_curated must partition the manifest exactly"
+            "already_curated + below-pool + pool-undecided "
+            "must partition the manifest exactly, ID-level"
             % (unknown, sorted(overlap), missing))
     return {
         "manifest_records": len(manifest_ids),
-        "headline_reject": len(buckets["headline_reject"]),
-        "brief": len(buckets["brief"]),
-        "body_reject": len(buckets["body_reject"]),
-        "already_curated": len(buckets["already_curated"]),
+        "headline_reject": len(headline),
+        "brief": len(brief),
+        "body_reject": len(body),
+        "already_curated": len(already),
+        "ranked_pool": len(pool),
+        "not_selected_below_pool": len(below),
+        "pool_undecided": len(undecided),
         "complete": True,
     }
 
 
 def build_closed_run(*, run_id, manifest_key, manifest_records,
                      headline_reject_ids, brief_ids, body_reject_ids,
-                     already_curated_ids, date_str=None):
+                     already_curated_ids, ranked_pool_ids=None,
+                     below_pool_ids=(), date_str=None):
     """Run entry for a closing run, exact-cover verified.
 
     ``manifest_records`` is an iterable of (record_id,
     content_hash) pairs (or dicts with those keys) from the run's
     own manifest -- the hash join, lookup only. Entries are built
-    for the three decision buckets; ``already_curated_ids``
-    contribute only ``already_curated_count``, never entries, so
-    kind attribution is not double-counted. The result foots:
-    entries + already_curated_count = manifest record count.
+    for the three decision buckets only; ``already_curated``,
+    below-pool and pool-undecided contribute counts, never
+    entries, so undecided records are provably absent from the
+    index and resurface through normal dedupe. The result
+    foots: entries + already_curated_count + below_pool_count
+    + pool_undecided_count = manifest record count.
     """
     if isinstance(manifest_records, (str, bytes, dict)) \
             or manifest_records is None:
@@ -607,7 +835,9 @@ def build_closed_run(*, run_id, manifest_key, manifest_records,
         headline_reject_ids=headline_reject_ids,
         brief_ids=brief_ids,
         body_reject_ids=body_reject_ids,
-        already_curated_ids=already_curated_ids)
+        already_curated_ids=already_curated_ids,
+        ranked_pool_ids=ranked_pool_ids,
+        below_pool_ids=below_pool_ids)
     entries = []
     for kind, ids in (("headline_reject", headline_reject_ids),
                       ("brief", brief_ids),
@@ -617,6 +847,8 @@ def build_closed_run(*, run_id, manifest_key, manifest_records,
     return build_run_entry(
         run_id=run_id, manifest_key=manifest_key, entries=entries,
         already_curated_count=cover["already_curated"],
+        below_pool_count=cover["not_selected_below_pool"],
+        pool_undecided_count=cover["pool_undecided"],
         manifest_record_count=cover["manifest_records"],
         date_str=date_str)
 

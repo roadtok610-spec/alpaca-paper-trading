@@ -40,7 +40,27 @@ name: Pipeline headline triage (dormant, manual dispatch)
         default: ""
         type: string
       survivor_ids:
-        description: "Survivor article IDs (comma/space separated)."
+        description: "Legacy alias for ranked_pool_ids; submit one or the other."
+        required: false
+        default: ""
+        type: string
+      ranked_pool_ids:
+        description: "Ranked pool article IDs in rank order, max 24 (comma/space separated)."
+        required: false
+        default: ""
+        type: string
+      below_pool_ids:
+        description: "Not-selected-below-pool IDs, undecided not rejects (comma/space separated)."
+        required: false
+        default: ""
+        type: string
+      rank_tie_break:
+        description: "Tie-break used inside equal headline merit (priors tiebreak-only). Required with a ranked pool."
+        required: false
+        default: ""
+        type: string
+      prior_undecided_ids:
+        description: "Prior cycle below-pool + unscraped remainder IDs for the resurface count."
         required: false
         default: ""
         type: string
@@ -107,6 +127,10 @@ jobs:
           TRIAGE_DATE: ${{ inputs.date }}
           TRIAGE_REJECT_IDS: ${{ inputs.reject_ids }}
           TRIAGE_SURVIVOR_IDS: ${{ inputs.survivor_ids }}
+          TRIAGE_RANKED_POOL_IDS: ${{ inputs.ranked_pool_ids }}
+          TRIAGE_BELOW_POOL_IDS: ${{ inputs.below_pool_ids }}
+          TRIAGE_RANK_TIE_BREAK: ${{ inputs.rank_tie_break }}
+          TRIAGE_PRIOR_UNDECIDED_IDS: ${{ inputs.prior_undecided_ids }}
           TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
           TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
           TRIAGE_MODE: ${{ inputs.mode }}
@@ -120,6 +144,10 @@ jobs:
             --date "$TRIAGE_DATE" \
             --reject-ids "$TRIAGE_REJECT_IDS" \
             --survivor-ids "$TRIAGE_SURVIVOR_IDS" \
+            --ranked-pool-ids "$TRIAGE_RANKED_POOL_IDS" \
+            --below-pool-ids "$TRIAGE_BELOW_POOL_IDS" \
+            --rank-tie-break "$TRIAGE_RANK_TIE_BREAK" \
+            --prior-undecided-ids "$TRIAGE_PRIOR_UNDECIDED_IDS" \
             --already-curated-ids "$TRIAGE_ALREADY_CURATED_IDS" \
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \

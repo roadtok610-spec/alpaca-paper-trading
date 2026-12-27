@@ -500,7 +500,9 @@ class TriageReportTestCase(unittest.TestCase):
         self.assertEqual(parsed, report)
         self.assertEqual(report["counts"], {
             "items_seen": 3, "headline_rejects": 1,
-            "survivors": 1, "already_curated": 1})
+            "ranked_pool": 1, "survivors": 1,
+            "not_selected_below_pool": 0,
+            "already_curated": 1})
         self.assertEqual(
             triage_report_key(DATE, RUN_A),
             "curated-index/triage-reports/%s/%s.json"
@@ -508,21 +510,30 @@ class TriageReportTestCase(unittest.TestCase):
 
     def test_permuted_buckets_serialize_byte_identical(self):
         # Data/QA nit on #312: byte-identical same-run_id repair
-        # must be order-independent, so buckets sort in
-        # build/validate, not preserve caller order.
+        # must be order-independent for the sorted buckets.
+        # Maximize-passes amendment: ranked_pool order = rank
+        # is semantic and preserved verbatim, so permuting the
+        # pool is a different (shifted) partition, not a repair.
         ordered = self.build(
             reject_ids=[rid(1), rid(4)],
             survivor_ids=[rid(2), rid(5)],
             already_curated_ids=[rid(3), rid(6)])
         permuted = self.build(
             reject_ids=[rid(4), rid(1)],
-            survivor_ids=[rid(5), rid(2)],
+            survivor_ids=[rid(2), rid(5)],
             already_curated_ids=[rid(6), rid(3)])
         self.assertEqual(permuted, ordered)
         self.assertEqual(serialize_triage_report(permuted),
                          serialize_triage_report(ordered))
-        # A stored report with permuted buckets also parses to
-        # the canonical sorted form.
+        reranked = self.build(
+            reject_ids=[rid(1), rid(4)],
+            survivor_ids=[rid(5), rid(2)],
+            already_curated_ids=[rid(3), rid(6)])
+        self.assertNotEqual(reranked, ordered)
+        self.assertEqual(reranked["ranked_pool_ids"],
+                         [rid(5), rid(2)])
+        # A stored report with permuted sorted buckets also
+        # parses to the canonical sorted form.
         stored = copy.deepcopy(ordered)
         stored["reject_ids"] = [rid(4), rid(1)]
         self.assertEqual(parse_triage_report(stored), ordered)

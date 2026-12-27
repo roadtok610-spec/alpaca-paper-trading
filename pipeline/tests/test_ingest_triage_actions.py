@@ -119,8 +119,9 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(report["writes_attempted"], 0)
         self.assertEqual(report["completeness"], {
             "items_seen": 3, "headline_rejects": 1,
-            "survivors": 2, "already_curated": 0,
-            "complete": True})
+            "ranked_pool": 2, "survivors": 2,
+            "not_selected_below_pool": 0,
+            "already_curated": 0, "complete": True})
         self.assertEqual(
             report["rejects_key"],
             "curated/2026-12-24/run-1/rejected/rejects-headline.txt")

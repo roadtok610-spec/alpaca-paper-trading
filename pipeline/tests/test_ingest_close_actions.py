@@ -226,12 +226,14 @@ class CloseDispatchTestCase(unittest.TestCase):
         self.assertEqual(ctx.exception.reason,
                          "triage_report_missing")
 
-    def test_undecided_survivor_breaks_exact_cover(self):
-        with self.assertRaises(Exception) as ctx:
-            close(seed(body_ids=()))
-        self.assertEqual(
-            getattr(ctx.exception, "reason", None),
-            "decision_index_exact_cover_mismatch")
+    def test_undecided_pool_member_is_pool_undecided(self):
+        # Maximize-passes close amendment: an undecided pool
+        # member (unscraped remainder / scrape failure) no
+        # longer breaks the cover -- it is counted
+        # pool_undecided, never indexed, and resurfaces.
+        report = close(seed(body_ids=()))
+        self.assertEqual(report["pool_undecided_count"], 1)
+        self.assertEqual(report["entries"], 3)
 
     def test_first_close_refused_when_other_folder_old(self):
         # Index absent + another folder past the 2h pending bound:

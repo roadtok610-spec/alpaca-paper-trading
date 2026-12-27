@@ -1,18 +1,28 @@
 """Actions wiring for headline triage (design record section 8).
 
-Data dispatches with ``run_id`` plus reject/survivor ID lists as
-workflow_dispatch inputs (Ben ruling, option 1: no file uploads to
-GitHub, nothing committed to the repo). This module is the code
-behind that dispatch: it locates the run manifest, reads the
-normalized batches the manifest names, verifies Data's lists
-partition the run exactly (headline_triage), generates
-``rejects-headline.txt``, scrapes the survivors (scraper core,
-no-follow transport), and samples headline rejects for the
-false-negative audit. The dispatch also carries the
-cross-tick dedupe bucket (``already_curated_ids``, from the
-dedupe_actions pre-triage report; Primary ruling Dec 25,
-2026): completeness is rejects + survivors + already_curated
-= items seen, disjoint. One report covers the whole dispatch, so
+Data dispatches with ``run_id`` plus reject/ranked-pool/
+below-pool ID lists as workflow_dispatch inputs (Ben ruling,
+option 1: no file uploads to GitHub, nothing committed to the
+repo; ``survivor_ids`` is the legacy alias for the ranked
+pool). This module is the code behind that dispatch: it
+locates the run manifest, reads the normalized batches the
+manifest names, verifies Data's lists partition the run
+exactly (headline_triage), generates
+``rejects-headline.txt``, scrapes the ranked pool in waves
+10/7/7 inside this one dispatch stopping in-tranche at
+target_fetchable=12 (maximize-passes ruling, Primary
+#curation ts 1798301316.074459; scraper core, no-follow
+transport), and samples headline rejects and below-pool
+separately for the false-negative audit. The dispatch also
+carries the cross-tick dedupe bucket
+(``already_curated_ids``, from the dedupe_actions pre-triage
+report; Primary ruling Dec 25, 2026): completeness is
+already_curated + headline rejects + ranked pool +
+not_selected_below_pool = items seen, ID-level disjoint,
+precedence in that order. Below-pool and the unscraped pool
+remainder are undecided: never indexed, never in reject
+stats, resurface next cycle (resurface count reported when
+the operator supplies the prior cycle's undecided IDs). One report covers the whole dispatch, so
 the Actions log records exactly what Data submitted and what
 code did with it.
 
@@ -143,6 +153,9 @@ from .duplicate_guard import (
 )
 from .fetcher import NoFollowTransport
 from .headline_triage import (
+    TARGET_FETCHABLE,
+    WAVE_TIME_BUDGET_SECONDS,
+    WAVE_TRANCHES,
     TriageError,
     audit_sample,
     build_headline_reject_log,
@@ -418,8 +431,11 @@ def _read_existing_triage_report(store, report_key, caps, *,
 
 
 def run_triage_dispatch(store, transport, *, run_id, date_str,
-                        reject_ids, survivor_ids,
+                        reject_ids, survivor_ids=None,
+                        ranked_pool_ids=None, below_pool_ids=(),
                         already_curated_ids=(),
+                        rank_tie_break=None,
+                        prior_undecided_ids=None,
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
                         kill_switch_guard=None,
@@ -438,6 +454,19 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         raise WritePathUnavailable(
             "dry_run must be a bool, got %r" % (dry_run,))
     _validate_audit_sample_size(audit_sample_size)
+    if ranked_pool_ids is not None and survivor_ids is not None:
+        raise TriageError(
+            "ranked_pool_ids and survivor_ids are the same "
+            "bucket under two names; submit one")
+    legacy_alias = ranked_pool_ids is None \
+        and survivor_ids is not None
+    if ranked_pool_ids is None:
+        ranked_pool_ids = survivor_ids if survivor_ids is not None \
+            else ()
+    ranked_pool_ids = list(ranked_pool_ids)
+    below_pool_ids = list(below_pool_ids)
+    reject_ids = list(reject_ids)
+    already_curated_ids = list(already_curated_ids)
     writer = writer if writer is not None else NullWriter()
     if dry_run and (not isinstance(writer, NullWriter)
                     or getattr(writer, "is_real_r2_writer", False)):
@@ -484,8 +513,29 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # nor drops repeats silently.
     completeness = validate_triage(
         manifest, reject_ids=reject_ids,
-        survivor_ids=survivor_ids,
+        ranked_pool_ids=ranked_pool_ids,
+        below_pool_ids=below_pool_ids,
         already_curated_ids=already_curated_ids)
+    # Resurface count (Data condition): prior-cycle undecided
+    # IDs (below-pool + unscraped pool remainder) that are
+    # back in this run's items. Code cannot derive the prior
+    # set from this dispatch alone -- the prior triage report
+    # is a different run's object -- so the operator supplies
+    # it from the previous cycle report; absent that, the
+    # count is None (not supplied), never a fabricated zero.
+    if prior_undecided_ids is None:
+        resurface_ids = None
+    else:
+        item_set = set(manifest_record_ids(manifest))
+        resurface_ids = sorted(
+            set(prior_undecided_ids) & item_set)
+    false_negative_sampling = {
+        "denominators": {
+            "headline_rejects": len(reject_ids),
+            "not_selected_below_pool": len(below_pool_ids),
+        },
+        "sample_size_per_stratum": audit_sample_size,
+    }
     item_ids = manifest_record_ids(manifest)
     by_id = {}
     for record in records:
@@ -516,11 +566,19 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # before writing either, never strand a reject log whose
     # already_curated list exists nowhere persisted.
     report_key = triage_report_key(date_str, run_id)
-    submitted_report = build_triage_report(
-        run_id=run_id, date_str=date_str,
-        manifest_key=manifest_key, reject_ids=list(reject_ids),
-        survivor_ids=list(survivor_ids),
-        already_curated_ids=list(already_curated_ids))
+    try:
+        submitted_report = build_triage_report(
+            run_id=run_id, date_str=date_str,
+            manifest_key=manifest_key, reject_ids=reject_ids,
+            ranked_pool_ids=(None if legacy_alias
+                             else ranked_pool_ids),
+            survivor_ids=(ranked_pool_ids if legacy_alias
+                          else None),
+            below_pool_ids=below_pool_ids,
+            already_curated_ids=already_curated_ids,
+            rank_tie_break=rank_tie_break)
+    except DecisionIndexError as exc:
+        raise TriageActionsError(exc.reason, exc.detail) from exc
     report_body = serialize_triage_report(submitted_report)
     # Repair-overwrite guard (#312 BLOCK 1): read/validate any
     # existing report before the first Put. Identical
@@ -590,7 +648,26 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 "audit_sample_ids": audit_sample(
                     existing_report["reject_ids"],
                     audit_sample_size, run_id=run_id),
+                "audit_sample_below_pool_ids": audit_sample(
+                    existing_report[
+                        "not_selected_below_pool_ids"],
+                    audit_sample_size, run_id=run_id),
+                "false_negative_sampling": {
+                    "denominators": {
+                        "headline_rejects": len(
+                            existing_report["reject_ids"]),
+                        "not_selected_below_pool": len(
+                            existing_report[
+                                "not_selected_below_pool_ids"]),
+                    },
+                    "sample_size_per_stratum": audit_sample_size,
+                },
+                "resurface_count": (
+                    len(resurface_ids)
+                    if resurface_ids is not None else None),
+                "resurface_ids": resurface_ids,
                 "scrape": None,
+                "yield": None,
                 "window_key": window_key,
                 "duplicate_guard": dict(
                     duplicate_guard,
@@ -675,7 +752,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "(deterministic key, byte-identical report)."
             % (report_key, type(exc).__name__, exc)) from exc
     survivors = []
-    for article_id in survivor_ids:
+    for article_id in ranked_pool_ids:
         record = by_id[article_id]
         provenance = record.get("provenance") or {}
         survivors.append({
@@ -685,7 +762,33 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         })
     scrape = scrape_survivors(
         survivors, transport, writer=writer, dry_run=dry_run,
-        now=now, user_agent_contact=user_agent_contact)
+        now=now, user_agent_contact=user_agent_contact,
+        target_scraped=TARGET_FETCHABLE,
+        tranche_sizes=WAVE_TRANCHES,
+        time_budget_seconds=WAVE_TIME_BUDGET_SECONDS)
+    items_seen = completeness["items_seen"]
+    yield_report = {
+        "items_seen": items_seen,
+        "headline_rejects": len(reject_ids),
+        "ranked_pool": len(ranked_pool_ids),
+        "not_selected_below_pool": len(below_pool_ids),
+        "already_curated": len(already_curated_ids),
+        "fetchable_bodies": scrape["scraped"],
+        "fetchable_per_100_headlines": (
+            round(100.0 * scrape["scraped"] / items_seen, 4)
+            if items_seen else None),
+        # Briefs are decided after this dispatch; briefs/100
+        # headlines is reported at close, not guessed here.
+        "briefs_per_100_headlines": None,
+        "target_fetchable": TARGET_FETCHABLE,
+        "target_reached": scrape["target_reached"],
+        "pool_exhausted": scrape["pool_exhausted"],
+        "stop_reason": scrape["stop_reason"],
+        "tranches": scrape["tranches"],
+        "resurface_count": (
+            len(resurface_ids)
+            if resurface_ids is not None else None),
+    }
     return {
         "outcome": "success",
         "dry_run": dry_run,
@@ -700,7 +803,15 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "triage_report": submitted_report,
         "audit_sample_ids": audit_sample(
             reject_ids, audit_sample_size, run_id=run_id),
+        "audit_sample_below_pool_ids": audit_sample(
+            below_pool_ids, audit_sample_size, run_id=run_id),
+        "false_negative_sampling": false_negative_sampling,
+        "resurface_count": (
+            len(resurface_ids)
+            if resurface_ids is not None else None),
+        "resurface_ids": resurface_ids,
         "scrape": scrape,
+        "yield": yield_report,
         "window_key": window_key,
         "duplicate_guard": duplicate_guard,
         "cap_usage": caps.usage(),
@@ -726,7 +837,22 @@ def main(argv=None):
     parser.add_argument("--reject-ids", default="",
                         help="Comma/whitespace separated IDs.")
     parser.add_argument("--survivor-ids", default="",
-                        help="Comma/whitespace separated IDs.")
+                        help="Legacy alias for --ranked-pool-ids.")
+    parser.add_argument("--ranked-pool-ids", default="",
+                        help="Ranked pool IDs in rank order "
+                             "(max 24; order = rank).")
+    parser.add_argument("--below-pool-ids", default="",
+                        help="Not-selected-below-pool IDs "
+                             "(undecided, not rejects).")
+    parser.add_argument("--rank-tie-break", default="",
+                        help="Tie-break used inside equal "
+                             "headline merit (priors "
+                             "tiebreak-only). Required with a "
+                             "non-empty pool.")
+    parser.add_argument("--prior-undecided-ids", default="",
+                        help="Prior cycle below-pool + "
+                             "unscraped remainder IDs, for "
+                             "the resurface count.")
     parser.add_argument("--already-curated-ids", default="",
                         help="Cross-tick dedupe bucket IDs from "
                              "the pre-triage dedupe report "
@@ -759,6 +885,10 @@ def main(argv=None):
     try:
         reject_ids = parse_id_list(args.reject_ids)
         survivor_ids = parse_id_list(args.survivor_ids)
+        ranked_pool_ids = parse_id_list(args.ranked_pool_ids)
+        below_pool_ids = parse_id_list(args.below_pool_ids)
+        prior_undecided_ids = parse_id_list(
+            args.prior_undecided_ids)
         already_curated_ids = parse_id_list(
             args.already_curated_ids)
         _validate_audit_sample_size(args.audit_sample_size)
@@ -803,8 +933,15 @@ def main(argv=None):
             store,
             NoFollowTransport(),
             run_id=args.run_id, date_str=args.date,
-            reject_ids=reject_ids, survivor_ids=survivor_ids,
+            reject_ids=reject_ids,
+            survivor_ids=survivor_ids or None,
+            ranked_pool_ids=ranked_pool_ids or None,
+            below_pool_ids=below_pool_ids,
             already_curated_ids=already_curated_ids,
+            rank_tie_break=args.rank_tie_break or None,
+            prior_undecided_ids=(
+                prior_undecided_ids
+                if args.prior_undecided_ids.strip() else None),
             audit_sample_size=args.audit_sample_size,
             writer=writer, dry_run=(args.mode == "dry-run"),
             now=datetime.now(timezone.utc),
