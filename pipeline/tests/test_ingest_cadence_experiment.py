@@ -135,9 +135,22 @@ class PhaseOffsetTest(unittest.TestCase):
             with self.assertRaises(RegistryError, msg=repr(bad)):
                 validate_registry(
                     self.registry_with_offset("cnbc-finance", bad))
-        with self.assertRaises(RegistryError):
+        with self.assertRaisesRegex(RegistryError, "got None"):
             validate_registry(self.registry_with_offset(
                 "cnbc-finance", 15, mode=None))
+
+    def test_cadence_fields_rejected_on_non_outlet(self):
+        # skip_reason honors cadence_mode/offset family-blind, but
+        # tick-phase is outlet-only (quota/auth sources keep the
+        # fail-closed cadence-state rule), so the fields must not
+        # validate on any other family, even at offset 0.
+        for source_id, offset, mode in (
+                ("google-news-earnings-guidance", 15, "tick-phase"),
+                ("edgar-8k", 0, "tick-phase"),
+                ("alpaca-news", 0, None)):
+            with self.assertRaises(RegistryError, msg=source_id):
+                validate_registry(self.registry_with_offset(
+                    source_id, offset, mode=mode))
 
 
 class AccountingTest(unittest.TestCase):
@@ -228,6 +241,37 @@ class AccountingTest(unittest.TestCase):
         report = ce.summarize_blocks(blocks, "offset-q30")
         self.assertEqual(len(report["safety_stops"]), 1)
         self.assertTrue(report["safety_stops"][0]["variant_failed"])
+
+    def test_replacement_budget_over_cap_inconclusive(self):
+        # Data nit on #327: charges were reported but the decision
+        # never failed closed over the section 8 hard cap (2), so
+        # a runner violating it could still reach a variant win.
+        blocks = full_design()
+        for i in range(3):
+            blocks.append(block("rc%d" % i, "rp%d" % i, "control",
+                                8, counted=False,
+                                replacement_quad_id="rq%d" % i))
+            blocks.append(block("rv%d" % i, "rp%d" % i, "variant",
+                                20, counted=False,
+                                replacement_quad_id="rq%d" % i))
+        report = ce.summarize_blocks(blocks, "offset-q30")
+        self.assertEqual(report["replacement_budget_charges"], 3)
+        self.assertEqual(report["decision"],
+                         "inconclusive_keep_control")
+        self.assertIn("replacement budget",
+                      report["decision_reason"])
+
+    def test_pair_stratum_mismatch_raises(self):
+        blocks = full_design()
+        blocks[1]["stratum"] = "overnight"
+        with self.assertRaises(ce.CadenceExperimentError):
+            ce.summarize_blocks(blocks, "offset-q30")
+
+    def test_duplicate_block_id_raises(self):
+        blocks = full_design()
+        blocks[1]["block_id"] = blocks[0]["block_id"]
+        with self.assertRaises(ce.CadenceExperimentError):
+            ce.summarize_blocks(blocks, "offset-q30")
 
     def test_malformed_block_fails_closed(self):
         bad = block("c0", "p0", "control")

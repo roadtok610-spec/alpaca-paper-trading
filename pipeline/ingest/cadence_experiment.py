@@ -176,6 +176,12 @@ def summarize_blocks(blocks, variant):
         raise CadenceExperimentError("unknown variant %r" % variant)
     for block in blocks:
         _check_block(block)
+    seen_block_ids = set()
+    for block in blocks:
+        if block["block_id"] in seen_block_ids:
+            raise CadenceExperimentError(
+                "duplicate block_id %r" % block["block_id"])
+        seen_block_ids.add(block["block_id"])
 
     invalid = {b["block_id"]: _invalid_reasons(b) for b in blocks}
     # Pair exclusion: a counted pair with any invalid block is
@@ -184,6 +190,11 @@ def summarize_blocks(blocks, variant):
     pairs = {}
     for block in blocks:
         pairs.setdefault(block["pair_id"], []).append(block)
+    for pair_id, members in pairs.items():
+        strata = {m["stratum"] for m in members}
+        if len(strata) > 1:
+            raise CadenceExperimentError(
+                "pair %r stratum mismatch %r" % (pair_id, strata))
     excluded_pairs = set()
     for pair_id, members in pairs.items():
         if any(m.get("counted", True) for m in members) and \
@@ -376,6 +387,15 @@ def summarize_blocks(blocks, variant):
     }
 
     fraction, absolute = VARIANT_BARS[variant]
+    if report["replacement_budget_charges"] > MAX_REPLACEMENT_QUADS:
+        # Section 8 hard cap: over-budget replacements can never
+        # carry a variant win, however clean the counted pairs.
+        report["decision"] = "inconclusive_keep_control"
+        report["decision_reason"] = (
+            "replacement budget exceeded: %d charges, max %d"
+            % (report["replacement_budget_charges"],
+               MAX_REPLACEMENT_QUADS))
+        return report
     if len(paired) != PLANNED_VALID_PAIRS:
         report["decision"] = "inconclusive_keep_control"
         report["decision_reason"] = (
