@@ -141,28 +141,32 @@ terms reading).
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
   Primary #pipeline ts 1798299938.826369 — Alpaca News q15 first,
   shadow/dry-run first, then CNBC/Benzinga q30, MarketWatch q60,
-  extra Google queries last): registered **disabled**, article id
+  extra Google queries last): **enabled Dec 26, 2026
+  shadow-first at q15** (flip PR after Ben confirmed the secrets
+  are set, Primary #pipeline ts 1798349011.057719), article id
   is the source-native identity, symbols carried as tickers,
   synthetic fixture only. The secret **names** are pinned in the
   registry (`ALPACA_NEWS_API_KEY_ID` / `ALPACA_NEWS_API_SECRET_KEY`)
   and mapped in `pipeline-ingest.yml` in every mode; values are
   Ben's Actions secrets (dedicated paper key preferred), read from
   the environment at run time, never in the registry/report/
-  manifest. Nothing polls `data.alpaca.markets` yet: the source
-  stays disabled until Ben confirms the secrets are set, because
-  flipping first would fail every q15 tick closed
-  (`missing_credentials`) — the flip PR then sets `enabled` and
-  `terms_status: verified` together (registry validation rejects
-  either alone, a pasted value in place of a name, literal
+  manifest. The flip set `enabled` and `terms_status: verified`
+  together (registry validation rejects either alone, a pasted
+  value in place of a name, a non-string secret name, literal
   credential fields, a non-`data.alpaca.markets` host, or a cadence
-  faster than q15). After enablement, missing/blank env fails the
-  run closed before any fetch. One 50-item page per q15 poll; a
+  faster than q15); scheduled ticks are dry-run shadow, Phase
+  4/recurring writes stay Ben-gated, and no write dispatch may
+  include Alpaca News records until storing them is explicitly
+  accepted. Missing/blank env fails the run closed before any
+  fetch (`missing_credentials`, fail-closed kept per the #320
+  ruling — never a counted skip). One 50-item page per q15 poll; a
   returned `next_page_token` is surfaced as
   `next_page_token_present` in the source report, never silent —
   a token at q15 means the page window is overflowing and is the
-  shadow signal for a pagination decision. Fresh-record rate (new
-  per 15 min) is measured in shadow once enabled; no rate is
-  claimed before then. Parallel ingest only — the live trading
+  shadow signal for a pagination decision. Shadow metrics are
+  fresh records per 15 min, `next_page_token_present` overflow,
+  and `throttled_skip`; no fresh rate is claimed before shadow
+  data. Parallel ingest only — the live trading
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
@@ -659,12 +663,10 @@ terms reading).
   variable say; manual dispatch never consults the guard. Every
   run report carries `fetch_attempted` unconditionally.
   `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
-  (enabled Dec 25, 2026, shadow-first) plus CNBC Finance and
-  Benzinga (enabled Dec 26, 2026, q30 tick-phase shadow) are
-  enabled; Alpaca News (credential wiring Dec 26, 2026, disabled
-  until Ben sets the `ALPACA_NEWS_*` secrets and the flip PR
-  lands) and the other four outlet feeds stay
-  registered-disabled.
+  (enabled Dec 25, 2026, shadow-first) plus Alpaca News (enabled
+  Dec 26, 2026, q15 shadow) plus CNBC Finance and Benzinga
+  (enabled Dec 26, 2026, q30 tick-phase shadow) are enabled; the
+  other four outlet feeds stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version
@@ -672,11 +674,13 @@ edit across runs surfaces as a record_id/content_hash mismatch in the
 manifests, not a linked version). Both land with scheduled runs.
 
 Run a local dry run (no network, fixture feed; the fixture
-transport serves EDGAR an empty Atom feed, and a contact env is
-required or the run correctly fails closed):
+transport serves EDGAR an empty Atom feed and Alpaca News an
+empty news page, and contact/credential env is required or the
+run correctly fails closed):
 
 ```bash
 USER_AGENT_CONTACT="Your Name you@example.com" \
+ALPACA_NEWS_API_KEY_ID="fixture" ALPACA_NEWS_API_SECRET_KEY="fixture" \
   python3 -m pipeline.ingest.main --fixture pipeline/tests/fixtures/google-news-basic.xml
 ```
 

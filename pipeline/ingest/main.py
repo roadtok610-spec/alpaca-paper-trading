@@ -58,16 +58,19 @@ from .shadow import evaluate_shadow_guard
 class _FixtureTransport(Transport):
     """Serve one local RSS file for every fetch (local dev only).
 
-    EDGAR (sec.gov) fetches get a minimal empty Atom feed instead:
-    the fixture file is RSS, and serving it to the Atom parser
-    would fail the local dry run for a reason that says nothing
-    about the code under test. Zero EDGAR records locally is the
-    honest fixture result; the workflow never passes --fixture.
+    EDGAR (sec.gov) fetches get a minimal empty Atom feed and
+    Alpaca News (data.alpaca.markets) fetches an empty news page
+    instead: the fixture file is RSS, and serving it to the Atom
+    or JSON parser would fail the local dry run for a reason that
+    says nothing about the code under test. Zero EDGAR/Alpaca
+    records locally is the honest fixture result; the workflow
+    never passes --fixture.
     """
 
     EMPTY_ATOM = (b'<?xml version="1.0" encoding="UTF-8"?>'
                   b'<feed xmlns="http://www.w3.org/2005/Atom">'
                   b"<title>fixture</title></feed>")
+    EMPTY_ALPACA_NEWS = b'{"news": [], "next_page_token": null}' 
 
     def __init__(self, path):
         with open(path, "rb") as fh:
@@ -78,6 +81,8 @@ class _FixtureTransport(Transport):
         self.calls.append(url)
         if "://www.sec.gov/" in url:
             return 200, {}, self.EMPTY_ATOM
+        if "://data.alpaca.markets/" in url:
+            return 200, {}, self.EMPTY_ALPACA_NEWS
         return 200, {}, self.body
 
 

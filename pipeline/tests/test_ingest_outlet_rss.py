@@ -101,7 +101,7 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
-                          "cnbc-finance",
+                          "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories"])
 
     def test_enabling_without_terms_verification_rejected(self):
