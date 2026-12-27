@@ -71,7 +71,7 @@ class EdgarRegistryTestCase(unittest.TestCase):
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
-                          "cnbc-finance",
+                          "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories"])
 
     def test_edgar_feed_url(self):
@@ -286,6 +286,9 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
                 if "sec.gov" in url:
                     return 200, {}, fixture_bytes(
                         "edgar-8k-atom.xml")
+                if "data.alpaca.markets" in url:
+                    return 200, {}, fixture_bytes(
+                        "alpaca-news.json")
                 return 200, {}, fixture_bytes(
                     "google-news-basic.xml")
 
@@ -294,11 +297,14 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
         report = run_ingest(
             registry=load_registry(), transport=transport,
             sleep=sleeps.append, now=NOW,
-            environ={"USER_AGENT_CONTACT": CONTACT})
+            environ={"USER_AGENT_CONTACT": CONTACT,
+                     "ALPACA_NEWS_API_KEY_ID": "test-key-id",
+                     "ALPACA_NEWS_API_SECRET_KEY": "test-secret"})
         self.assertEqual(report["outcome"], "success")
-        # Google + EDGAR x2 + CNBC/Benzinga (q30 tick-phase, NOW
-        # is in-window; fixture RSS serves the outlets too).
-        self.assertEqual(len(transport.urls), 5)
+        # Google + EDGAR x2 + Alpaca News (q15 shadow) +
+        # CNBC/Benzinga (q30 tick-phase, NOW is in-window;
+        # fixture RSS serves the outlets too).
+        self.assertEqual(len(transport.urls), 6)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 14)
         self.assertLessEqual(sleeps[0], 15)

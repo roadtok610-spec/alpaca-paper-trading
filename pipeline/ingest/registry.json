@@ -156,18 +156,18 @@
     {
       "api_key_secret_name": "ALPACA_NEWS_API_KEY_ID",
       "api_secret_secret_name": "ALPACA_NEWS_API_SECRET_KEY",
-      "enabled": false,
+      "enabled": true,
       "family": "alpaca-news",
       "host": "data.alpaca.markets",
       "id": "alpaca-news",
       "kind": "alpaca-json",
       "limit": 50,
       "max_concurrent": 1,
-      "notes": "Credential wiring Dec 26, 2026 (Ben source-expansion ruling via Primary #pipeline ts 1798299938.826369: Alpaca News q15 first, shadow/dry-run first): secret NAMES pinned here and mapped in pipeline-ingest.yml; values are Ben's Actions secrets (dedicated paper key preferred over the trading key), never in this registry/report. Source stays DISABLED until Ben confirms the secrets are set -- flipping first would fail every q15 tick closed (missing_credentials), including the Dec 26 13:00 MST canary. Flip PR then sets enabled=true and terms_status=verified together (validation rejects either alone). Parallel ingest only; live trading path untouched. Article id is the identity; one 50-item page per poll at q15, next_page_token presence surfaced in the report (a token at q15 means the page window is overflowing -- shadow metric, pagination decision then), reconciliation enumerable not deterministic. Known gaps: no crypto coverage, partial analyst-action coverage (DATA.md).",
+      "notes": "Enabled Dec 26, 2026 shadow-first q15 (flip PR per Primary #pipeline ts 1798349011.057719 after Ben confirmed the ALPACA_NEWS_API_KEY_ID / ALPACA_NEWS_API_SECRET_KEY Actions secrets are set, names/dates verified via API, values never in this registry/report; credential wiring #320, Ben source-expansion ruling via Primary #pipeline ts 1798299938.826369). Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include Alpaca News records until storing them is explicitly accepted (same explicit-acceptance shape as Google News/outlet RSS). Shadow metrics: fresh records per 15 min, next_page_token_present overflow signal, throttled_skip; no fresh rate claimed before shadow data. Missing/blank env fails the run closed before any fetch (missing_credentials, fail-closed kept per Primary ruling on #320). Parallel ingest only; live trading path untouched. Article id is the identity; one 50-item page per poll at q15, reconciliation enumerable not deterministic. Known gaps: no crypto coverage, partial analyst-action coverage (DATA.md).",
       "poll_interval_minutes": 15,
       "rate_limit_per_minute": 4,
       "reconciliation": "enumerable",
-      "terms_status": "pending-credential-wiring"
+      "terms_status": "verified"
     },
     {
       "cadence_mode": "tick-phase",

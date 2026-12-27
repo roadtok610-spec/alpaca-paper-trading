@@ -145,7 +145,8 @@ def validate_registry(data):
             if entry["enabled"]:
                 name = entry.get(
                     "user_agent_contact_secret_name") or ""
-                if not SECRET_NAME_RE.fullmatch(name):
+                if not isinstance(name, str) or not \
+                        SECRET_NAME_RE.fullmatch(name):
                     raise RegistryError(
                         "enabled edgar source %r needs "
                         "user_agent_contact_secret_name as an "
@@ -292,8 +293,8 @@ def validate_registry(data):
             for field in ("api_key_secret_name",
                           "api_secret_secret_name"):
                 name = entry.get(field)
-                if name is not None and not \
-                        SECRET_NAME_RE.fullmatch(name or ""):
+                if name is not None and (not isinstance(name, str)
+                        or not SECRET_NAME_RE.fullmatch(name)):
                     raise RegistryError(
                         "alpaca-news source %r %s must be an "
                         "env-var-shaped secret name, got %r"

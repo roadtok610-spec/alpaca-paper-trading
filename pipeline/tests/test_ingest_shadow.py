@@ -172,11 +172,16 @@ class ScheduledCliTestCase(unittest.TestCase):
             os.path.dirname(os.path.abspath(__file__)), "fixtures",
             "google-news-basic.xml")
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        # EDGAR is enabled (Dec 25, 2026): the fixture CLI run
-        # needs a contact env or it correctly fails closed; the
-        # fixture transport serves EDGAR an empty Atom feed.
+        # EDGAR (Dec 25, 2026) + Alpaca News (Dec 26, 2026) are
+        # enabled: the fixture CLI run needs contact/credential
+        # env or it correctly fails closed; the fixture transport
+        # serves EDGAR an empty Atom feed and Alpaca an empty
+        # news page.
         with mock.patch.dict(os.environ,
                              {"PIPELINE_WRITES_ENABLED": "true",
+                              "ALPACA_NEWS_API_KEY_ID": "test-key-id",
+                              "ALPACA_NEWS_API_SECRET_KEY":
+                                  "test-secret",
                               "USER_AGENT_CONTACT":
                                   "Test test@example.invalid"}), \
                 mock.patch("time.sleep", lambda _s: None):
@@ -204,7 +209,9 @@ class ScheduledCliTestCase(unittest.TestCase):
         from unittest import mock
         with mock.patch.dict(
                 os.environ,
-                {"USER_AGENT_CONTACT": "Test test@example.invalid"}), \
+                {"ALPACA_NEWS_API_KEY_ID": "test-key-id",
+                 "ALPACA_NEWS_API_SECRET_KEY": "test-secret",
+                 "USER_AGENT_CONTACT": "Test test@example.invalid"}), \
                 mock.patch("time.sleep", lambda _s: None):
             code, report = self._run_cli(["--fixture", fixture])
         self.assertEqual(code, 0)
