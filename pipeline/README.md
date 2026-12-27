@@ -274,7 +274,14 @@ terms reading).
   and attribution, and control-arm resume (Primary ruling
   #prs ts 1798344417.025839). Pre-registration only — no
   variant enabled, no block dispatched, wiring is a later
-  dormant slice.
+  dormant slice. Wiring slice landed dormant:
+  `ingest/cadence_experiment.py` (config defaults to no
+  experiment, Primary-go + q15 terms-record gates in code,
+  section 6/7/8 accounting incl. the excluded-pair pin --
+  a valid sibling of an invalid block is reporting-only,
+  never in the rate/floor denominator) plus registry
+  `phase_offset_minutes` for tick-phase sources (control
+  pinned 0 for CNBC/Benzinga); no block runs on merge.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
   and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
   amended Dec 23 with Primary's rulings on Data's §6 answers

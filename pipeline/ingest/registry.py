@@ -241,6 +241,25 @@ def validate_registry(data):
                         "outlet source %r tick-phase interval must "
                         "be a multiple of 15 over 15, got %r"
                         % (entry["id"], interval))
+            # Phase offset (cadence-comparison wiring): only a
+            # tick-phase source has a phase to offset, and the
+            # offset must land on a tick window inside the
+            # interval (q30: 0 control or 15 offset variant).
+            offset = entry.get("phase_offset_minutes", 0)
+            if "phase_offset_minutes" in entry:
+                if offset and mode != "tick-phase":
+                    raise RegistryError(
+                        "outlet source %r phase_offset_minutes "
+                        "needs cadence_mode 'tick-phase', got %r"
+                        % (entry["id"], offset))
+                if not isinstance(offset, int) \
+                        or isinstance(offset, bool) \
+                        or offset % 15 != 0 or offset < 0 \
+                        or offset >= entry["poll_interval_minutes"]:
+                    raise RegistryError(
+                        "outlet source %r phase_offset_minutes "
+                        "must be a multiple of 15 inside its "
+                        "interval, got %r" % (entry["id"], offset))
             if entry["enabled"] and \
                     entry["poll_interval_minutes"] > 15 and \
                     mode != "tick-phase":

@@ -111,8 +111,14 @@ def tick_phase_due(entry, now):
     state, when present, still governs (skip_reason below).
     """
     interval = entry["poll_interval_minutes"]
+    # Phase offset (cadence-comparison wiring, dormant): the
+    # offset-q30 variant polls the :15/:45 windows instead of
+    # :00/:30. Registry validation pins the offset to a multiple
+    # of the tick inside the interval; control stays offset 0.
+    offset = entry.get("phase_offset_minutes", 0)
     epoch_minutes = int(now.timestamp() // 60)
-    return epoch_minutes % int(interval) < TICK_INTERVAL_MINUTES
+    return (epoch_minutes - offset) % int(interval) \
+        < TICK_INTERVAL_MINUTES
 
 
 def validate_cadence_state(state, source_ids):
