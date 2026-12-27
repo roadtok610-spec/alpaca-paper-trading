@@ -70,7 +70,9 @@ class EdgarRegistryTestCase(unittest.TestCase):
         enabled = enabled_sources(self.registry)
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
 
     def test_edgar_feed_url(self):
         # Exact URLs pinned (Data packet nit: pin the EDGAR URL
@@ -294,7 +296,9 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
             sleep=sleeps.append, now=NOW,
             environ={"USER_AGENT_CONTACT": CONTACT})
         self.assertEqual(report["outcome"], "success")
-        self.assertEqual(len(transport.urls), 3)
+        # Google + EDGAR x2 + CNBC/Benzinga (q30 tick-phase, NOW
+        # is in-window; fixture RSS serves the outlets too).
+        self.assertEqual(len(transport.urls), 5)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 14)
         self.assertLessEqual(sleeps[0], 15)

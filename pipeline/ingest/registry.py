@@ -209,6 +209,45 @@ def validate_registry(data):
                     "'verified' (feed/terms/host tolerance checked) "
                     "before it may poll, got %r"
                     % (entry["id"], entry["terms_status"]))
+            # Approved outlet cadences (Ben via Primary Dec 26,
+            # 2026): CNBC/Benzinga q30, MarketWatch q60 (its feed
+            # ttl=60 per Data's packet). A config edit cannot
+            # silently poll an outlet faster than approved.
+            min_interval = {"cnbc": 30, "benzinga": 30,
+                            "marketwatch": 60}.get(entry["family"])
+            if min_interval and \
+                    entry["poll_interval_minutes"] < min_interval:
+                raise RegistryError(
+                    "outlet source %r poll_interval_minutes %r is "
+                    "faster than the approved q%d cadence"
+                    % (entry["id"], entry["poll_interval_minutes"],
+                       min_interval))
+            # Tick-phase cadence (cadence.py) is the only way a
+            # slow outlet polls in the scheduled workflow: no
+            # cross-run state exists there, so an enabled slow
+            # outlet without it would silently never poll, and a
+            # non-multiple interval has no clean tick phase.
+            mode = entry.get("cadence_mode")
+            if mode is not None and mode != "tick-phase":
+                raise RegistryError(
+                    "outlet source %r cadence_mode must be "
+                    "'tick-phase', got %r" % (entry["id"], mode))
+            if mode == "tick-phase":
+                interval = entry["poll_interval_minutes"]
+                if not isinstance(interval, int) or interval <= 15 \
+                        or interval % 15 != 0:
+                    raise RegistryError(
+                        "outlet source %r tick-phase interval must "
+                        "be a multiple of 15 over 15, got %r"
+                        % (entry["id"], interval))
+            if entry["enabled"] and \
+                    entry["poll_interval_minutes"] > 15 and \
+                    mode != "tick-phase":
+                raise RegistryError(
+                    "enabled slow outlet source %r needs "
+                    "cadence_mode 'tick-phase' or it can never "
+                    "poll in the scheduled workflow"
+                    % entry["id"])
         if entry["family"] == "alpaca-news":
             limit = entry.get("limit", 50)
             if not isinstance(limit, int) or isinstance(limit, bool) \

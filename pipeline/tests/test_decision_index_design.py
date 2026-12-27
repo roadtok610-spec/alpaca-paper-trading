@@ -217,7 +217,9 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         # itself enables nothing.
         self.assertEqual(enabled,
                          ["google-news-earnings-guidance",
-                          "edgar-8k", "edgar-6k"])
+                          "edgar-8k", "edgar-6k",
+                          "cnbc-finance",
+                          "benzinga-top-stories"])
 
     def test_readme_links_the_note_and_numbers(self):
         with open(README_PATH, encoding="utf-8") as fh:

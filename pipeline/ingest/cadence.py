@@ -39,7 +39,12 @@ proof cadence held across runs; once Ben enables writes a later
 PR can reconstruct it from the latest manifest (one Class B read)
 instead of inventing a second store. Until that wiring exists
 and is ruled on, a slow source cannot poll in the scheduled
-workflow at all — which is the safe side. An unexpected exception
+workflow at all — which is the safe side. One ruled exception
+(Dec 26, 2026, CNBC/Benzinga q30): outlet RSS sources may
+declare cadence_mode=tick-phase and poll deterministically in
+the first tick window of each interval (tick_phase_due), at
+most once per interval with no state to lose; quota/auth
+sources (FMP, Alpaca) keep the fail-closed state rule. An unexpected exception
 after a fetch starts records an outcome_unknown attempt (run.py),
 so a crash loop cannot reset eligibility either.
 """
@@ -82,6 +87,28 @@ def _iso_z(moment):
 def is_slow(entry):
     """Slower than the tick: needs explicit cadence state to poll."""
     return entry["poll_interval_minutes"] > TICK_INTERVAL_MINUTES
+
+
+def tick_phase_due(entry, now):
+    """Deterministic phase gate for tick-phase sources (outlets).
+
+    A tick-phase source polls only in the first tick window of
+    each interval (q30: the :00 and :30 ticks; q60: :00), so it
+    polls at most once per interval with no cross-run state to
+    lose -- the property the fail-closed state rule protects,
+    obtained from the clock instead of a store. It is only for
+    sources with no quota/auth backoff to protect (outlet RSS,
+    registry-validated): a failure retries next interval, never
+    sooner, and 429/503 still count as throttled_skip. A tick
+    that starts late, past its window, skips counted
+    (not_due_tick_phase) rather than polling off-phase; a manual
+    dispatch outside the window likewise skips, so shadow
+    dispatches must land in-window. Caller-supplied cadence
+    state, when present, still governs (skip_reason below).
+    """
+    interval = entry["poll_interval_minutes"]
+    epoch_minutes = int(now.timestamp() // 60)
+    return epoch_minutes % int(interval) < TICK_INTERVAL_MINUTES
 
 
 def validate_cadence_state(state, source_ids):
@@ -166,11 +193,14 @@ def skip_reason(entry, state, now):
     first poll needs an explicit operator-seeded entry
     (seed_entry), which is due at its next_eligible_at.
     """
-    if state is None:
-        return "cadence_state_unavailable" if is_slow(entry) else None
+    if state is None or state.get(entry["id"]) is None:
+        if not is_slow(entry):
+            return None
+        if entry.get("cadence_mode") == "tick-phase":
+            return None if tick_phase_due(entry, now) \
+                else "not_due_tick_phase"
+        return "cadence_state_unavailable"
     recorded = state.get(entry["id"])
-    if recorded is None:
-        return "cadence_state_unavailable" if is_slow(entry) else None
     next_eligible = _parse_iso_z(recorded["next_eligible_at"],
                                  "next_eligible_at")
     return "not_due" if now < next_eligible else None

@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 from pipeline.ingest import main as cli_module  # noqa: E402
 from pipeline.ingest import run as run_module  # noqa: E402
 from pipeline.ingest.batcher import batch_records  # noqa: E402
-from pipeline.ingest.cadence import seed_entry  # noqa: E402
+from pipeline.ingest.cadence import seed_entry, skip_reason  # noqa: E402
 from pipeline.ingest.fetcher import Transport  # noqa: E402
 from pipeline.ingest.main import main as cli_main  # noqa: E402
 from pipeline.ingest.registry import (  # noqa: E402
@@ -461,6 +461,53 @@ class CliCadenceStateTestCase(unittest.TestCase):
                 state = json.load(fh)
             self.assertEqual(state[SOURCE_ID]["last_outcome"],
                              "outcome_unknown")
+
+
+
+class TickPhaseCadenceTestCase(unittest.TestCase):
+    """Outlet tick-phase (Dec 26, 2026): q30 polls only in the
+    :00/:30 tick windows, no cross-run state; other slow sources
+    keep failing closed without state."""
+
+    def entry(self, interval=30):
+        return {"id": "cnbc-finance", "family": "cnbc",
+                "poll_interval_minutes": interval,
+                "cadence_mode": "tick-phase"}
+
+    def at(self, minute, hour=12):
+        return datetime(2026, 12, 26, hour, minute,
+                        tzinfo=timezone.utc)
+
+    def test_q30_due_only_in_phase_windows(self):
+        for minute in (0, 7, 14, 30, 44):
+            self.assertIsNone(
+                skip_reason(self.entry(), None, self.at(minute)),
+                minute)
+        for minute in (15, 29, 45, 59):
+            self.assertEqual(
+                skip_reason(self.entry(), None, self.at(minute)),
+                "not_due_tick_phase", minute)
+
+    def test_q60_due_only_on_the_hour_window(self):
+        self.assertIsNone(skip_reason(self.entry(60), None,
+                                      self.at(0)))
+        self.assertEqual(skip_reason(self.entry(60), None,
+                                     self.at(30)),
+                         "not_due_tick_phase")
+
+    def test_supplied_state_still_governs_tick_phase(self):
+        state = {"cnbc-finance": {
+            "last_attempt_at": "2026-12-26T12:00:00Z",
+            "next_eligible_at": "2026-12-26T13:00:00Z",
+            "consecutive_failures": 1}}
+        self.assertEqual(skip_reason(self.entry(), state,
+                                     self.at(30)), "not_due")
+
+    def test_non_tick_phase_slow_source_still_fails_closed(self):
+        entry = self.entry()
+        del entry["cadence_mode"]
+        self.assertEqual(skip_reason(entry, None, self.at(0)),
+                         "cadence_state_unavailable")
 
 
 if __name__ == "__main__":
