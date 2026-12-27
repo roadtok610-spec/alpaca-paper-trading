@@ -381,7 +381,12 @@ def feed_url(entry):
         }
         return EDGAR_BASE + "?" + urllib.parse.urlencode(params)
     if entry["family"] == "alpaca-news":
-        params = {"limit": entry.get("limit", 50), "sort": "desc"}
+        # include_content=true (Ben ruling Dec 27, 2026, via Data
+        # #pipeline ts 1798392009.375179): Alpaca canonical URLs
+        # resolve to wrong pages, so the body must arrive with
+        # the record; summary-depth only, named in provenance.
+        params = {"limit": entry.get("limit", 50), "sort": "desc",
+                  "include_content": "true"}
         symbols = entry.get("symbols") or []
         if symbols:
             params["symbols"] = ",".join(symbols)

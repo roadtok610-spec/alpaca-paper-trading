@@ -72,6 +72,7 @@ class GoldenRecordTestCase(unittest.TestCase):
                 "outlet_url": "https://publisher.example/",
                 "feed_url": FEED_URL,
                 "feed_item_guid": "gn-0001-acme-guidance",
+                "body_source": "",
             },
         })
 

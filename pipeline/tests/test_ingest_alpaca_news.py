@@ -80,7 +80,7 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
         self.assertEqual(
             feed_url(self.alpaca[0]),
             "https://data.alpaca.markets/v1beta1/news"
-            "?limit=50&sort=desc")
+            "?limit=50&sort=desc&include_content=true")
 
     def test_enabling_without_secret_names_rejected(self):
         bad = copy.deepcopy(self.registry)
@@ -218,6 +218,39 @@ class ParseAlpacaNewsTestCase(unittest.TestCase):
         # Pagination truncation is surfaced, never silent (#252 lesson
         # from the old pipeline): presence only, token not retained.
         self.assertTrue(result.next_page_token_present)
+        # include_content body wins over summary (Dec 27, 2026
+        # Ben ruling); summary-only record falls back, named.
+        self.assertEqual(first.body_source,
+                         "alpaca-include-content")
+        self.assertIn("guiding revenue", first.description)
+        self.assertEqual(result.records[1].body_source,
+                         "alpaca-summary")
+
+    def test_content_html_stripped_and_blank_falls_back(self):
+        body = json.dumps({"news": [
+            {"id": 1, "headline": "H1",
+             "url": "https://example.invalid/1",
+             "created_at": "2026-12-27T00:00:00Z",
+             "summary": "short",
+             "content": "<p>Body &amp; numbers</p><p>second</p>"},
+            {"id": 2, "headline": "H2",
+             "url": "https://example.invalid/2",
+             "created_at": "2026-12-27T00:00:00Z",
+             "summary": "fallback summary", "content": "  "},
+            {"id": 3, "headline": "H3",
+             "url": "https://example.invalid/3",
+             "created_at": "2026-12-27T00:00:00Z",
+             "summary": "s3", "content": 42},
+        ]}).encode()
+        records = parse_alpaca_news(body).records
+        self.assertEqual(records[0].description,
+                         "Body & numbers second")
+        self.assertEqual(records[0].body_source,
+                         "alpaca-include-content")
+        self.assertEqual(
+            [(r.description, r.body_source) for r in records[1:]],
+            [("fallback summary", "alpaca-summary"),
+             ("s3", "alpaca-summary")])
 
     def test_missing_url_is_terminal_failure_not_dropped(self):
         result = parse_alpaca_news(fixture_bytes("alpaca-news.json"))
@@ -277,6 +310,12 @@ class ParseAlpacaNewsTestCase(unittest.TestCase):
         self.assertEqual((len(records), dupes), (2, 0))
         self.assertEqual(records[0]["tickers"], ["ACME", "BETA"])
         self.assertEqual(records[0]["source_native_id"], "900000001")
+        # Snippet is the include_content body, depth named in
+        # provenance for brief source quality.
+        self.assertIn("guiding revenue", records[0]["snippet"])
+        self.assertEqual(
+            records[0]["provenance"]["body_source"],
+            "alpaca-include-content")
 
 
 class _FixtureTransport:

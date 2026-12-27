@@ -1038,8 +1038,14 @@ def scrape_survivors(survivors, transport, writer=None, *,
 
     Legacy mode (no ``target_scraped``): every survivor ends
     exactly one of scraped / failed (with reason) /
-    deferred_cap, so survivors = scraped + failed +
-    deferred_cap holds by construction.
+    deferred_cap / body_in_record, so survivors = scraped +
+    failed + deferred_cap + body_in_record holds by
+    construction. A survivor carrying ``body_in_record=True``
+    (Alpaca News include_content, Dec 27, 2026: canonical URLs
+    resolve to wrong pages, body arrives with the record) is
+    never fetched and never Put; it counts as a fetchable body
+    toward the wave target, named separately from scraped so
+    stored-body counts never overstate Puts.
 
     Maximize-passes wave mode (Primary ruling #curation
     ts 1798301316.074459): scrape in rank order in tranches
@@ -1143,6 +1149,25 @@ def scrape_survivors(survivors, transport, writer=None, *,
     started_at = clock()
     stop_reason = None
     for position, survivor in enumerate(prepared):
+        if survivor.get("body_in_record"):
+            url = survivor.get("canonical_url") \
+                or survivor.get("url") or survivor.get("link")
+            valid = _valid_http_url(url)
+            results.append({
+                "article_id": survivor["article_id"],
+                "outlet": _sanitize_outlet(
+                    survivor.get("outlet_name"),
+                    urllib.parse.urlparse(url).hostname
+                    if valid else None),
+                "source_url": url if valid else None,
+                "final_url": None,
+                "status": "body_in_record",
+                "reason": survivor.get("body_source")
+                or "body_in_record",
+                "rank": position + 1,
+                "tranche": tranche_of[position] + 1})
+            scraped_so_far += 1
+            continue
         # Stop checks before each attempt, in precedence
         # order: target reached (success) first, then the
         # elapsed-time budget, then the caps budget -- so a
@@ -1221,6 +1246,9 @@ def scrape_survivors(survivors, transport, writer=None, *,
             "not_attempted_time_budget": sum(
                 1 for r in rows
                 if r["status"] == "not_attempted_time_budget"),
+            "body_in_record": sum(
+                1 for r in rows
+                if r["status"] == "body_in_record"),
             "fetch_rate": (round(stored / len(attempted_rows), 4)
                            if attempted_rows else None),
         })
@@ -1232,6 +1260,8 @@ def scrape_survivors(survivors, transport, writer=None, *,
             failures_by_reason[entry["reason"]] = \
                 failures_by_reason.get(entry["reason"], 0) + 1
     scraped = sum(1 for r in results if r["status"] == "scraped")
+    body_in_record = sum(
+        1 for r in results if r["status"] == "body_in_record")
     failed = sum(1 for r in results if r["status"] == "failed")
     deferred = sum(1 for r in results
                    if r["status"] == "deferred_cap")
@@ -1261,6 +1291,8 @@ def scrape_survivors(survivors, transport, writer=None, *,
         "extractor": EXTRACTOR_VERSION,
         "survivors": len(results),
         "scraped": scraped,
+        "body_in_record": body_in_record,
+        "fetchable_bodies": scraped + body_in_record,
         "failed": failed,
         "deferred_cap": deferred,
         "attempted": scraped + failed,
@@ -1271,10 +1303,10 @@ def scrape_survivors(survivors, transport, writer=None, *,
         "pool_exhausted": stop_reason == "pool_exhausted",
         "target_reached": (
             target_scraped is not None
-            and scraped >= target_scraped),
+            and scraped + body_in_record >= target_scraped),
         "tranches": tranches,
-        "complete": len(results) == scraped + failed + deferred
-        + not_target + not_time,
+        "complete": len(results) == scraped + body_in_record
+        + failed + deferred + not_target + not_time,
         "scrape_budget": budget,
         "robots_fetches": scraper.robots_fetches,
         "article_fetches": scraper.article_fetches,

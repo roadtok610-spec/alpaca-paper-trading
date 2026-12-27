@@ -173,6 +173,17 @@ terms reading).
   shadow signal for a pagination decision. Shadow metrics are
   fresh records per 15 min, `next_page_token_present` overflow,
   and `throttled_skip`; no fresh rate is claimed before shadow
+  data. Body fix Dec 27, 2026 (Ben ruling via Data #pipeline
+  ts 1798392009.375179): the feed URL requests
+  `include_content=true` because Alpaca canonical URLs resolve
+  to wrong pages (cycle-6 survivors: profile/index/unrelated);
+  `content` is stored as the record snippet with
+  `provenance.body_source=alpaca-include-content`
+  (summary-depth only, not primary text — briefs name that),
+  triage skips survivor scraping for such records
+  (`body_in_record`, counted fetchable, never fetched/Put),
+  and summary fallback (`alpaca-summary`) does not skip
+  scraping. No enablement/cadence change.
   data. Parallel ingest only — the live trading
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.

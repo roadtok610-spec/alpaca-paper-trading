@@ -1,5 +1,5 @@
 {
-  "_comment": "Synthetic fixture shaped like Alpaca News API GET /v1beta1/news. Fictional articles; never captured live.",
+  "_comment": "Synthetic fixture shaped like Alpaca News API GET /v1beta1/news?include_content=true (content field added Dec 27, 2026; shape/length from Data live probe #pipeline ts 1798392009.375179, text fictional). Never captured live.",
   "news": [
     {
       "id": 900000001,
@@ -10,7 +10,12 @@
       "updated_at": "2026-12-22T06:20:00Z",
       "url": "https://example.invalid/news/acme-guidance",
       "source": "example-wire",
-      "symbols": ["ACME", "ACME", "BETA"]
+      "symbols": [
+        "ACME",
+        "ACME",
+        "BETA"
+      ],
+      "content": "Acme Corp lifted its full-year outlook after stronger demand, guiding revenue above prior expectations and naming the segment drivers in summary form."
     },
     {
       "id": 900000002,
@@ -21,7 +26,11 @@
       "updated_at": "2026-12-22T05:40:00Z",
       "url": "https://example.invalid/news/beta-ceo",
       "source": "example-wire",
-      "symbols": ["BETA", 42, ""]
+      "symbols": [
+        "BETA",
+        42,
+        ""
+      ]
     },
     {
       "id": 900000003,
@@ -29,7 +38,9 @@
       "summary": "Missing url on purpose: terminal failure, not dropped.",
       "created_at": "2026-12-22T05:10:00Z",
       "source": "example-wire",
-      "symbols": ["GAMMA"]
+      "symbols": [
+        "GAMMA"
+      ]
     }
   ],
   "next_page_token": "synthetic-page-token"

@@ -17,13 +17,30 @@ structurally present tickers, carried through to the normalized
 record. Known coverage gaps stay documented, not papered over: no
 crypto news, partial analyst-action coverage (DATA.md).
 
+Body: include_content=true (Ben ruling Dec 27, 2026, via Data
+#pipeline ts 1798392009.375179). Cycle-6 evidence: every Alpaca
+survivor's canonical URL resolved to a wrong page (profile/index/
+unrelated), raw link == canonical_url, so the wrongness is
+upstream, not the scraper; Data's live API probe returned the
+exact article's content (summary-depth paragraph, 305-615 chars
+on the six failed survivors, not full primary text). The content
+is stored as the record description/snippet with
+body_source="alpaca-include-content" so briefs name the depth,
+and triage skips survivor scraping for such records. Absent/
+blank content falls back to summary with
+body_source="alpaca-summary" (scraping not skipped on summary
+alone). Fixture remains synthetic; the first dry-run tick after
+merge is the live check on snippet lengths/body_source counts.
+
 Pagination: one page per poll (limit 50). If the API returns a
 next_page_token, that truncation is surfaced as
 next_page_token_present on the parse result and in the run report —
 never silently recorded as a complete fetch (the old pipeline's
 #252 lesson). The token itself is not retained.
 """
+import html
 import json
+import re
 
 from .rss import FeedParseError, ParseResult, RawObservation
 
@@ -54,6 +71,24 @@ def _article_id(value):
             and int(value.strip()) > 0:
         return value.strip()
     return ""
+
+def _content_text(value):
+    """include_content body as plain text, or '' if unusable.
+
+    Content may arrive as a plain summary paragraph (Data's live
+    probe) or HTML-wrapped; tags are stripped and entities
+    unescaped only when markup is present, text otherwise
+    verbatim. Whitespace is collapsed so the stored snippet and
+    its content hash are stable across formatting noise.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = value.strip()
+    if "<" in text and ">" in text:
+        text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
+        text = re.sub(r"(?s)<[^>]+>", " ", text)
+        text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def parse_alpaca_news(body_bytes):
@@ -105,17 +140,25 @@ def parse_alpaca_news(body_bytes):
         else:
             summary = article.get("summary")
             source = article.get("source")
+            content = _content_text(article.get("content"))
+            if content:
+                description, body_source = \
+                    content, "alpaca-include-content"
+            else:
+                description = summary.strip() \
+                    if isinstance(summary, str) else ""
+                body_source = "alpaca-summary"
             result.records.append(RawObservation(
                 source_native_id=article_id,
                 title=headline,
                 link=url,
-                description=summary.strip()
-                if isinstance(summary, str) else "",
+                description=description,
                 pub_date_raw=created,
                 guid=article_id,
                 source_name=source.strip()
                 if isinstance(source, str) else "",
                 source_url="",
                 tickers=_clean_symbols(article.get("symbols")),
+                body_source=body_source,
             ))
     return result
