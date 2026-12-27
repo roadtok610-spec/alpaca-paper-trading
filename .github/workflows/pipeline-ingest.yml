@@ -117,6 +117,11 @@ jobs:
         continue-on-error: true
         run: python3 -m pipeline.ingest.step_summary --report pipeline-ingest-report.json --title "Pipeline ingest"
       - name: Upload ingest report
+        # Failed ticks keep their report too (Dec 27, 2026
+        # Alpaca 401 ticks lost theirs): the report is the
+        # diagnosis surface, success-only upload hides exactly
+        # the runs that need reading.
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pipeline-ingest-report

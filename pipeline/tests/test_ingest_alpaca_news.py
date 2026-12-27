@@ -333,5 +333,142 @@ class AlpacaNewsRunDispatchTestCase(unittest.TestCase):
         self.assertEqual(transport.calls, [])
 
 
+class _StatusTransport:
+    """Per-host status; 200 serves the Google fixture."""
+
+    def __init__(self, alpaca_status=200, google_status=200):
+        self.alpaca_status = alpaca_status
+        self.google_status = google_status
+        self.calls = []
+
+    def get(self, url, headers, timeout):
+        self.calls.append((url, dict(headers)))
+        if "data.alpaca.markets" in url:
+            if self.alpaca_status != 200:
+                return self.alpaca_status, {}, b""
+            return 200, {}, fixture_bytes("alpaca-news.json")
+        if self.google_status != 200:
+            return self.google_status, {}, b""
+        return 200, {}, fixture_bytes("google-news-basic.xml")
+
+
+def _alpaca_plus_google_registry():
+    registry = _enabled_registry()
+    for source in registry["sources"]:
+        if source["id"] == "google-news-earnings-guidance":
+            source["enabled"] = True
+    validate_registry(registry)
+    return registry
+
+
+_CREDS = {"TEST_ALPACA_KEY_ID": "fake-key-id",
+          "TEST_ALPACA_SECRET": "fake-secret-value"}
+
+
+class AlpacaNewsAuthFailureTestCase(unittest.TestCase):
+    """Dec 27, 2026: first shadow ticks after the #325 flip all
+    failed http_401 from data.alpaca.markets (runs 52067633234,
+    52069192668, 52070756848), aborting the tick before CNBC/
+    Benzinga and losing the report artifact. Credential values
+    are Ben's secrets and unreadable here; the code-side fixes
+    are stripping pasted whitespace and containing an auth
+    rejection to this source in dry-run/shadow while the run
+    still fails loud."""
+
+    def test_credential_whitespace_stripped_before_header(self):
+        transport = _FixtureTransport(fixture_bytes("alpaca-news.json"))
+        report = run_ingest(
+            registry=_enabled_registry(), transport=transport,
+            sleep=lambda _s: None,
+            environ={"TEST_ALPACA_KEY_ID": "  fake-key-id\n",
+                     "TEST_ALPACA_SECRET": "\tfake-secret-value "})
+        self.assertEqual(report["outcome"], "success")
+        _url, headers = transport.calls[0]
+        self.assertEqual(headers["APCA-API-KEY-ID"], "fake-key-id")
+        self.assertEqual(headers["APCA-API-SECRET-KEY"],
+                         "fake-secret-value")
+
+    def test_internal_whitespace_credential_fails_closed(self):
+        transport = _FixtureTransport(fixture_bytes("alpaca-news.json"))
+        report = run_ingest(
+            registry=_enabled_registry(), transport=transport,
+            sleep=lambda _s: None,
+            environ={"TEST_ALPACA_KEY_ID": "fake key id",
+                     "TEST_ALPACA_SECRET": "fake-secret-value"})
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"], "missing_credentials")
+        self.assertEqual(transport.calls, [])
+        self.assertNotIn("fake key id", json.dumps(report))
+
+    def test_401_contained_other_sources_complete_run_fails(self):
+        transport = _StatusTransport(alpaca_status=401)
+        report = run_ingest(
+            registry=_alpaca_plus_google_registry(),
+            transport=transport, sleep=lambda _s: None,
+            environ=dict(_CREDS))
+        # Still loud: auth rejection is a config failure, not a
+        # throttled_skip-style non-failure.
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"], "http_401")
+        self.assertEqual(report["auth_failed_sources"],
+                         ["alpaca-news"])
+        self.assertEqual(report["writes_attempted"], 0)
+        by_id = {s["source"]: s for s in report["sources"]}
+        self.assertTrue(by_id["alpaca-news"]["auth_failed"])
+        self.assertEqual(by_id["alpaca-news"]["auth_reason"],
+                         "http_401")
+        self.assertEqual(by_id["alpaca-news"]["records"], 0)
+        self.assertEqual(
+            by_id["alpaca-news"]["failures"][0]["reason"],
+            "http_401")
+        # Google still fetched and counted.
+        self.assertGreater(
+            by_id["google-news-earnings-guidance"]["records"], 0)
+        self.assertIn("http_401",
+                      [f["reason"] for f in report["failures"]])
+        manifest = report["manifest"]
+        self.assertEqual(manifest["outcome"], "failed")
+        self.assertEqual(manifest["reason"], "http_401")
+        self.assertEqual(manifest["auth_failed_sources"],
+                         ["alpaca-news"])
+        self.assertNotIn("fake-secret-value", json.dumps(report))
+
+    def test_403_contained_same_shape(self):
+        transport = _StatusTransport(alpaca_status=403)
+        report = run_ingest(
+            registry=_alpaca_plus_google_registry(),
+            transport=transport, sleep=lambda _s: None,
+            environ=dict(_CREDS))
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"], "http_403")
+        self.assertEqual(report["auth_failed_sources"],
+                         ["alpaca-news"])
+
+    def test_non_auth_http_error_still_aborts(self):
+        transport = _StatusTransport(alpaca_status=404)
+        report = run_ingest(
+            registry=_alpaca_plus_google_registry(),
+            transport=transport, sleep=lambda _s: None,
+            environ=dict(_CREDS))
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"], "http_404")
+        self.assertEqual(report["auth_failed_sources"], [])
+        self.assertNotIn(
+            "alpaca-news",
+            [s["source"] for s in report["sources"]])
+
+    def test_google_401_not_contained(self):
+        # Containment is Alpaca-auth-specific, not a general
+        # per-source failure swallow.
+        transport = _StatusTransport(google_status=401)
+        report = run_ingest(
+            registry=_alpaca_plus_google_registry(),
+            transport=transport, sleep=lambda _s: None,
+            environ=dict(_CREDS))
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reason"], "http_401")
+        self.assertEqual(report["auth_failed_sources"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

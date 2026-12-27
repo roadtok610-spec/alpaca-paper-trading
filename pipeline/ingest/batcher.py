@@ -55,7 +55,8 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    reason, sources, objects, cap_usage, writes_attempted,
                    near_duplicate_hints, failures, registry_version,
                    cadence_state=None,
-                   throttled_sources=None, window_key=None,
+                   throttled_sources=None, auth_failed_sources=None,
+                   window_key=None,
                    duplicate_guard=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
@@ -89,6 +90,11 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # rate per source/host stays measurable from manifests
         # alone (Phase 3 precondition input). Empty = none.
         "throttled_sources": list(throttled_sources or []),
+        # Sources whose credentials the host rejected this tick
+        # (auth_failed in their source entries, Dec 27, 2026):
+        # contained per-source in dry-run, run outcome failed.
+        # Empty = none.
+        "auth_failed_sources": list(auth_failed_sources or []),
         # Duplicate-dispatch guard (Dec 26, 2026 ruling): the
         # q15 window slot this run claimed, and the guard
         # record (claim key, force, superseded claims). A
