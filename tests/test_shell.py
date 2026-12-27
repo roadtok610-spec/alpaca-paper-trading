@@ -63,9 +63,14 @@ class BuyShellTestCase(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return trade.buy_shell('AAA')
 
-    def test_banned_refused(self):
-        with self.assertRaises(SystemExit):
+    def test_formerly_banned_tsla_not_refused_for_ticker(self):
+        # Ben removed the TSLA/NVDA ban Dec 27, 2026: TSLA reaches the
+        # same shell checks as any name (here: already-held refusal
+        # proves it was not refused for its ticker).
+        self.fake_state.state['positions'] = {'TSLA': stock_position()}
+        with self.assertRaises(SystemExit) as ctx:
             trade.buy_shell('TSLA')
+        self.assertIn('already held', str(ctx.exception))
         self.assertEqual(self.place_calls, [])
 
     def test_crypto_refused(self):

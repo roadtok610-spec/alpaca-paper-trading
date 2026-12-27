@@ -1,4 +1,4 @@
-"""Budget / ban / crypto rules in trade.check_budget().
+"""Budget / crypto rules in trade.check_budget().
 
 Snapshots are faked at $50/share; state is an in-memory FakeState, so
 nothing here touches the network or the live state.json.
@@ -38,16 +38,14 @@ class CheckBudgetTestCase(unittest.TestCase):
         self.addCleanup(self._save.stop)
         self.addCleanup(self._snap.stop)
 
-    def test_banned_tsla_buy_refused(self):
-        with self.assertRaises(SystemExit):
-            trade.check_budget('TSLA', 'buy', qty=1)
+    def test_formerly_banned_tsla_nvda_buys_allowed(self):
+        # Ben removed the TSLA/NVDA ban Dec 27, 2026: buys pass the
+        # budget check like any other name ($50 snapshot, cash covers).
+        trade.check_budget('TSLA', 'buy', qty=1)
+        trade.check_budget('NVDA', 'buy', qty=1)
+        self.assertEqual(self.snap_calls, [['TSLA'], ['NVDA']])
 
-    def test_banned_nvda_buy_refused(self):
-        with self.assertRaises(SystemExit):
-            trade.check_budget('NVDA', 'buy', qty=1)
-
-    def test_banned_sell_allowed(self):
-        # The ban is on buying; selling out of a legacy holding is fine.
+    def test_formerly_banned_sell_allowed(self):
         trade.check_budget('TSLA', 'sell', qty=1)
         self.assertEqual(self.snap_calls, [])
 

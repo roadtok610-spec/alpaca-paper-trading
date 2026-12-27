@@ -38,7 +38,6 @@ TOOLS = os.path.expanduser('~/TOOLS.md')
 STATE = os.path.expanduser('~/workspace/alpaca/state.json')
 PAPER_HOST = 'paper-api.alpaca.markets'
 DATA_HOST = 'https://data.alpaca.markets'
-BANNED = {'TSLA', 'NVDA'}  # Ben: share price too high / never trade
 MAX_BUYS_PER_DAY = 2  # D1 tested max 2 buys/day (STRATEGY.md, not per run)
 RESERVE = 150.0  # virtual cash floor, $ (same as check_budget)
 
@@ -426,10 +425,9 @@ def place_order(symbol, side, qty=None, notional=None, limit_price=None,
 
 
 def check_budget(symbol, side, qty=None, notional=None):
-    """Refuse orders that would breach the $2,000 virtual budget, trade a
-    banned symbol, or break the crypto size rules."""
-    if side == 'buy' and symbol in BANNED:
-        raise SystemExit(f'{symbol} is banned — never trade it')
+    """Refuse orders that would breach the $2,000 virtual budget or
+    break the crypto size rules. No ticker exclusions (Ben, Dec 27,
+    2026: universe constraint and TSLA/NVDA ban removed)."""
     state = load_state()
     if side == 'sell':
         return
@@ -482,7 +480,7 @@ def record_atr_stop(symbol, date):
 def buy_shell(symbol, now=None):
     """Buy one D1 shell position, enforcing the tested rules in code.
 
-    Refuses: banned symbols, crypto (fixed rules, not the shell), symbols
+    Refuses: crypto (fixed rules, not the shell), symbols
     already held (one position per symbol — D1 never tested adding),
     sized notional over $300 (SKIP, never shrink) or under $100, a
     benched symbol, a third buy today (max 2 buys/day), and over-budget
@@ -496,8 +494,6 @@ def buy_shell(symbol, now=None):
     "today" for the in-progress test; it defaults to the current time.
     """
     from analyze import shell_levels
-    if symbol in BANNED:
-        raise SystemExit(f'{symbol} is banned — never trade it')
     if '/' in symbol:
         raise SystemExit('buy-shell is for stocks; crypto uses fixed rules')
     state = load_state()

@@ -9,8 +9,9 @@ at. This script selects the next slice down the liquidity ladder.
 Selection rule (stated on issue #101 / here before any fetch):
 - Source: S&P MidCap 400 + S&P SmallCap 600 constituents from
   Wikipedia (same lists as #92), fetched at run time.
-- Dedupe against universe.txt (521 names), universe_smallcap.txt
-  (the #92 slice, 200 names) and the BANNED set (TSLA, NVDA).
+- Dedupe against universe.txt (521 names) and universe_smallcap.txt
+  (the #92 slice, 200 names). TSLA/NVDA are already in universe.txt,
+  so selection is unchanged by the Dec 27, 2026 ban removal.
 - Liquidity floor (screen.passes_liquidity_floor): last completed close >=
   $5.00 and trailing-60-bar mean daily dollar volume >= $5M/day,
   on split-adjusted Alpaca bars (60-bar admission window, as #92).
@@ -76,7 +77,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fetch_smallcap_slice as fss  # noqa: E402
 from cache_freshness import MANIFEST, check_adjusted_cache, write_manifest  # noqa: E402
-from screen import (BANNED, MIN_SLICE_DOLLAR_ADV, MIN_SLICE_PRICE,  # noqa: E402
+from screen import (MIN_SLICE_DOLLAR_ADV, MIN_SLICE_PRICE,  # noqa: E402
                     load_slice, load_universe, passes_liquidity_floor)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -332,8 +333,8 @@ def write_slice_file(symbols, stats, spread, path=SLICE_FILE):
         '# Source: S&P MidCap 400 + S&P SmallCap 600 constituents\n'
         '# (Wikipedia, List_of_S%26P_400_companies /\n'
         '# List_of_S%26P_600_companies), minus universe.txt, minus\n'
-        '# the #92 slice (universe_smallcap.txt), minus BANNED\n'
-        '# (TSLA, NVDA). Liquidity floor (60-bar admission window):\n'
+        '# the #92 slice (universe_smallcap.txt). Liquidity floor\n'
+        '# (60-bar admission window):\n'
         '# last completed close >= $5.00, trailing-60-bar mean daily dollar\n'
         '# volume >= $5M; band: dollar ADV $5M-$50M/day. Ranked by\n'
         '# trailing-60-bar dollar ADV; top 200 kept, in rank order.\n'
@@ -382,7 +383,7 @@ def main(argv=None, clock=None):
     current = set(load_universe(UNIVERSE)) | set(load_slice(SMALLCAP_FILE))
     candidates = []
     for sym in tickers:
-        if sym in current or sym in BANNED or '/' in sym:
+        if sym in current or '/' in sym:
             continue
         if sym not in candidates:
             candidates.append(sym)
