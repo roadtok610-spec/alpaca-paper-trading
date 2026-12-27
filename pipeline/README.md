@@ -261,8 +261,13 @@ terms reading).
   offset-q30 bar >=10% AND >=0.5 first-seen/15, q15 bar >=20%
   AND >=1.0/15 behind a per-feed sub-30 terms record, paired
   majority + throttle denominator floor/cluster rules, frozen
-  definitions. Pre-registration only — no variant enabled, no
-  block dispatched, wiring is a later dormant slice.
+  definitions; clarification amendment resolves alignment
+  (:00/:30 ET starts), replacement contribution/budget,
+  scheduled-vs-dispatched denominators, cluster/safety scope
+  and attribution, and control-arm resume (Primary ruling
+  #prs ts 1798344417.025839). Pre-registration only — no
+  variant enabled, no block dispatched, wiring is a later
+  dormant slice.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
   and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
   amended Dec 23 with Primary's rulings on Data's §6 answers
