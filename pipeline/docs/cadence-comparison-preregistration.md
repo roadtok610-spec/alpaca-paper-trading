@@ -8,6 +8,21 @@ later, separately reviewed slice that may only be built against this
 document after it merges; running blocks needs a further Primary go
 per comparison, and Phase 4 / recurring writes stay Ben-gated.
 
+Clarification amendment (Dec 26, 2026, after #323 merged
+`4249464`): Data's four nits + QA's denominator add on #323
+(#prs thread ts 1798338558.699509) are resolved below as
+Primary ruled in that thread (ts 1798344417.025839), with
+Data's three scope gaps and QA's adds binding, plus the two
+frozen definitions Data/QA flagged before this PR
+(ts 1798346800.774889 / 1798347420.796989): the resume
+"clean" predicate and replacement-budget worked examples.
+This amendment changes no bar, variant, or sample size; it
+removes scheduler/wiring discretion from alignment,
+replacement contribution and budget, attempt denominators,
+cluster/safety scope and attribution, and control-arm
+safety-stop resume. Wiring is still a later dormant slice;
+no block runs on this amendment merging.
+
 Authority, in order:
 
 - Ben ruling (main chat Dec 26, 2026, relayed Primary #pipeline
@@ -92,9 +107,13 @@ reading and needs no new terms record.
 
 ## 4. Block design (frozen)
 
-- **Block:** 1 hour, aligned to a UTC hour boundary. A q30 block
-  schedules 2 fetch attempts (one per due tick window); a q15
-  block schedules 4.
+- **Block:** 1 hour. Block starts are on :00/:30 ET
+  (half-hour-aligned; 09:30 ET is :30 UTC in both EST and
+  EDT, 12:00 ET is :00 UTC), so market, off-hours, and
+  weekend quad starts are all pinned the same way — there is
+  no UTC-hour-boundary requirement and no scheduler
+  discretion over alignment. A q30 block schedules 2 fetch
+  attempts (one per due tick window); a q15 block schedules 4.
 - **Pair:** two adjacent blocks, one control and one variant, in
   the same stratum (§5), with no gap block between them.
 - **Quad:** ABBA — control, variant, variant, control — giving
@@ -120,7 +139,8 @@ reading and needs no new terms record.
 ## 5. Clock windows and strata
 
 Pairs never cross a stratum boundary; a quad is scheduled wholly
-inside one stratum. Strata (America/New_York clock):
+inside one stratum, starting on a :00/:30 ET boundary (§4).
+Strata (America/New_York clock):
 
 - **Market:** weekday 09:30–16:00 ET. Market quads start at
   09:30 or 12:00 ET so the 4-hour quad fits inside the session.
@@ -175,51 +195,136 @@ mechanically); it is never a veto and never a win condition.
 
 ## 7. Throttle / failure rule (frozen)
 
-- **Attempt:** every scheduled fetch that is actually dispatched,
-  counted in the denominator of its block, pair, and arm —
-  including failed, throttled, and cap-truncated attempts. A
-  block with failed fetches is never reported as a zero-fresh
-  block; attempts and failures appear in every denominator.
-- **Failure:** an attempt ending in HTTP 429, HTTP 503
-  (`throttled_skip`), another HTTP error, transport failure, or
-  parse failure, each with its reason preserved. 304 / not-
-  modified is a success with zero fresh, not a failure.
+- **Scheduled vs dispatched attempts (frozen split).** A
+  *scheduled attempt* is a fetch the block design calls for.
+  A *dispatched attempt* is a scheduled fetch actually sent
+  to the host. A cap-truncated or otherwise never-dispatched
+  scheduled fetch is a scheduled/reporting count only: it is
+  never a dispatched attempt, never enters any rate or floor
+  denominator, and can never satisfy the denominator floor.
+  Both counts are reported per block, pair, and arm, so the
+  denominators foot. A block with failed fetches is never
+  reported as a zero-fresh block.
+- **Failure:** a dispatched attempt ending in HTTP 429, HTTP
+  503 (`throttled_skip`), another HTTP error, transport
+  failure, or parse failure, each with its reason preserved.
+  304 / not-modified is a success with zero fresh, not a
+  failure. A never-dispatched scheduled fetch is neither a
+  success nor a failure; it is counted as not dispatched,
+  with its reason (e.g. cap-truncated).
 - **Rate rule:** the variant's pooled failure rate must be no
   worse than the control's by more than 2 percentage points.
-- **Denominator floor:** the rate rule is only meaningful with at
-  least 40 pooled attempts per arm. Below 40 attempts in either
-  arm (e.g. after §8 exclusions), the comparison is
-  **inconclusive, keep q30 control** — a small denominator never
-  passes by default.
-- **Cluster:** >= 2 responses of 429/503 within one block, or
-  429/503 on 2 consecutive attempts of the same feed. A variant
-  cluster with no control cluster in the paired blocks is
-  attributable to the variant and fails the comparison outright,
-  whatever the pooled rate says. Clusters in both arms are
-  reported and the rate rule decides.
+  Each arm's rate denominator is dispatched attempts in
+  valid, counted blocks of that arm only. Dispatched
+  attempts in invalid blocks and in discarded replacement
+  pairs (§8) are reporting-only for rates: they are tabled
+  by arm/block/reason, but excluded from both arms' rate
+  denominators, so a truncated or invalid block cannot
+  dilute or inflate a rate.
+- **Denominator floor:** the rate rule is only meaningful with
+  at least 40 pooled dispatched attempts per arm in valid,
+  counted blocks. Below 40 in either arm (e.g. after §8
+  exclusions), the comparison is **inconclusive, keep q30
+  control** — a small denominator never passes by default,
+  and invalid/discarded/never-dispatched attempts cannot
+  lift an arm over the floor.
+- **Cluster (positive scope rule):** >= 2 responses of
+  429/503 within one block, or 429/503 on 2 consecutive
+  dispatched attempts of the same feed. Every dispatched
+  attempt counts for cluster attribution regardless of block
+  validity, replacement/discarded status, or arm — only the
+  rate rule and the 40-attempt floor above exclude
+  invalid/discarded attempts. A variant cluster with no
+  control cluster in the paired blocks is attributable to
+  the variant and fails the comparison outright, whatever
+  the pooled rate says; a cluster formed in an invalid or
+  discarded variant block is still a variant cluster for
+  this rule, so throttling cannot erase itself by making
+  its own block invalid. Clusters in both arms are reported
+  and the rate rule decides.
 
 ## 8. Invalid blocks, replacement, safety stop
 
 - A block is **invalid** if fewer than 75% of its scheduled
   attempts were dispatched, or it was truncated by a run cap, or
   the wrong variant phase ran. Invalid blocks are named in the
-  report with the reason; their attempts/failures still appear in
-  the §7 reporting table, but the block contributes no fresh
-  count and its pair is excluded from §6.
-- An excluded pair is **replaced** by scheduling one additional
-  quad in the same stratum at the next available slot of that
-  stratum, preserving ABBA order. At most 2 replacement quads per
-  comparison; beyond that the comparison is **inconclusive, keep
-  q30 control**. Replacement is by this rule only — a valid pair
-  is never dropped after its results exist, for any reason.
-- **Safety stop:** if a feed returns 429/503 on 3 consecutive
-  attempts, or a 403/host-denial response repeats on 2
-  consecutive attempts, blocks for that feed stop immediately,
-  the variant is recorded as failed on host tolerance, and the
-  feed returns to the merged q30 control. A safety stop is a
-  result, not an inconclusive: the host has answered the
-  question. It is reported in #pipeline the same day. No
-  circumvention of a denying host is attempted at any point.
+  report with the reason; their scheduled/dispatched attempts
+  and failures still appear in the §7 reporting table
+  (reporting-only for rates/floor, per §7), but the block
+  contributes no fresh count and its pair is excluded from §6.
+  Invalidity never removes a dispatched attempt from cluster
+  (§7) or safety-stop scope (below).
+- **Replacement contribution (frozen).** An excluded pair is
+  replaced by scheduling one additional quad in the same
+  stratum at the next available slot of that stratum,
+  preserving ABBA order. The replacement quad contributes
+  **only the pair matching the excluded pair's position/order**
+  (pair 1 replaces pair 1, pair 2 replaces pair 2); the other
+  pair is **discarded**: uncounted for §6, excluded from §7
+  rates and the 40-attempt floor, but its dispatched attempts
+  still count for cluster/safety scope, its first-seen count
+  is reported (not silently seeded), and its records seed the
+  §9 cross-block seen set — pre-registered here, so items a
+  discarded pair claims ahead of the next valid pair are an
+  audited quantity in the report, not a surprise. Valid pairs
+  therefore stay exactly 24 and the majority threshold stays
+  at least 13 of 24, unchanged by replacements. If **both**
+  pairs of a quad are excluded, the replacement quad
+  contributes both pairs (both positions match an excluded
+  pair) and neither is discarded.
+- **Replacement budget (hard cap, worked examples).** At most
+  **2 replacement quads per comparison total** — not per
+  excluded pair. The charge is **per replacement quad
+  dispatched, regardless of outcome**; there is no extra
+  charge for how many pairs were invalid. Examples:
+  (a) a scheduled quad with both pairs invalid triggers one
+  replacement quad: dispatching it charges 1 of the 2, with
+  no extra charge for the second invalid pair, and it
+  contributes both pairs if valid; (b) a replacement quad
+  whose counted pair (or both counted pairs) itself goes
+  invalid is already charged as that dispatch (1), and any
+  further replacement quad is the next charge (2); (c) a
+  discarded pair going invalid charges nothing and triggers
+  nothing — it was never counted. If the budget exhausts
+  below 24 valid pairs, the comparison is **inconclusive,
+  keep q30 control** — no extension, and replacement is by
+  this rule only: a valid pair is never dropped after its
+  results exist, for any reason.
+- **Safety stop (feed-level, positive scope rule).** If a
+  feed returns 429/503 on 3 consecutive dispatched attempts,
+  or a 403/host-denial response repeats on 2 consecutive
+  dispatched attempts, blocks for that feed stop immediately
+  and the feed returns to the merged q30 control. Every
+  dispatched attempt counts toward a streak regardless of
+  block validity, replacement/discarded status, or arm, and
+  a streak may span an arm/block boundary — the stop is
+  feed-level and fires wherever the streak completes; the
+  completing attempt alone never decides attribution.
+  **Variant-failed attribution:** the variant is recorded as
+  failed on host tolerance only if at least 2 of the 3
+  attempts in a 429/503 streak are variant-arm (for a
+  403-repeat, only if both attempts are variant-arm).
+  Otherwise — including a control-arm trigger and a spanning
+  streak such as 2 control attempts then 1 variant attempt —
+  it is a feed/host event: the affected pair is invalid
+  (replacement only under the budget above, and only after
+  an authorized resume), no variant failure is recorded,
+  and the comparison does not silently restart.
+- **Resume after a feed/host (non-variant-failed) stop: no
+  self-resume.** Primary authorizes any resume, on evidence
+  of at least 4 consecutive clean scheduled q30 control
+  fetches after the stop. **Clean** is frozen as: dispatched,
+  2xx, no 429/503/403, and a parseable feed response. A
+  cap-truncated/never-dispatched scheduled fetch provides no
+  host evidence, so it neither counts toward nor breaks the
+  clean streak (the gap is recorded); any dispatched
+  non-clean fetch breaks it. The stop and any resume (with
+  the clean-streak evidence) are both recorded in the
+  report. A variant-failed safety stop ends that comparison
+  as failed on host tolerance — there is no resume of that
+  comparison. Either kind of stop is reported in #pipeline
+  the same day, and no circumvention of a denying host is
+  attempted at any point.
 
 ## 9. Frozen analysis definitions
 
@@ -250,8 +355,10 @@ mechanically); it is never a veto and never a win condition.
   (block 3, block 4) of each ABBA quad, in schedule order.
   Paired difference = variant block rate − control block rate
   within the pair. Mean paired difference, median paired
-  difference, and pair win count are computed over the 24 valid
-  pairs. Percentage bars use the control mean rate over the same
+  difference, and pair win count are computed over exactly
+  the 24 valid, counted pairs (§8 replacement contribution
+  keeps the count at 24; discarded pairs never enter §6).
+  Percentage bars use the control mean rate over the same
   valid pairs as the denominator.
 - **Latency reporting:** median published->first-seen age per arm
   over eligible first-seen records, reported with the decision.
@@ -260,15 +367,26 @@ mechanically); it is never a veto and never a win condition.
   but the latency number goes on the record when the comparison
   is reported, not reconstructed later.
 - **Also reported per arm:** scheduled attempts, dispatched
-  attempts, failures by reason/status, 429/503 count, clusters,
-  cap-truncated blocks by name, fresh per fetch, and the
-  stratum table (§5). Every number needed to recompute §6/§7
-  from the report alone must be in the report.
+  attempts, never-dispatched attempts by reason (including
+  cap-truncated), failures by reason/status, 429/503 count,
+  clusters (including any formed in invalid/discarded
+  blocks), cap-truncated and otherwise invalid blocks by
+  name, discarded replacement pairs with their first-seen
+  counts, replacement-budget charges used (of 2), safety
+  stops/resumes with streak composition and clean-streak
+  evidence, fresh per fetch, and the stratum table (§5).
+  Rate/floor denominators (dispatched attempts in valid,
+  counted blocks) are tabled separately from reporting-only
+  invalid/discarded attempts, so §7 foots from the report
+  alone. Every number needed to recompute §6/§7 from the
+  report alone must be in the report.
 
 ## 10. Sequencing after this document
 
-1. This pre-registration merges (Data review, QA second-check,
-   Primary merge). Merging it enables nothing.
+1. This pre-registration merged as #323 (`4249464`), and the
+   clarification amendment above merges next (Data review,
+   QA second-check, Primary merge). Merging either enables
+   nothing.
 2. Wiring slice (separate PR, dormant): registry phase-offset
    parameter for tick-phase sources, block schedule config
    defaulting to no experiment, and the report fields §9 needs.
