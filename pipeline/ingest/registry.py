@@ -174,6 +174,19 @@ def validate_registry(data):
                         "enabled edgar source %r needs a positive "
                         "lookback_minutes (first-fetch flood bound)"
                         % entry["id"])
+        # Tick-phase cadence is outlet-only (cadence.py: sources
+        # with no quota/auth backoff to protect). skip_reason
+        # honors cadence_mode/phase_offset_minutes family-blind,
+        # so the fields must not validate on any other family --
+        # a slow quota/auth source carrying them would bypass
+        # the fail-closed cadence-state rule.
+        if entry["family"] not in OUTLET_FAMILIES and (
+                "cadence_mode" in entry
+                or "phase_offset_minutes" in entry):
+            raise RegistryError(
+                "source %r cadence_mode/phase_offset_minutes are "
+                "outlet-only tick-phase fields, family %r may "
+                "not carry them" % (entry["id"], entry["family"]))
         if entry["family"] in OUTLET_FAMILIES:
             if entry["kind"] != "rss":
                 raise RegistryError(
@@ -241,6 +254,25 @@ def validate_registry(data):
                         "outlet source %r tick-phase interval must "
                         "be a multiple of 15 over 15, got %r"
                         % (entry["id"], interval))
+            # Phase offset (cadence-comparison wiring): only a
+            # tick-phase source has a phase to offset, and the
+            # offset must land on a tick window inside the
+            # interval (q30: 0 control or 15 offset variant).
+            offset = entry.get("phase_offset_minutes", 0)
+            if "phase_offset_minutes" in entry:
+                if offset and mode != "tick-phase":
+                    raise RegistryError(
+                        "outlet source %r phase_offset_minutes "
+                        "needs cadence_mode 'tick-phase', got %r"
+                        % (entry["id"], mode))
+                if not isinstance(offset, int) \
+                        or isinstance(offset, bool) \
+                        or offset % 15 != 0 or offset < 0 \
+                        or offset >= entry["poll_interval_minutes"]:
+                    raise RegistryError(
+                        "outlet source %r phase_offset_minutes "
+                        "must be a multiple of 15 inside its "
+                        "interval, got %r" % (entry["id"], offset))
             if entry["enabled"] and \
                     entry["poll_interval_minutes"] > 15 and \
                     mode != "tick-phase":

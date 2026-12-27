@@ -171,6 +171,7 @@
     },
     {
       "cadence_mode": "tick-phase",
+      "phase_offset_minutes": 0,
       "enabled": true,
       "family": "cnbc",
       "feed_url": "https://www.cnbc.com/id/10000664/device/rss/rss.html",
@@ -204,6 +205,7 @@
     },
     {
       "cadence_mode": "tick-phase",
+      "phase_offset_minutes": 0,
       "enabled": true,
       "family": "benzinga",
       "feed_url": "https://www.benzinga.com/feed",
