@@ -380,6 +380,31 @@ terms reading).
   `weekend_purge` disposition is an open review question,
   implementation and every enablement step stay Ben-gated,
   and merging the note deletes and schedules nothing.
+- `docs/off-hours-protocol-design.md` — weekend/off-hours
+  curation protocol design note (Ben rulings Dec 27, 2026 via
+  Primary #pipeline ts 1798400743.559619 / 1798401230.995379 /
+  1798401320.475089; joint doc after #336 reconciling Data's
+  editorial draft #curation ts 1798415266.153819, Primary's
+  rulings, and QA's second-check PASS ts 1798425155.302989):
+  ingest q15 24/7, market curation q60 full process,
+  off-hours headline triage over accumulated ingest with body
+  reads only for flag candidates and the flagged brief as the
+  only off-hours brief vehicle (Primary pre-open review,
+  decision in the separate decision folder, never appended).
+  Three buckets (flag / hold-for-open / clear reject)
+  partition the seen set; one `partition.jsonl` per sweep
+  (1 Put, manifest-range window, carried-forward unexpired
+  flag/hold re-evaluated headline-only, upgrade-only),
+  `hold_overflow` distinct and stratified out of clear-reject
+  sampling, `overflow_pull` filling only the 17 priority-pool
+  cap at first q60, pools excluded from the fresh count and
+  expiring at open + first q60, missing final/prior partition
+  fail-loud with unpartitioned backlog named. Caps 5/12,
+  q240 + final sweep, and the <=10k/sweep token target are
+  measure-first hypotheses (~250-270k/day vs 720-876k naive
+  q60). Design only: no durable flag/hold home while
+  Phase-4-gated, enablement Ben-gated with Phase 4, merging
+  schedules and writes nothing.
 - `decision_index.py` — per-date decision index core (slice 1,
   Primary slicing ruling #pipeline ts 1798214721.744649): pure
   schema-v1 parse/validate/build/merge for
