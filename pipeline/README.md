@@ -299,6 +299,22 @@ terms reading).
   never in the rate/floor denominator) plus registry
   `phase_offset_minutes` for tick-phase sources (control
   pinned 0 for CNBC/Benzinga); no block runs on merge.
+  Runner slice landed dormant on the corrected plan (Primary
+  #pipeline ts 1798394896.202829, Data/QA check accepted):
+  `ingest/cadence_runner.py` -- concurrent both-feed
+  offset-q30, gap control polling with audited seeding (no
+  suppression, no section 9 amendment), blind per-quad
+  harvest by a named owner (hash manifest, no fresh totals),
+  one market quad per weekday with pairwise overlap incl.
+  replacements fail-closed in config validation, in-loop
+  safety-stop state machine + derived config expiry + named
+  clean-fetch source (gap/stopped q30 control polling),
+  `published_at_raw` + block/arm/phase/scheduled-attempt
+  timestamps in tick reports. Config defaults None, the
+  workflow supplies no config or safety state, q15 without a
+  per-feed terms record refuses, and no block dispatch
+  happens until Primary gives the go on a pinned schedule in
+  a reviewed config change.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
   and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
   amended Dec 23 with Primary's rulings on Data's §6 answers

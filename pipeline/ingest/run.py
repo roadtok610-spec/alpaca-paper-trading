@@ -78,6 +78,14 @@ from .cadence import (
     skip_reason,
     validate_cadence_state,
 )
+from .cadence_experiment import DEFAULT_CONFIG as CADENCE_DEFAULT_CONFIG
+from .cadence_experiment import CadenceExperimentError
+from .cadence_runner import (
+    apply_safety_attempt,
+    new_safety_state,
+    plan_tick,
+    validate_runner_config,
+)
 from .edgar import apply_lookback, parse_atom
 from .normalize import (
     build_normalized_record,
@@ -239,7 +247,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
                environ=None, cadence_state=None, r2_transport=None,
                r2_clock=None, window_key=None, force_window=False,
-               claim_store=None):
+               claim_store=None, cadence_config=None,
+               cadence_safety_state=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
@@ -253,7 +262,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     uses the gated real R2 guard when both write gates are on and
     a null guard otherwise. ``r2_transport``/``r2_clock`` are the
     matching offline test seams for the guard and writer, which
-    share this run's CapCounter.
+    share this run's CapCounter. ``cadence_config`` is the
+    dormant cadence-comparison runner config (cadence_runner.py):
+    None means cadence_experiment.DEFAULT_CONFIG, which is None
+    (no experiment) until a Primary go on a pinned schedule lands
+    in a reviewed change; the workflow supplies neither a config
+    nor safety state, so merging the runner enables nothing.
+    ``cadence_safety_state`` is the caller-held per-feed
+    safety-stop state, updated in place and carried back in the
+    report labelled non-authoritative-across-runs.
     """
     raw_clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -326,10 +343,76 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     outcome = "success"
     reason = None
     writer = None
+    # Cadence runner: validate before any fetch; an invalid
+    # pinned config fails the tick closed with zero requests.
+    cadence_plan_by_source = {}
+    cadence_validated = {"enabled": False}
+    cadence_config_error = None
+    try:
+        cadence_validated = validate_runner_config(
+            CADENCE_DEFAULT_CONFIG if cadence_config is None
+            else cadence_config)
+    except CadenceExperimentError as exc:
+        cadence_config_error = exc
+    if cadence_validated.get("enabled") \
+            and cadence_safety_state is None:
+        cadence_safety_state = {
+            feed: new_safety_state()
+            for feed in cadence_validated["feeds"]}
+
+    def _append_source(source_report):
+        # Every source entry carries published_at_raw aligned
+        # with record_ids/content_hashes (cadence section 9
+        # eligibility/latency recompute from reports alone),
+        # plus the cadence annotation when this tick is part
+        # of a pinned comparison.
+        source_report.setdefault("published_at_raw", [])
+        annotation = cadence_plan_by_source.get(
+            source_report.get("source"))
+        if annotation is not None:
+            source_report["cadence_experiment"] = annotation
+            if not source_report.get("skipped_cadence"):
+                if source_report.get("throttled_skip"):
+                    safety_outcome = source_report.get(
+                        "throttle_reason") or "http_503"
+                elif source_report.get("not_modified"):
+                    safety_outcome = "not_modified"
+                elif source_report.get("failures"):
+                    safety_outcome = source_report[
+                        "failures"][0].get("reason") \
+                        or "fetch_failed"
+                else:
+                    safety_outcome = "success"
+                state = cadence_safety_state.setdefault(
+                    source_report["source"], new_safety_state())
+                apply_safety_attempt(
+                    state, outcome=safety_outcome,
+                    arm=annotation["arm"],
+                    at=annotation["scheduled_attempt_at"],
+                    dispatched=True,
+                    control_phase=(
+                        annotation["phase_offset_minutes"] == 0
+                        and annotation[
+                            "poll_interval_minutes"] == 30))
+                annotation["safety_stopped_after"] = \
+                    state["stopped"]
+        sources_report.append(source_report)
+
+    def _record_attempt(entry, moment, outcome_value):
+        # Experiment feeds poll deterministically by tick phase;
+        # caller-held cadence state must not govern (or be
+        # polluted by) a pinned block/gap attempt.
+        if cadence_state is not None and entry["id"] not in \
+                cadence_plan_by_source:
+            record_attempt(cadence_state, entry, moment,
+                           outcome_value)
 
     try:
         if window_key_error is not None:
             raise window_key_error
+        if cadence_config_error is not None:
+            raise _RunFailed("cadence_config_invalid",
+                             str(cadence_config_error))
         if mode == "write" and not writes_enabled:
             raise _RunFailed("writes_not_enabled",
                              "write mode requested but the repo variable "
@@ -441,7 +524,24 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         last_fetch_at_by_host = {}
         for entry in enabled:
             guard.check()
-            reason_skip = skip_reason(entry, cadence_state, now)
+            if cadence_validated.get("enabled"):
+                plan = plan_tick(
+                    cadence_validated, entry["id"], now,
+                    safety_state=(cadence_safety_state or {}).get(
+                        entry["id"]))
+                if plan is not None:
+                    cadence_plan_by_source[entry["id"]] = plan
+                    entry = dict(
+                        entry,
+                        poll_interval_minutes=plan[
+                            "poll_interval_minutes"],
+                        phase_offset_minutes=plan[
+                            "phase_offset_minutes"],
+                        cadence_mode="tick-phase")
+            reason_skip = skip_reason(
+                entry,
+                None if entry["id"] in cadence_plan_by_source
+                else cadence_state, now)
             if reason_skip is not None:
                 # Never silent: a cadence skip is a source report
                 # record with the reason and when it is next due.
@@ -450,7 +550,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     skipped_url = feed_url(entry)
                 except RegistryError:
                     skipped_url = None
-                sources_report.append({
+                _append_source({
                     "source": entry["id"],
                     "family": entry["family"],
                     "feed_url": skipped_url,
@@ -537,7 +637,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             max_attempts=1 if is_slow(entry) else 3)
                 except FetchError as exc:
                     if cadence_state is not None:
-                        record_attempt(cadence_state, entry, now,
+                        _record_attempt(entry, now,
                                        exc.reason)
                         attempt_recorded = True
                     if (entry["family"] == "alpaca-news"
@@ -554,7 +654,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         failure = {"reason": exc.reason,
                                    "detail": str(exc)}
                         failures.append(failure)
-                        sources_report.append({
+                        _append_source({
                             "source": entry["id"],
                             "family": entry["family"],
                             "feed_url": url,
@@ -570,6 +670,21 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         })
                         continue
                     if exc.reason not in THROTTLED_REASONS:
+                        if entry["id"] in cadence_plan_by_source:
+                            _append_source({
+                                "source": entry["id"],
+                                "family": entry["family"],
+                                "feed_url": url,
+                                "fetched_at": fetched_at,
+                                "items_seen": 0,
+                                "records": 0,
+                                "duplicates": 0,
+                                "failures": [{
+                                    "reason": exc.reason,
+                                    "detail": str(exc)}],
+                                "record_ids": [],
+                                "content_hashes": [],
+                            })
                         raise
                     # Throttled host, healthy pipeline: counted
                     # non-failure, other sources continue. The
@@ -578,7 +693,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     # source the next tick is the retry.
                     last_fetch_at_by_host[entry["host"]] = time.monotonic()
                     throttled_sources.append(entry["id"])
-                    sources_report.append({
+                    _append_source({
                         "source": entry["id"],
                         "family": entry["family"],
                         "feed_url": url,
@@ -597,10 +712,10 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 update_conditional_state(conditional_state, url, result)
                 if result.not_modified:
                     if cadence_state is not None:
-                        record_attempt(cadence_state, entry, now,
+                        _record_attempt(entry, now,
                                        "not_modified")
                         attempt_recorded = True
-                    sources_report.append({
+                    _append_source({
                         "source": entry["id"],
                         "family": entry["family"],
                         "feed_url": url,
@@ -628,15 +743,30 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             % (entry["id"], entry["kind"]))
                 except _RunFailed as exc:
                     if cadence_state is not None:
-                        record_attempt(cadence_state, entry, now,
+                        _record_attempt(entry, now,
                                        exc.reason)
                         attempt_recorded = True
                     raise
                 except FeedParseError as exc:
                     if cadence_state is not None:
-                        record_attempt(cadence_state, entry, now,
+                        _record_attempt(entry, now,
                                        "feed_parse_error")
                         attempt_recorded = True
+                    if entry["id"] in cadence_plan_by_source:
+                        _append_source({
+                            "source": entry["id"],
+                            "family": entry["family"],
+                            "feed_url": url,
+                            "fetched_at": fetched_at,
+                            "items_seen": 0,
+                            "records": 0,
+                            "duplicates": 0,
+                            "failures": [{
+                                "reason": "feed_parse_error",
+                                "detail": str(exc)}],
+                            "record_ids": [],
+                            "content_hashes": [],
+                        })
                     raise _RunFailed("feed_parse_error", str(exc))
                 # EDGAR first-fetch flood bound: drop filings
                 # older than the registry lookback, counted in
@@ -672,9 +802,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 source_failures = parsed.failures + link_failures
                 failures.extend(source_failures)
                 if cadence_state is not None:
-                    record_attempt(cadence_state, entry, now, "success")
+                    _record_attempt(entry, now, "success")
                     attempt_recorded = True
-                sources_report.append({
+                _append_source({
                     "source": entry["id"],
                     "family": entry["family"],
                     "feed_url": url,
@@ -691,13 +821,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "failures": source_failures,
                     "record_ids": [r["record_id"] for r in records],
                     "content_hashes": [r["content_hash"] for r in records],
+                    "published_at_raw": [
+                        r["published_at_raw"] for r in records],
                     "next_page_token_present":
                         parsed.next_page_token_present,
                 })
             except BaseException:
                 if fetch_started and not attempt_recorded \
                         and cadence_state is not None:
-                    record_attempt(cadence_state, entry, now,
+                    _record_attempt(entry, now,
                                    "outcome_unknown")
                 raise
         guard.check()
@@ -851,4 +983,23 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # Explicit label: caller-held state is not proof cadence
         # held across runs (no durable store wired yet).
         "cadence_state_authority": CADENCE_STATE_AUTHORITY,
+        "cadence_experiment": (
+            {"enabled": False}
+            if not cadence_validated.get("enabled") else {
+                "enabled": True,
+                "feeds": cadence_validated["feeds"],
+                "variant": cadence_validated["variant"],
+                "primary_go": cadence_validated["primary_go"],
+                "harvest_owner":
+                    cadence_validated["harvest_owner"],
+                "warmup_seed_at":
+                    cadence_validated["warmup_seed_at"],
+                "config_expires_at":
+                    cadence_validated["expires_at"],
+                "clean_fetch_source":
+                    cadence_validated["clean_fetch_source"],
+                "safety_state": cadence_safety_state,
+                "safety_state_authority":
+                    CADENCE_STATE_AUTHORITY,
+            }),
     }
