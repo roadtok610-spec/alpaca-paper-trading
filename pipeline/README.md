@@ -405,6 +405,26 @@ terms reading).
   q60). Design only: no durable flag/hold home while
   Phase-4-gated, enablement Ben-gated with Phase 4, merging
   schedules and writes nothing.
+- `docs/early-exit-below-pool-cache-design.md` — early exit +
+  below-pool cache design note (Data token read #pipeline ts
+  1798393582.446819, Pipeline ts 1798396007.042969, Primary
+  sequencing ts 1798398340.272559 after feed-body + cadence
+  runner, Ben q60 ruling ts 1798400743.559619): gate A
+  pre-triage exit on zero new-or-changed `(record_id,
+  content_hash)` vs the decision index, gate B post-headline
+  zero-survivor exit after the count partition, both named
+  reasons, fail-loud on an unreadable gate signal, carried
+  flag+hold / final sweep / backlog never skipped, exited
+  runs still recording their count partition. Below-pool
+  cache proposed as a separate
+  `curated-index/below-pool/<date>.json` ranking-hint object
+  (decision index count-only invariant untouched), exact-hash
+  re-entry as counted cache pulls, changed hash invalidates,
+  decided evicted, short expiry + size cap as measure-first
+  hypotheses, distinct from off-hours `hold_overflow`.
+  Design only: no durable cache home while Phase-4-gated,
+  enablement Ben-gated with Phase 4, merging schedules and
+  writes nothing.
 - `decision_index.py` — per-date decision index core (slice 1,
   Primary slicing ruling #pipeline ts 1798214721.744649): pure
   schema-v1 parse/validate/build/merge for
