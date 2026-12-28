@@ -1,0 +1,88 @@
+name: Pipeline decision-index backfill (dormant, manual dispatch)
+# Decision-index slice 3 (Primary slicing ruling #pipeline
+# ts 1798214721.744649; design note
+# pipeline/docs/decision-index-design.md section 5): one date
+# per dispatch re-derives curated-index/<date>.json from the
+# run folders -- exact cover per folder, pre-report folders
+# only when already_curated is proven zero, young pending
+# folders excluded and named, existing index never shrunk,
+# disagreement fails loud. One Put, own caps ledger,
+# projection (1 + 3 per folder, 289 at full q15) refused over
+# the 500 Class B cap before any object read.
+#
+# Dormant by construction: workflow_dispatch only, no schedule
+# or push trigger, dry-run by default. R2 secrets reach the
+# backfill step only when mode=write AND CURATION_WRITES_ENABLED
+# is truthy, exactly like close/triage, so dry-run/disabled
+# dispatches receive no credentials and the CLI fails closed
+# (r2_store_unavailable_phase3 dry-run, writes_not_enabled
+# write-with-variable-off) -- nothing read or written. The
+# variable stays unset until Ben's curation go-ahead; running
+# a backfill needs the same Ben-authorized write window as any
+# other curation write. Inputs reach the CLI through env,
+# never interpolated into the shell script.
+# Backfill shares close's per-date concurrency group below:
+# both read-modify-write curated-index/<date>.json, so a
+# backfill and a close for the same date serialize together
+# instead of racing the same object.
+"on":
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Date partition YYYY-MM-DD (UTC); one date per dispatch."
+        required: true
+        type: string
+      mode:
+        description: "Run mode. Dry-run writes nothing and holds no R2 credentials; write also requires the CURATION_WRITES_ENABLED repo variable (Ben gate)."
+        required: true
+        default: "dry-run"
+        type: choice
+        options: [dry-run, write]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-close-${{ inputs.date }}
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    name: Backfill dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Backfill date (dry-run default)
+        env:
+          CURATION_WRITES_ENABLED: ${{ vars.CURATION_WRITES_ENABLED }}
+          # Write credentials only when BOTH gates are on; the
+          # truthy set matches the CLI's env check.
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.CURATION_WRITES_ENABLED == 'true' || vars.CURATION_WRITES_ENABLED == '1' || vars.CURATION_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
+          BACKFILL_DATE: ${{ inputs.date }}
+          BACKFILL_MODE: ${{ inputs.mode }}
+        run: |
+          python3 -m pipeline.ingest.backfill_actions \
+            --date "$BACKFILL_DATE" \
+            --mode "$BACKFILL_MODE" \
+            --report pipeline-backfill-report.json
+          cat pipeline-backfill-report.json
+      - name: Step summary (report readout)
+        if: always()
+        # Readout only: never mask the dispatch step's outcome.
+        continue-on-error: true
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-backfill-report.json --title "Pipeline decision-index backfill"
+      - name: Upload backfill report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-backfill-report
+          path: pipeline-backfill-report.json
+          retention-days: 7

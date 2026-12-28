@@ -499,9 +499,30 @@ terms reading).
   is backfill, slice 3). Re-close identical is a no-op with no
   Put; same run_id with different entries never overwrites.
   Dormant: dry-run holds no credentials, write needs
-  `CURATION_WRITES_ENABLED` (Ben gate); backfill (3) and the
-  dedupe read-path switch (4) are later dormant slices, and
-  the merged R + D dedupe path stands until slice 4.
+  `CURATION_WRITES_ENABLED` (Ben gate); the dedupe read-path
+  switch (4) is a later dormant slice, and the merged R + D
+  dedupe path stands until slice 4.
+- `backfill_actions.py` + `.github/workflows/pipeline-backfill.yml`
+  — decision-index slice 3 backfill dispatch: one date per
+  dispatch (dispatch-only, shares close's per-date concurrency
+  group, since both read-modify-write the same index object)
+  re-derives `curated-index/<date>.json` from the run folders
+  (R + D + T per run + 1 existing-index read, projection
+  1 + 3/folder refused over the 500 Class B cap before any
+  object read; 289 at full q15), own caps ledger, one Put
+  inside the existing curation gate. Every indexed folder
+  passes the section-3 exact cover; a pre-report folder
+  indexes only when headline + brief + body-reject exact-cover
+  its manifest (already_curated proven zero), else the date
+  refuses `decision_index_backfill_incomplete` naming the
+  run. Young pending folders are excluded and named, staying
+  pending for Data's close; the existing index is never
+  shrunk (indexed runs re-derived and compared, disagreement
+  or a missing folder fails loud), a matching re-run is a
+  no-op, and a date with nothing to derive writes nothing.
+  Dormant: dry-run holds no credentials, write needs
+  `CURATION_WRITES_ENABLED` (Ben gate); running a backfill
+  needs a Ben-authorized curation write window.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still
