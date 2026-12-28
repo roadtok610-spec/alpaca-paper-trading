@@ -190,10 +190,9 @@ r = await handle(req("/v1/list?prefix=bodies/", { headers: auth }), env);
 assert.equal(r.status, 200, "bodies/ listable");
 assert.equal((await r.json()).keys.length, 1);
 
-// curated-index/triage-reports/ is allowlisted read-only
-// (decision-index slice 2a): independent read-back of persisted
-// triage reports. The full curated-index/ prefix (index
-// objects) stays denied until slice 4, and no write route is
+// curated-index/ is allowlisted read-only (decision-index
+// slices 2a + 4): independent read-back of persisted triage
+// reports and per-date index objects. No write route is
 // widened -- PUT/batch/DELETE construct curated/ keys only.
 r = await handle(req("/v1/objects/curated-index%2Ftriage-reports%2F2026-12-25%2Frun-1.json", { headers: auth }), env);
 assert.equal(r.status, 200, "triage report readable with READ_TOKEN");
@@ -202,9 +201,11 @@ r = await handle(req("/v1/list?prefix=curated-index/triage-reports/", { headers:
 assert.equal(r.status, 200, "triage-reports/ listable");
 assert.equal((await r.json()).keys.length, 1);
 r = await handle(req("/v1/objects/curated-index%2F2026-12-25.json", { headers: auth }), env);
-assert.equal(r.status, 403, "index object not allowlisted until slice 4");
+assert.equal(r.status, 200, "index object readable with READ_TOKEN (slice 4)");
+assert.equal(await r.text(), '{"schema":"decision-index/v1"}');
 r = await handle(req("/v1/list?prefix=curated-index/", { headers: auth }), env);
-assert.equal(r.status, 403, "full curated-index/ list denied until slice 4");
+assert.equal(r.status, 200, "full curated-index/ listable (slice 4)");
+assert.equal((await r.json()).keys.length, 2);
 r = await handle(req("/v1/curated/../curated-index/triage-reports/2026-12-25/run-1.json",
   { method: "PUT", headers: writeAuth, body: "{}" }), env);
 assert.notEqual(r.status, 201, "curated PUT cannot escape into curated-index/");

@@ -13,8 +13,8 @@ endpoint under Ben's explicit terms ruling, decode before the
 robots check, the counted failure reasons, pacing/backoff,
 bodies/ in the read-API prefix list, and the ruled dedupe
 lookback / read-only credential shape / sequencing, and
-the Dec 25 encoding answers (headline rejects counted,
-manifest hash joins, P+R+D+1 read arithmetic).
+the Dec 25 encoding answers and the slice-4 read path
+(index + pending + sampled reconciliation, 37/40/53).
 """
 import os
 import re
@@ -107,26 +107,22 @@ class ReadmeDedupeWiringRulingTestCase(_ReadmeCase):
         self.assertInReadme("no new secret")
 
     def test_encoding_answers_recorded(self):
-        # Data's #307 nit: headline rejects in already_curated,
-        # manifest hash joins, P+R+D read counts -- recorded in
-        # README, not deferred unnamed.
-        self.assertInReadme("all three decision kinds count")
-        self.assertInReadme("headline rejects, briefs, and "
-                      "body-reject records")
-        self.assertInReadme("one read per run folder (R)")
-        self.assertInReadme("one manifest read per decision run (D)")
-        self.assertInReadme("Class B = R + D + 1 object reads")
-        # Named cap finding at full q15 curation, not a silent
-        # narrowing of lookback or decision kinds.
-        self.assertInReadme("769 Class B reads against the 500/run cap")
-        # Deferred #307 nit pins (Primary ruling): projection,
-        # missing-log edge, by-kind breakdown, guard needles.
-        self.assertInReadme("P + R + D + 1")
-        self.assertInReadme("projected Class B reads are checked")
-        self.assertInReadme("already_curated breakdown by kind")
-        self.assertInReadme("positively declares zero headline "
-                      "rejects")
-        self.assertInReadme("absence vs zero is never conflated")
+        # Slice 4 read path recorded in README, not deferred
+        # unnamed: index cross-check, pending counted, sampled
+        # reconciliation, named missing/expired states.
+        self.assertInReadme("Decision-index slice 4")
+        self.assertInReadme("decision_index_disagreement")
+        self.assertInReadme("decision_index_pending_expired")
+        self.assertInReadme("decision_index_missing")
+        self.assertInReadme("Sampled reconciliation re-reads 4 "
+                      "indexed runs per date")
+        self.assertInReadme("37 of 500 at q15")
+        self.assertInReadme("40 one pending worst case")
+        self.assertInReadme("53 sampled worst")
+        # The R + D path it replaces, named with its cap
+        # finding, not silently narrowed away.
+        self.assertInReadme("769 Class B reads at full q15 "
+                      "against the 500/run cap")
 
 
 if __name__ == "__main__":

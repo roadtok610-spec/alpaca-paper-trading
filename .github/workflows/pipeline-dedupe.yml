@@ -1,14 +1,22 @@
 name: Pipeline cross-tick dedupe (manual dispatch, read-only)
 # Pre-triage dedupe dispatch (Primary ruling Dec 25, 2026,
-# #pipeline ts 1798186043.025209): Data dispatches with the
-# current run_id + date before headline triage; the report
-# artifact carries the new-ID list, already_curated IDs/count,
-# enumeration page count, and the P+R+D+1 read breakdown
-# (listing pages Class A; reject-log + decision-manifest +
-# current-manifest reads Class B, reserved on the caps).
-# Lookback is the current UTC date partition + previous 3
-# UTC dates under curated/<date>/, exact (record_id,
-# content_hash) only; incomplete enumeration fails loud.
+# #pipeline ts 1798186043.025209; decision-index slice 4
+# read-path switch, Primary slicing ruling #pipeline
+# ts 1798214721.744649, design note section 4): Data
+# dispatches with the current run_id + date before headline
+# triage; the report artifact carries the new-ID list,
+# already_curated IDs/count, enumeration page count, the
+# per-date index state (empty/indexed/pending), sampled
+# reconciliation seed + run_ids, and the read breakdown
+# (listing pages Class A; index + pending/sampled log,
+# manifest and triage-report reads + current manifest
+# Class B, reserved on the caps; steady state 37 of 500 at
+# q15). Lookback is the current UTC date partition +
+# previous 3 UTC dates under curated/<date>/, exact
+# (record_id, content_hash) only; incomplete enumeration,
+# a missing/expired pending index state, or index/folder
+# disagreement fails loud named pre-triage. The Actions run
+# id seeds sampled reconciliation (env, like every input).
 #
 # Credential shape (Ben's final call Dec 25, 2026, Primary
 # #pipeline ts 1798243610.958389, superseding the earlier
@@ -73,6 +81,7 @@ jobs:
           DEDUPE_DATE: ${{ inputs.date }}
           DEDUPE_WINDOW_KEY: ${{ inputs.window_key }}
           DEDUPE_FORCE_WINDOW: ${{ inputs.force_window }}
+          DEDUPE_DISPATCH_ID: ${{ github.run_id }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -83,6 +92,7 @@ jobs:
             --run-id "$DEDUPE_RUN_ID" \
             --date "$DEDUPE_DATE" \
             --window-key "$DEDUPE_WINDOW_KEY" \
+            --dispatch-id "$DEDUPE_DISPATCH_ID" \
             $FORCE_FLAG \
             --report pipeline-dedupe-report.json
           cat pipeline-dedupe-report.json

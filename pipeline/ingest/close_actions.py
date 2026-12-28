@@ -176,11 +176,22 @@ def _get_bytes(store, key, caps):
 
 def _load_manifest_pairs(store, manifest_key, caps, *,
                          run_id, date_str):
-    """[(record_id, content_hash)] from the run's own manifest.
+    """[(record_id, content_hash)] from the run's own manifest."""
+    pairs, _manifest = _load_manifest(
+        store, manifest_key, caps, run_id=run_id,
+        date_str=date_str)
+    return pairs
+
+
+def _load_manifest(store, manifest_key, caps, *,
+                   run_id, date_str):
+    """([(record_id, content_hash)], manifest) for one run.
 
     The hash join is lookup only; a manifest without parallel
     record_ids/content_hashes per source cannot support exact
     matching and fails loud rather than degrading to ID-only.
+    Slice 4's dedupe reader imports this so the index writers
+    and the reader cannot drift on what a usable manifest is.
     """
     body = _get_bytes(store, manifest_key, caps)
     if body is None:
@@ -248,7 +259,7 @@ def _load_manifest_pairs(store, manifest_key, caps, *,
                     % (manifest_key, record_id))
             seen.add(record_id)
             pairs.append((record_id, content_hash))
-    return pairs
+    return pairs, manifest
 
 
 def run_close_dispatch(store, *, run_id, date_str, writer=None,

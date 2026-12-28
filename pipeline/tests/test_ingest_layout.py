@@ -33,10 +33,19 @@ from pipeline.ingest.retention import plan_retention  # noqa: E402
 from pipeline.ingest.triage_actions import (  # noqa: E402
     LocalDirectoryStore)
 from pipeline.ingest.writer import StoreObjectAbsent  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 
 DATE = "2026-12-25"
 RUN = "run-1"
+NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+
+def rid(n):
+    return "%064x" % n
+
+
+def chash(n):
+    return "sha256:%064x" % (1000 + n)
 
 
 def manifest(run_id, date, pairs):
@@ -65,8 +74,13 @@ class FakeStore:
     def list_page(self, prefix, token=None):
         keys = sorted(k for k in self.objects
                       if k.startswith(prefix))
-        return {"objects": [{"key": k} for k in keys],
-                "continuation_token": None}
+        # R2-adapter listing shape: pending age provenance
+        # (decision-index slice 4) needs last_modified.
+        return {"objects": [
+            {"key": k,
+             "last_modified": NOW - timedelta(minutes=10)}
+            for k in keys],
+            "continuation_token": None}
 
     def get_object(self, key):
         if key not in self.objects:
@@ -90,19 +104,19 @@ def dedupe_objects(curated):
     objects = {
         manifest_key(DATE, "run-now"): manifest(
             "run-now", DATE,
-            [("a1", "ha"), ("b2", "hb"), ("c3", "hc"),
-             ("d4", "hd")]),
+            [(rid(1), chash(1)), (rid(2), chash(2)),
+             (rid(3), chash(3)), (rid(4), chash(4))]),
         manifest_key("2026-12-24", "run-flat"): manifest(
-            "run-flat", "2026-12-24", [("a1", "ha")]),
+            "run-flat", "2026-12-24", [(rid(1), chash(1))]),
         manifest_key("2026-12-24", "run-split"): manifest(
             "run-split", "2026-12-24",
-            [("b2", "hb"), ("c3", "hc")]),
+            [(rid(2), chash(2)), (rid(3), chash(3))]),
     }
     objects.update(curated)
     return objects
 
 
-LOG_A = "a1 | H | Wire | Thu | REJECT-HEADLINE\n"
+LOG_A = "%s | H | Wire | Thu | REJECT-HEADLINE\n" % rid(1)
 
 
 class KeyShapeTest(unittest.TestCase):
@@ -144,23 +158,25 @@ class EnumerationTransitionTest(unittest.TestCase):
     def dispatch(self, curated):
         return run_dedupe_dispatch(
             FakeStore(dedupe_objects(curated)),
-            run_id="run-now", date_str=DATE)
+            run_id="run-now", date_str=DATE, now=NOW)
 
     def test_flat_and_split_runs_same_date_both_enumerate(self):
         report = self.dispatch({
             "curated/2026-12-24/run-flat/rejects-headline.txt":
                 LOG_A,
-            "curated/2026-12-24/run-split/accepted/b2.txt":
-                "brief",
-            "curated/2026-12-24/run-split/rejected/c3.reject.txt":
-                "reject",
+            "curated/2026-12-24/run-split/accepted/%s.txt"
+            % rid(2): "brief",
+            "curated/2026-12-24/run-split/rejected/%s.reject.txt"
+            % rid(3): "reject",
             "curated/2026-12-24/run-split/rejected/"
             "rejects-headline.txt": "",
         })
+        # Both folders are young pending (no index yet):
+        # slice 4 counts them folder-by-folder, both layouts.
         self.assertEqual(
             sorted(report["already_curated_ids"]),
-            ["a1", "b2", "c3"])
-        self.assertEqual(report["new_ids"], ["d4"])
+            [rid(1), rid(2), rid(3)])
+        self.assertEqual(report["new_ids"], [rid(4)])
         # Log counted as log lines, never as a record.
         self.assertEqual(report["decision_counts"], {
             "headline_reject": 1, "brief": 1, "body_reject": 1})

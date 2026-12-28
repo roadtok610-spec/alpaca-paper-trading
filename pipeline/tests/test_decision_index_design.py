@@ -144,20 +144,21 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("**probabilistic sampling**", self.note)
         self.assertIn("not guaranteed rotation", self.note)
 
-    def test_slice3_surfaces_only(self):
-        # Slice 3 guard (QA, carried from slice 1/2a/2b):
+    def test_slice4_surfaces_only(self):
+        # Slice 4 guard (QA, carried from slice 1/2a/2b/3):
         # allowing curated-index in the slice surfaces does not
         # blanket-allow write paths. The prefix may appear only
         # in the pure core, retention cover, the triage
         # dispatch (report Put inside the existing curation
         # gate), the close and backfill dispatches (index Put
-        # inside the same gate), the read-api read-only
-        # triage-reports/ allowlist + openapi + worker tests,
-        # and the decision-index/triage/close/backfill tests;
-        # every other pipeline/ code file stays clean, and of
-        # the workflows only pipeline-close.yml and
+        # inside the same gate), the dedupe dispatch (read-only
+        # index reads, slice 4), the read-api read-only
+        # curated-index/ allowlist + openapi + worker tests,
+        # and the decision-index/triage/close/backfill/dedupe
+        # tests; every other pipeline/ code file stays clean,
+        # and of the workflows only pipeline-close.yml and
         # pipeline-backfill.yml may name the prefix (in
-        # comments) until slice 4.
+        # comments).
         # This walk covers pipeline/ only; .github/workflows/
         # lives at the repo root and is checked separately
         # below when present.
@@ -170,6 +171,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                          "close_actions.py"),
             os.path.join(PIPELINE_DIR, "ingest",
                          "backfill_actions.py"),
+            os.path.join(PIPELINE_DIR, "ingest",
+                         "dedupe_actions.py"),
             os.path.join(PIPELINE_DIR, "read-api", "worker.js"),
             os.path.join(PIPELINE_DIR, "read-api", "openapi.yaml"),
             os.path.join(PIPELINE_DIR, "read-api", "tests",
@@ -185,17 +188,20 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
             os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_backfill_actions.py"),
             os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_dedupe_actions.py"),
+            os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_r2_store.py"),
         }
-        # Read-api allowlist is the triage-reports/ subprefix
-        # only until slice 4 -- never the full prefix, and the
-        # write routes keep constructing curated/ keys only.
+        # Read-api allowlist is the full curated-index/ prefix
+        # read-only from slice 4, and the write routes keep
+        # constructing curated/ keys only.
         with open(os.path.join(PIPELINE_DIR, "read-api",
                                "worker.js"),
                   encoding="utf-8") as fh:
             worker = fh.read()
-        self.assertIn('"curated-index/triage-reports/"', worker)
-        self.assertNotIn('"curated-index/"', worker)
+        self.assertIn('"curated-index/"', worker)
+        self.assertNotIn('"curated-index/triage-reports/"',
+                         worker)
         for path in allowed:
             self.assertTrue(os.path.exists(path), path)
         for root, _dirs, files in os.walk(PIPELINE_DIR):
@@ -213,7 +219,7 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                     self.assertNotIn(
                         "curated-index", fh.read(),
                         "%s references curated-index outside the "
-                        "slice 3 surfaces" % path)
+                        "slice 4 surfaces" % path)
         workflows_dir = os.path.join(
             os.path.dirname(PIPELINE_DIR), ".github", "workflows")
         if os.path.isdir(workflows_dir):

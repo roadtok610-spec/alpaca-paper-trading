@@ -1,26 +1,17 @@
-"""Dedupe wiring tests: pre-triage enumeration + report.
+"""Dedupe wiring tests: decision-index slice 4 read path.
 
-Primary ruling Dec 25, 2026 (#pipeline ts 1798186043.025209):
-lookback = current UTC date partition + previous 3 UTC dates
-under curated/<date>/, exact (record_id, content_hash) only,
-incomplete enumeration fails loud pre-triage, pre-triage
-report/artifact (new-ID list + already_curated count +
-enumeration page count) for Data, already_curated threaded
-through triage_actions validation. Credential shape is Ben's
-final call Dec 25, 2026 (Primary #pipeline
+Primary slicing ruling #pipeline ts 1798214721.744649, design
+note section 4: dedupe reads the per-date decision index,
+cross-checks it against the curated/ listing, counts young
+pending folders folder-by-folder, fails loud named on
+missing/expired/disagreement, and sampled-reconciles 4
+indexed runs per date (probabilistic, seed recorded).
+Lookback = current UTC date partition + previous 3 UTC dates,
+exact (record_id, content_hash) only. Credential shape is
+Ben's final call Dec 25, 2026 (Primary #pipeline
 ts 1798243610.958389): reuse the existing R2 key pair on
 Actions through the list/get-only read interface, no new
 secret; missing config fails closed read_surface_unavailable.
-
-Encoding answers folded in (Data questions #pipeline
-ts 1798188373.577139, QA author answer ts 1798188975.025279):
-headline rejects count as already_curated (their IDs live in
-rejects-headline.txt, one read per run folder); content_hash
-joins from the decision run's own manifest (record_ids +
-content_hashes), one manifest read per decision run; read
-counts P (listing pages, Class A) + R (reject-log reads) + D
-(decision-manifest reads) + 1 (current manifest) reserved
-against the caps, unreadable log/manifest fails loud.
 Offline: fake read-only store + local fixtures only.
 """
 import json
@@ -28,6 +19,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
@@ -35,6 +27,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 from pipeline.ingest.caps import CapCounter, CapExceeded  # noqa: E402
 from pipeline.ingest.cross_tick_dedupe import DedupeError  # noqa: E402
+from pipeline.ingest.decision_index import (  # noqa: E402
+    DecisionIndexError,
+    build_index,
+    build_run_entry,
+    build_triage_report,
+    index_key,
+    serialize_index,
+    serialize_triage_report,
+    triage_report_key,
+)
 from pipeline.ingest.dedupe_actions import (  # noqa: E402
     DedupeActionsError,
     lookback_dates,
@@ -51,6 +53,15 @@ from pipeline.ingest.writer import StoreObjectAbsent  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
+NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+
+def rid(n):
+    return "%064x" % n
+
+
+def chash(n):
+    return "sha256:%064x" % (1000 + n)
 
 
 def manifest(run_id, date, pairs):
@@ -75,11 +86,14 @@ def manifest_key(date, run_id):
 class FakeReadOnlyStore:
     """list_page/get_object only: no put, no delete. If the
     wiring ever reaches for a write surface this store proves
-    it by not having one."""
+    it by not having one. Listing objects carry the
+    R2-adapter shape (last_modified aware datetime); ages
+    maps key -> datetime, or None to omit the field."""
 
-    def __init__(self, objects, page_size=1000):
+    def __init__(self, objects, page_size=1000, ages=None):
         self.objects = dict(objects)
         self.page_size = page_size
+        self.ages = ages or {}
         self.list_calls = []
         self.get_calls = []
 
@@ -91,8 +105,15 @@ class FakeReadOnlyStore:
         page = keys[start:start + self.page_size]
         token = str(start + len(page)) \
             if start + len(page) < len(keys) else None
-        return {"objects": [{"key": k} for k in page],
-                "continuation_token": token}
+        objects = []
+        for key in page:
+            obj = {"key": key}
+            age = self.ages.get(
+                key, NOW - timedelta(minutes=10))
+            if age is not None:
+                obj["last_modified"] = age
+            objects.append(obj)
+        return {"objects": objects, "continuation_token": token}
 
     def get_object(self, key):
         self.get_calls.append(key)
@@ -106,27 +127,47 @@ class FakeReadOnlyStore:
         return body
 
 
+def prior_index(entries=None, already_curated_count=0):
+    if entries is None:
+        entries = [[rid(1), chash(1), "headline_reject"],
+                   [rid(2), chash(2), "brief"],
+                   [rid(3), chash(3), "body_reject"]]
+    return serialize_index(build_index(
+        date_str="2026-12-24",
+        generated_at="2026-12-24T12:00:00Z",
+        runs=[build_run_entry(
+            run_id="run-prior",
+            manifest_key=manifest_key("2026-12-24", "run-prior"),
+            entries=entries,
+            already_curated_count=already_curated_count,
+            date_str="2026-12-24")]))
+
+
 def seed_objects():
-    """Current run 2026-12-25: a1 headline-rejected yesterday,
-    b2 briefed yesterday (same hash), c3 body-rejected
-    yesterday but edited since (hash changed, resurfaces),
-    d4 never curated."""
-    objects = {
+    """Current run 2026-12-25: rid(1) headline-rejected
+    yesterday, rid(2) briefed yesterday (same hash), rid(3)
+    body-rejected yesterday but edited since (hash changed,
+    resurfaces), rid(4) never curated. Yesterday's run is
+    indexed (slice 4 read path) and sampled-reconciled."""
+    return {
         manifest_key("2026-12-25", "run-now"): manifest(
             "run-now", "2026-12-25",
-            [("a1", "hash-a"), ("b2", "hash-b"),
-             ("c3", "hash-c-new"), ("d4", "hash-d")]),
+            [(rid(1), chash(1)), (rid(2), chash(2)),
+             (rid(3), chash(103)), (rid(4), chash(4))]),
         manifest_key("2026-12-24", "run-prior"): manifest(
             "run-prior", "2026-12-24",
-            [("a1", "hash-a"), ("b2", "hash-b"),
-             ("c3", "hash-c-old")]),
+            [(rid(1), chash(1)), (rid(2), chash(2)),
+             (rid(3), chash(3))]),
         "curated/2026-12-24/run-prior/rejects-headline.txt":
-            "a1 | Headline A | Example Wire | "
-            "Thu, 24 Dec 2026 11:00:00 GMT | REJECT-HEADLINE\n",
-        "curated/2026-12-24/run-prior/b2.txt": "brief body",
-        "curated/2026-12-24/run-prior/c3.reject.txt": "reject",
+            "%s | Headline A | Example Wire | "
+            "Thu, 24 Dec 2026 11:00:00 GMT | REJECT-HEADLINE\n"
+            % rid(1),
+        "curated/2026-12-24/run-prior/%s.txt" % rid(2):
+            "brief body",
+        "curated/2026-12-24/run-prior/%s.reject.txt" % rid(3):
+            "reject",
+        index_key("2026-12-24"): prior_index(),
     }
-    return objects
 
 
 class LookbackTests(unittest.TestCase):
@@ -150,11 +191,13 @@ class LookbackTests(unittest.TestCase):
 
 
 class DedupeDispatchTests(unittest.TestCase):
-    def dispatch(self, objects=None, **overrides):
+    def dispatch(self, objects=None, ages=None, **overrides):
         store = FakeReadOnlyStore(
             seed_objects() if objects is None else objects,
-            page_size=overrides.pop("page_size", 1000))
-        kwargs = dict(run_id="run-now", date_str="2026-12-25")
+            page_size=overrides.pop("page_size", 1000),
+            ages=ages)
+        kwargs = dict(run_id="run-now", date_str="2026-12-25",
+                      now=NOW)
         kwargs.update(overrides)
         return store, run_dedupe_dispatch(store, **kwargs)
 
@@ -162,70 +205,179 @@ class DedupeDispatchTests(unittest.TestCase):
         _store, report = self.dispatch()
         self.assertEqual(report["outcome"], "success")
         self.assertEqual(report["already_curated_ids"],
-                         ["a1", "b2"])
+                         [rid(1), rid(2)])
         self.assertEqual(report["already_curated"], 2)
-        self.assertEqual(report["new_ids"], ["c3", "d4"])
-        # c3 was decided against the old hash: edited version
-        # resurfaces, named, never filtered.
-        self.assertEqual(report["resurfaced_ids"], ["c3"])
+        self.assertEqual(report["new_ids"], [rid(3), rid(4)])
+        # rid(3) was decided against the old hash: edited
+        # version resurfaces, named, never filtered.
+        self.assertEqual(report["resurfaced_ids"], [rid(3)])
         self.assertEqual(report["items_seen"], 4)
         self.assertTrue(report["complete"])
         self.assertEqual(report["decision_counts"], {
             "headline_reject": 1, "brief": 1, "body_reject": 1})
         self.assertEqual(report["writes_attempted"], 0)
+        # Slice 4 state is named per date; the one indexed run
+        # was sampled and reconciled, seed recorded.
+        states = {d["date"]: d
+                  for d in report["decision_index"]["dates"]}
+        self.assertEqual(states["2026-12-24"]["state"],
+                         "indexed")
+        self.assertEqual(states["2026-12-24"]
+                         ["sampled_run_ids"], ["run-prior"])
+        self.assertTrue(states["2026-12-24"]["sample_seed"])
+        self.assertEqual(states["2026-12-25"]["state"],
+                         "empty")
 
-    def test_read_count_arithmetic_p_plus_r_plus_d_plus_1(self):
+    def test_read_count_arithmetic_index_plus_sample(self):
         store, report = self.dispatch(page_size=2)
-        # P: curated pages (4 date prefixes; 2026-12-24 has 3
-        # keys = 2 pages at page_size 2, the rest 1 each = 5)
-        # + manifest-location listing pages (2026-12-25 current
-        # + 2026-12-24 decision = 2). Class A reserves = P.
-        self.assertEqual(report["enumeration"]["curated_pages"], 5)
+        # Curated pages: 4 date prefixes; 2026-12-24 has 3
+        # keys = 2 pages at page_size 2, the rest 1 each = 5.
+        # Manifest-location pages: current run only (sampled
+        # manifest reads by stored key, no listing) = 1.
+        self.assertEqual(report["enumeration"]["curated_pages"],
+                         5)
         self.assertEqual(
-            report["enumeration"]["manifest_listing_pages"], 2)
-        self.assertEqual(report["enumeration"]["pages_total"], 7)
-        # R=1 reject log, D=1 decision manifest, +1 current.
+            report["enumeration"]["manifest_listing_pages"], 1)
+        self.assertEqual(report["enumeration"]["pages_total"],
+                         6)
+        # Class B: 1 index (only the date with folders) +
+        # sampled log + sampled manifest + current manifest.
         self.assertEqual(report["object_reads"], {
-            "reject_logs": 1, "decision_manifests": 1,
-            "current_manifest": 1, "total": 3})
-        # Class A = P + 1 duplicate-guard claims listing page.
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 8)
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
+            "index_objects": 1, "reject_logs": 1,
+            "decision_manifests": 1, "triage_reports": 0,
+            "current_manifest": 1, "total": 4})
+        # Class A = pages + 1 duplicate-guard claims listing.
+        self.assertEqual(report["cap_usage"]["class_a_attempts"],
+                         7)
+        self.assertEqual(report["cap_usage"]["class_b_attempts"],
+                         4)
         self.assertEqual(report["cap_usage"]["put_attempts"], 0)
         self.assertEqual(
             report["duplicate_guard"]["status"],
             "no_existing_claim")
         # The store saw exactly the counted requests.
-        self.assertEqual(len(store.list_calls), 8)
-        self.assertEqual(len(store.get_calls), 3)
+        self.assertEqual(len(store.list_calls), 7)
+        self.assertEqual(len(store.get_calls), 4)
 
     def test_decision_outside_lookback_not_enumerated(self):
         objects = seed_objects()
-        # 2026-12-21 is one day beyond the 4-date window: its
-        # d4 brief must not filter d4, and its manifest is
-        # never read (hash would not join anyway).
-        objects["curated/2026-12-21/run-old/d4.txt"] = "brief"
+        objects["curated/2026-12-21/run-old/%s.txt" % rid(4)] = \
+            "brief"
         store, report = self.dispatch(objects)
-        self.assertIn("d4", report["new_ids"])
+        self.assertIn(rid(4), report["new_ids"])
         self.assertNotIn("curated/2026-12-21/",
                          store.list_calls)
 
-
     def test_already_curated_breakdown_by_kind(self):
-        # Data consumer addition (#pipeline ts 1798191982.411089):
-        # breakdown by kind alongside the total, so the
-        # all-three-kinds check is arithmetic, not inference.
         _store, report = self.dispatch()
         self.assertEqual(report["already_curated_by_kind"], {
             "headline_reject": 1, "brief": 1, "body_reject": 0})
-        self.assertEqual(report["enumeration"]["run_folders"], 1)
+        self.assertEqual(report["enumeration"]["run_folders"],
+                         1)
+
+    def test_young_pending_folder_counts_without_index(self):
+        # Absent index + only young pending folders is the
+        # pending state, not missing: decisions count
+        # folder-by-folder (log + manifest).
+        objects = seed_objects()
+        objects[manifest_key("2026-12-25", "run-pending")] = \
+            manifest("run-pending", "2026-12-25",
+                     [(rid(4), chash(4))])
+        objects["curated/2026-12-25/run-pending/"
+                "rejects-headline.txt"] = (
+            "%s | Headline D | Example Wire | "
+            "Fri, 25 Dec 2026 11:30:00 GMT | REJECT-HEADLINE\n"
+            % rid(4))
+        _store, report = self.dispatch(objects)
+        self.assertIn(rid(4), report["already_curated_ids"])
+        states = {d["date"]: d
+                  for d in report["decision_index"]["dates"]}
+        self.assertEqual(states["2026-12-25"]["state"],
+                         "decision_index_pending")
+        self.assertEqual(
+            report["decision_index"]["pending_runs"],
+            [{"date": "2026-12-25", "run_id": "run-pending"}])
+        self.assertEqual(report["projection"]["pending_reads"],
+                         2)
+
+    def test_old_folder_without_index_is_missing(self):
+        objects = seed_objects()
+        del objects[index_key("2026-12-24")]
+        ages = {key: NOW - timedelta(hours=3)
+                for key in objects
+                if key.startswith("curated/2026-12-24/")}
+        store = FakeReadOnlyStore(objects, ages=ages)
+        with self.assertRaises(DecisionIndexError) as ctx:
+            run_dedupe_dispatch(store, run_id="run-now",
+                                date_str="2026-12-25", now=NOW)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_missing")
+
+    def test_old_pending_with_index_is_expired(self):
+        objects = seed_objects()
+        key = ("curated/2026-12-24/run-stuck/"
+               "rejects-headline.txt")
+        objects[key] = ""
+        store = FakeReadOnlyStore(
+            objects, ages={key: NOW - timedelta(hours=3)})
+        with self.assertRaises(DecisionIndexError) as ctx:
+            run_dedupe_dispatch(store, run_id="run-now",
+                                date_str="2026-12-25", now=NOW)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_pending_expired")
+
+    def test_pending_age_missing_fails_whole_tick(self):
+        objects = seed_objects()
+        key = ("curated/2026-12-25/run-pending/"
+               "rejects-headline.txt")
+        objects[key] = ""
+        store = FakeReadOnlyStore(objects, ages={key: None})
+        with self.assertRaises(DecisionIndexError) as ctx:
+            run_dedupe_dispatch(store, run_id="run-now",
+                                date_str="2026-12-25", now=NOW)
+        self.assertEqual(
+            ctx.exception.reason,
+            "decision_index_pending_age_missing")
+
+    def test_listing_disagreement_with_index_fails_loud(self):
+        objects = seed_objects()
+        objects["curated/2026-12-24/run-prior/%s.txt"
+                % rid(9)] = "brief"
+        with self.assertRaises(DecisionIndexError) as ctx:
+            self.dispatch(objects)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_disagreement")
+
+    def test_sampled_reconciliation_disagreement_fails_loud(self):
+        # Headline entries are the part the listing cannot
+        # cross-check; the sample re-reads the log and a
+        # mismatch against the index is disagreement.
+        objects = seed_objects()
+        objects[manifest_key("2026-12-24", "run-prior")] = \
+            manifest("run-prior", "2026-12-24",
+                     [(rid(1), chash(1)), (rid(2), chash(2)),
+                      (rid(3), chash(3)), (rid(9), chash(9))])
+        objects["curated/2026-12-24/run-prior/"
+                "rejects-headline.txt"] = (
+            "%s | Headline I | Example Wire | "
+            "Thu, 24 Dec 2026 11:00:00 GMT | REJECT-HEADLINE\n"
+            % rid(9))
+        with self.assertRaises(DecisionIndexError) as ctx:
+            self.dispatch(objects)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_disagreement")
+
+    def test_corrupt_index_fails_loud(self):
+        objects = seed_objects()
+        objects[index_key("2026-12-24")] = b"not json"
+        with self.assertRaises(DecisionIndexError) as ctx:
+            self.dispatch(objects)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_corrupt")
 
     def test_missing_reject_log_fails_loud(self):
-        # Pipeline edge, Data-endorsed (ts 1798190687.945679 /
-        # 1798191982.411089): a decision run folder with no
-        # rejects-headline.txt is fail-loud unless its manifest
-        # positively declares zero headline rejects -- absence
-        # vs zero must not be conflated.
+        # Sampled run, log absent, no triage report proving
+        # zero: absence is never zero.
         objects = seed_objects()
         del objects["curated/2026-12-24/run-prior/"
                     "rejects-headline.txt"]
@@ -235,52 +387,69 @@ class DedupeDispatchTests(unittest.TestCase):
                          "missing_reject_log")
 
     def test_missing_reject_log_zero_declared_ok(self):
+        # Index holds brief + body-reject only (rid(1) was
+        # already_curated under the prior run, count-only);
+        # log absent and the triage report positively declares
+        # zero headline rejects (+1 report read).
         objects = seed_objects()
         del objects["curated/2026-12-24/run-prior/"
                     "rejects-headline.txt"]
-        declared = manifest("run-prior", "2026-12-24",
-                            [("a1", "hash-a"), ("b2", "hash-b"),
-                             ("c3", "hash-c-old")])
-        declared["headline_rejects"] = 0
-        objects[manifest_key("2026-12-24", "run-prior")] = declared
+        objects[index_key("2026-12-24")] = prior_index(
+            entries=[[rid(2), chash(2), "brief"],
+                     [rid(3), chash(3), "body_reject"]],
+            already_curated_count=1)
+        objects[triage_report_key("2026-12-24", "run-prior")] = \
+            serialize_triage_report(build_triage_report(
+                run_id="run-prior", date_str="2026-12-24",
+                manifest_key=manifest_key("2026-12-24",
+                                          "run-prior"),
+                reject_ids=[],
+                survivor_ids=[rid(2), rid(3)],
+                already_curated_ids=[rid(1)]))
         _store, report = self.dispatch(objects)
-        # a1 was only headline-rejected; with the log absent
-        # and zero declared, a1 is new again, b2 still briefed.
-        self.assertEqual(report["already_curated_ids"], ["b2"])
-        self.assertIn("a1", report["new_ids"])
+        self.assertEqual(report["already_curated_ids"], [rid(2)])
+        self.assertIn(rid(1), report["new_ids"])
+        self.assertEqual(report["object_reads"]["triage_reports"],
+                         1)
+        self.assertEqual(
+            report["projection"]["sampled_reconciliation_reads"],
+            3)
 
-    def test_projection_fails_loud_before_log_reads(self):
-        # Projection after enumeration, before triage reads:
-        # if R+D+1 does not fit the remaining Class B cap,
-        # fail loud named, before spending log/manifest reads.
+    def test_projection_fails_loud_before_sampled_reads(self):
         caps = CapCounter()
-        caps.reserve(class_b=498)
+        caps.reserve(class_b=497)
         store = FakeReadOnlyStore(seed_objects())
         with self.assertRaises(DedupeActionsError) as ctx:
             run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25", caps=caps)
+                                date_str="2026-12-25", caps=caps,
+                                now=NOW)
         self.assertEqual(ctx.exception.reason,
                          "dedupe_read_cap_exceeded")
-        # Only the current manifest was read; no log/decision
-        # manifest reads were spent discovering the breach.
-        self.assertEqual(len(store.get_calls), 1)
+        # Current manifest + index were read; no sampled
+        # log/manifest reads were spent discovering the breach.
+        self.assertEqual(len(store.get_calls), 2)
 
     def test_projection_carried_in_report(self):
         _store, report = self.dispatch()
         projection = report["projection"]
-        self.assertEqual(projection["reject_log_reads_r"], 1)
+        self.assertEqual(projection["index_reads"], 1)
+        self.assertEqual(projection["pending_reads"], 0)
         self.assertEqual(
-            projection["decision_manifest_reads_d"], 1)
-        self.assertEqual(projection["projected_class_b_reads"], 3)
+            projection["sampled_reconciliation_reads"], 2)
+        self.assertEqual(projection["projected_class_b_reads"],
+                         4)
         self.assertEqual(projection["class_b_cap"], 500)
 
     def test_no_prior_decisions_everything_new(self):
         objects = {manifest_key("2026-12-25", "run-now"): manifest(
-            "run-now", "2026-12-25", [("a1", "hash-a")])}
+            "run-now", "2026-12-25", [(rid(1), chash(1))])}
         _store, report = self.dispatch(objects)
-        self.assertEqual(report["new_ids"], ["a1"])
+        self.assertEqual(report["new_ids"], [rid(1)])
         self.assertEqual(report["already_curated"], 0)
+        # No folders anywhere: no index read spent.
         self.assertEqual(report["object_reads"]["total"], 1)
+        self.assertEqual(report["object_reads"]["index_objects"],
+                         0)
 
     def test_unrecognised_curated_key_fails_loud(self):
         objects = seed_objects()
@@ -315,14 +484,14 @@ class DedupeDispatchTests(unittest.TestCase):
     def test_decision_absent_from_its_manifest_fails_loud(self):
         objects = seed_objects()
         objects[manifest_key("2026-12-24", "run-prior")] = manifest(
-            "run-prior", "2026-12-24", [("a1", "hash-a")])
+            "run-prior", "2026-12-24", [(rid(1), chash(1))])
         with self.assertRaises(DedupeError):
             self.dispatch(objects)
 
     def test_manifest_without_content_hashes_fails_loud(self):
         objects = seed_objects()
         broken = manifest("run-prior", "2026-12-24",
-                          [("a1", "hash-a")])
+                          [(rid(1), chash(1))])
         del broken["sources"][0]["content_hashes"]
         objects[manifest_key("2026-12-24", "run-prior")] = broken
         with self.assertRaises(DedupeActionsError) as ctx:
@@ -336,7 +505,7 @@ class DedupeDispatchTests(unittest.TestCase):
         store = FakeReadOnlyStore(objects)
         with self.assertRaises(DedupeActionsError):
             run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25")
+                                date_str="2026-12-25", now=NOW)
         self.assertNotIn("curated/2026-12-25/", store.list_calls)
 
     def test_repeating_continuation_token_fails_loud(self):
@@ -348,7 +517,7 @@ class DedupeDispatchTests(unittest.TestCase):
         store = LoopingStore(seed_objects())
         with self.assertRaises(DedupeActionsError) as ctx:
             run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25")
+                                date_str="2026-12-25", now=NOW)
         self.assertEqual(ctx.exception.reason,
                          "store_listing_malformed")
 
@@ -359,7 +528,7 @@ class DedupeDispatchTests(unittest.TestCase):
                 if prefix.startswith(("manifests/", "claims/")):
                     return super().list_page(
                         prefix, continuation_token)
-                key = prefix + "run-prior/b2.txt"
+                key = prefix + "run-prior/%s.txt" % rid(2)
                 if continuation_token is None:
                     return {"objects": [{"key": key}],
                             "continuation_token": "next"}
@@ -368,17 +537,18 @@ class DedupeDispatchTests(unittest.TestCase):
         store = DupStore(seed_objects())
         with self.assertRaises(DedupeActionsError):
             run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25")
+                                date_str="2026-12-25", now=NOW)
 
     def test_class_b_cap_reserved_before_read(self):
         caps = CapCounter()
         caps.reserve(class_b=499)
         store = FakeReadOnlyStore(seed_objects())
-        with self.assertRaises(DedupeActionsError):
+        with self.assertRaises(CapExceeded):
             run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25", caps=caps)
+                                date_str="2026-12-25", caps=caps,
+                                now=NOW)
         # Current manifest read reserved the last slot; the
-        # reject-log read was refused before any request.
+        # index read was refused before any request.
         self.assertEqual(len(store.get_calls), 1)
 
 
@@ -421,9 +591,9 @@ class CliTests(unittest.TestCase):
             factory.assert_called_once_with()
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
-        self.assertEqual(report["new_ids"], ["c3", "d4"])
+        self.assertEqual(report["new_ids"], [rid(3), rid(4)])
         self.assertEqual(report["already_curated_ids"],
-                         ["a1", "b2"])
+                         [rid(1), rid(2)])
         self.assertEqual(report["writes_attempted"], 0)
 
     def test_local_store_dir_dispatch(self):
@@ -445,9 +615,9 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 0)
             with open(report_path, encoding="utf-8") as fh:
                 report = json.load(fh)
-        self.assertEqual(report["new_ids"], ["c3", "d4"])
+        self.assertEqual(report["new_ids"], [rid(3), rid(4)])
         self.assertEqual(report["already_curated_ids"],
-                         ["a1", "b2"])
+                         [rid(1), rid(2)])
 
 
 class TriageThreadingTests(unittest.TestCase):
@@ -550,6 +720,11 @@ class WorkflowDormancyTests(unittest.TestCase):
         run_block = text.split("run: |", 1)[1]
         self.assertNotIn("${{ inputs.", run_block)
         self.assertIn("DEDUPE_RUN_ID: ${{ inputs.run_id }}", text)
+        # Sampled reconciliation seeds from the Actions run id
+        # (env, never shell interpolation of inputs).
+        self.assertIn("DEDUPE_DISPATCH_ID: ${{ github.run_id }}",
+                      text)
+        self.assertIn("--dispatch-id", text)
 
     def test_triage_workflow_already_curated_input(self):
         text = self.workflow("pipeline-triage.yml")
