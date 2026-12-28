@@ -49,9 +49,9 @@ EXPECTED = {
     "benzinga-top-stories": (
         "benzinga", "www.benzinga.com",
         "https://www.benzinga.com/feed"),
-    "nasdaq-original": (
+    "nasdaq-stocks": (
         "nasdaq", "www.nasdaq.com",
-        "https://www.nasdaq.com/feed/nasdaq-original/rss.xml"),
+        "https://www.nasdaq.com/feed/rssoutbound?category=Stocks"),
     "investing-stock-market": (
         "investing", "www.investing.com",
         "https://www.investing.com/rss/news_25.rss"),
@@ -72,13 +72,14 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.outlets = [s for s in self.registry["sources"]
                         if s["family"] in OUTLET_FAMILIES]
 
-    def test_outlets_registered_cnbc_benzinga_enabled_q30(self):
+    def test_outlets_registered_cnbc_benzinga_nasdaq_enabled_q30(self):
         self.assertEqual(sorted(s["id"] for s in self.outlets),
                          sorted(EXPECTED))
         for source in self.outlets:
             family, host, url = EXPECTED[source["id"]]
             live = source["id"] in ("cnbc-finance",
-                                    "benzinga-top-stories")
+                                    "benzinga-top-stories",
+                                    "nasdaq-stocks")
             self.assertEqual(source["enabled"], live, source["id"])
             if live:
                 self.assertEqual(source["poll_interval_minutes"], 30)
@@ -97,12 +98,14 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
-        # EDGAR Dec 25 + CNBC/Benzinga Dec 26, shadow-first.
+        # EDGAR Dec 25 + CNBC/Benzinga Dec 26 + Nasdaq Dec 28,
+        # shadow-first.
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
-                          "benzinga-top-stories"])
+                          "benzinga-top-stories",
+                          "nasdaq-stocks"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -176,7 +179,8 @@ class OutletRegistryTestCase(unittest.TestCase):
     def test_faster_than_approved_cadence_rejected(self):
         for outlet_id, interval in (("cnbc-finance", 15),
                                     ("benzinga-top-stories", 15),
-                                    ("marketwatch-top-stories", 30)):
+                                    ("marketwatch-top-stories", 30),
+                                    ("nasdaq-stocks", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:

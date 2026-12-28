@@ -225,10 +225,13 @@ def validate_registry(data):
                     % (entry["id"], entry["terms_status"]))
             # Approved outlet cadences (Ben via Primary Dec 26,
             # 2026): CNBC/Benzinga q30, MarketWatch q60 (its feed
-            # ttl=60 per Data's packet). A config edit cannot
-            # silently poll an outlet faster than approved.
+            # ttl=60 per Data's packet); Nasdaq q30 Dec 28, 2026
+            # (shadow like CNBC/Benzinga, offset 15). A config
+            # edit cannot silently poll an outlet faster than
+            # approved.
             min_interval = {"cnbc": 30, "benzinga": 30,
-                            "marketwatch": 60}.get(entry["family"])
+                            "marketwatch": 60,
+                            "nasdaq": 30}.get(entry["family"])
             if min_interval and \
                     entry["poll_interval_minutes"] < min_interval:
                 raise RegistryError(

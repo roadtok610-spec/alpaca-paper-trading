@@ -53,7 +53,8 @@ class FmpDesignNoteTestCase(unittest.TestCase):
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
-                          "benzinga-top-stories"])
+                          "benzinga-top-stories",
+                          "nasdaq-stocks"])
 
 
 if __name__ == "__main__":

@@ -188,7 +188,9 @@ terms reading).
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
-  Dec 26, 2026 shadow-first at q30** (Ben source-expansion ruling
+  Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
+  Dec 28, 2026 shadow-first at q30 tick-phase offset 15**
+  (Ben source-expansion ruling
   via Primary; scheduled ticks dry-run, writes Ben-gated, no write
   dispatch may include outlet records until storing them is
   explicitly accepted). Slow outlets poll tick-phase
@@ -868,8 +870,10 @@ terms reading).
   `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
   (enabled Dec 25, 2026, shadow-first) plus Alpaca News (enabled
   Dec 26, 2026, q15 shadow) plus CNBC Finance and Benzinga
-  (enabled Dec 26, 2026, q30 tick-phase shadow) are enabled; the
-  other four outlet feeds stay registered-disabled.
+  (enabled Dec 26, 2026, q30 tick-phase shadow) plus Nasdaq
+  Stocks (enabled Dec 28, 2026, q30 tick-phase offset 15 shadow)
+  are enabled; the other three outlet feeds stay
+  registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version
