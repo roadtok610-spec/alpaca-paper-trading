@@ -676,7 +676,16 @@ terms reading).
   also runs `step_summary.py` with `if: always()` after its
   dispatch step: a capped (8 KiB) allowlisted readout of the
   report JSON appended to `$GITHUB_STEP_SUMMARY` -- outcome,
-  run_id/date/mode, exact-cover counts, per-survivor
+  run_id/date/mode, per-source fetched-article counts for
+  ingest (items_seen / records / dropped_stale / duplicates,
+  throttled and cadence-skipped sources with their reason, an
+  equation-checked total, and the fresh/new headline:
+  published_in_last_15m computed in-run from published_at_raw,
+  new_vs_previous_tick diffed only when a previous tick report
+  is supplied via --previous-report and named not computable
+  otherwise, since a dry-run tick holds no previous tick
+  state; record IDs never render, only counts), exact-cover
+  counts, per-survivor
   decode/scrape outcome with counted failure reasons, usage
   counters, and the R2 triage-report key for triage; no bodies,
   no secrets, no full reject ID list, no report `detail`

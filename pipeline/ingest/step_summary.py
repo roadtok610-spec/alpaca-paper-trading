@@ -26,6 +26,20 @@ Contract, pinned by tests:
 - Completeness and scrape counts are equation-checked in the
   readout; counts that do not foot render EQUATION MISMATCH
   even when the report claims complete.
+- Ingest reports render per-source fetched-article counts
+  (items_seen / records / dropped_stale / duplicates, throttled
+  and cadence-skipped sources with their named reason) plus a
+  total line equation-checked against the report's top-level
+  records count. The fresh/new number is first-class (Ben
+  assignment Dec 28, 2026, via Primary #pipeline ts
+  1798480746.884839): published_in_last_15m counts records whose
+  published_at_raw falls in the 15 minutes before started_at,
+  computed in-run; new_vs_previous_tick diffs record_ids
+  against a previous tick report when one is supplied
+  (--previous-report) and is named not computable otherwise --
+  a dry-run tick holds no previous tick state, so the readout
+  never invents the diff. Record IDs themselves never render,
+  only counts.
 - The CLI never fails the job: a missing, unreadable, or malformed
   report renders a named fallback line, and the process exits 0.
   The summary is a readout, not a gate; the dispatch step's own
@@ -37,6 +51,8 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 MAX_SUMMARY_BYTES = 8192
 _FIELD_CAP = 120
@@ -283,6 +299,152 @@ def _scrape_lines(report):
     return lines, rows
 
 
+FRESH_WINDOW = timedelta(minutes=15)
+
+
+def _parse_published(value):
+    """Aware datetime for a published_at_raw string, or None.
+
+    ISO-8601 (EDGAR/Alpaca) and RFC-822 (RSS pubDate) both occur.
+    A date with no time of day is not parseable for freshness:
+    midnight would be a guess, and a guessed fresh count is
+    worse than a counted unparseable. Naive values are read as
+    UTC (feed timestamps that omit an offset are GMT in every
+    registered feed's practice).
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        return None
+    parsed = None
+    try:
+        parsed = datetime.fromisoformat(
+            text.replace("Z", "+00:00")
+            if text.endswith("Z") else text)
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _source_lines(report, previous):
+    """Per-source ingest readout lines, or [] for other reports."""
+    sources = report.get("sources")
+    if not isinstance(sources, list):
+        return []
+    entries = [s for s in sources if isinstance(s, dict)
+               and isinstance(s.get("source"), str)]
+    if not entries:
+        return []
+    started = _parse_published(report.get("started_at"))
+    previous_ids = None
+    if isinstance(previous, dict) \
+            and isinstance(previous.get("sources"), list):
+        previous_ids = {}
+        for entry in previous["sources"]:
+            if isinstance(entry, dict) \
+                    and isinstance(entry.get("source"), str) \
+                    and isinstance(entry.get("record_ids"), list):
+                previous_ids[entry["source"]] = {
+                    rid for rid in entry["record_ids"]
+                    if isinstance(rid, str)}
+    totals = {"items_seen": 0, "records": 0, "dropped_stale": 0,
+              "duplicates": 0, "throttled": 0, "skipped": 0,
+              "fresh": 0, "unparseable": 0, "new": 0}
+    per_source = []
+    for entry in entries:
+        counts = {}
+        for key in ("items_seen", "records", "dropped_stale",
+                    "duplicates"):
+            value = entry.get(key)
+            counts[key] = value if _is_count(value) else 0
+            totals[key] += counts[key]
+        fresh = 0
+        published = entry.get("published_at_raw")
+        if started is not None and isinstance(published, list):
+            for raw in published:
+                moment = _parse_published(raw)
+                if moment is None:
+                    totals["unparseable"] += 1
+                elif moment >= started - FRESH_WINDOW:
+                    fresh += 1
+        totals["fresh"] += fresh
+        line = ("- %s: items_seen=%d records=%d dropped_stale=%d "
+                "duplicates=%d" % (
+                    _clean(entry["source"], 60),
+                    counts["items_seen"], counts["records"],
+                    counts["dropped_stale"], counts["duplicates"]))
+        if started is not None:
+            line += " published_in_last_15m=%d" % fresh
+        if previous_ids is not None:
+            ids = entry.get("record_ids")
+            current = {rid for rid in ids if isinstance(rid, str)} \
+                if isinstance(ids, list) else set()
+            new = len(current
+                      - previous_ids.get(entry["source"], set()))
+            totals["new"] += new
+            line += " new_vs_previous=%d" % new
+        if entry.get("throttled_skip") is True:
+            totals["throttled"] += 1
+            line += " throttled=%s" % _clean(
+                entry.get("throttle_reason"), 40)
+        elif entry.get("skipped_cadence") is True:
+            totals["skipped"] += 1
+            line += " skipped=%s" % _clean(
+                entry.get("cadence_skip_reason"), 40)
+        elif entry.get("auth_failed") is True:
+            line += " auth_failed=%s" % _clean(
+                entry.get("auth_reason"), 40)
+        elif entry.get("not_modified") is True:
+            line += " not_modified"
+        failures = entry.get("failures")
+        if isinstance(failures, list) and failures:
+            reasons = {}
+            for failure in failures:
+                if isinstance(failure, dict) and isinstance(
+                        failure.get("reason"), str):
+                    reason = _clean(failure["reason"], 40)
+                    reasons[reason] = reasons.get(reason, 0) + 1
+            if reasons:
+                line += " failures: " + ", ".join(
+                    "%s=%d" % (reason, reasons[reason])
+                    for reason in sorted(reasons))
+        per_source.append(line)
+    if started is not None:
+        headline = ("- fresh/new: published_in_last_15m=%d"
+                    % totals["fresh"])
+        if totals["unparseable"]:
+            headline += (" published_unparseable=%d"
+                         % totals["unparseable"])
+    else:
+        headline = ("- fresh/new: published_in_last_15m not "
+                    "computable (no parseable started_at)")
+    if previous_ids is not None:
+        headline += " new_vs_previous_tick=%d" % totals["new"]
+    else:
+        headline += (" new_vs_previous_tick: not computable "
+                     "(no previous tick report supplied to "
+                     "this readout)")
+    total_line = ("- total: items_seen=%d records=%d "
+                  "dropped_stale=%d duplicates=%d throttled=%d "
+                  "skipped=%d" % (
+                      totals["items_seen"], totals["records"],
+                      totals["dropped_stale"],
+                      totals["duplicates"], totals["throttled"],
+                      totals["skipped"]))
+    if _is_count(report.get("records")) \
+            and report["records"] != totals["records"]:
+        total_line += " (EQUATION MISMATCH)"
+    return [headline] + per_source + [total_line]
+
+
 def _fit(lines, rows, total_rows):
     """Assemble under the byte cap, dropping survivor rows first."""
     head = "\n".join(lines) + "\n"
@@ -315,7 +477,7 @@ def _fit(lines, rows, total_rows):
     return text
 
 
-def render_summary(report, title):
+def render_summary(report, title, previous=None):
     """Markdown step summary for one report dict (<= 8 KiB)."""
     lines = ["## %s" % _clean(title, 100), ""]
     if not isinstance(report, dict):
@@ -366,6 +528,7 @@ def render_summary(report, title):
         line = _counter_line(key, report.get(key))
         if line:
             lines.append(line)
+    lines.extend(_source_lines(report, previous))
     scrape_lines, rows = _scrape_lines(report)
     lines.extend(scrape_lines)
     if len(lines) == 2:
@@ -375,7 +538,19 @@ def render_summary(report, title):
     return _fit(lines, rows, len(rows))
 
 
-def render_report_file(path, title):
+def _load_previous(path):
+    """Previous tick report dict, or None; never raises."""
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            previous = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return previous if isinstance(previous, dict) else None
+
+
+def render_report_file(path, title, previous=None):
     """Summary for a report file; named fallback, never raises."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -391,7 +566,7 @@ def render_report_file(path, title):
              "- report unavailable: %s could not be read as JSON "
              "(%s); see the dispatch step log / artifact."
              % (_clean(path, 100), type(exc).__name__)], [], 0)
-    return render_summary(report, title)
+    return render_summary(report, title, previous=previous)
 
 
 def main(argv=None):
@@ -399,10 +574,16 @@ def main(argv=None):
         description="Append a capped report summary to "
                     "$GITHUB_STEP_SUMMARY (never fails the job).")
     parser.add_argument("--report", required=True)
+    parser.add_argument(
+        "--previous-report", default=None,
+        help="previous tick report JSON; enables the "
+             "new_vs_previous_tick diff (counts only)")
     parser.add_argument("--title", default="Pipeline report")
     args = parser.parse_args(argv)
     try:
-        text = render_report_file(args.report, args.title)
+        text = render_report_file(
+            args.report, args.title,
+            previous=_load_previous(args.previous_report))
     except Exception as exc:  # readout only; never mask the job
         text = ("## %s\n\n- step summary renderer failed (%s); "
                 "see the dispatch step log / artifact.\n"
