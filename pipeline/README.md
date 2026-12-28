@@ -359,6 +359,27 @@ terms reading).
   dispatch. Slice 1 (pure core, below) is built dormant;
   nothing is enabled or written, and the read-credential
   choice plus any q15/recurring enablement remain Ben's.
+- `docs/deletion-protocol-design.md` — biweekly body-deletion
+  protocol design note (Ben ruling Dec 27, 2026 via Primary
+  #pipeline ts 1798400950.754819 / ts 1798400997.739359;
+  sequencing ts 1798405801.104189, after #335): Cloudflare
+  Cron dispatching a GitHub Action every other weekend to
+  delete bodies older than 14 days, `bodies/` +
+  `bodies-rejected/` only, manifests (raw and normalized
+  included) retained. Whole-prefix enumeration with the
+  youngest age signal deciding (key date vs listing
+  `last_modified` vs linkage date can diverge on repair
+  reruns and move-on-reject), fail-closed delete-nothing on
+  any unestablished age, pre-layout CPB/NTAP bodies
+  enumerated separately and excluded until Ben rules
+  move-vs-delete, dry-run count/bytes report first, caps +
+  kill switch, audit log under `manifests/deletion/`
+  carrying `record_ids` written before the first delete,
+  verified-absent re-listing, no resurrection through
+  dedupe/decision-index. Design only: the all-bodies
+  `weekend_purge` disposition is an open review question,
+  implementation and every enablement step stay Ben-gated,
+  and merging the note deletes and schedules nothing.
 - `decision_index.py` — per-date decision index core (slice 1,
   Primary slicing ruling #pipeline ts 1798214721.744649): pure
   schema-v1 parse/validate/build/merge for
