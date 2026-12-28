@@ -82,6 +82,7 @@ from .cadence_experiment import DEFAULT_CONFIG as CADENCE_DEFAULT_CONFIG
 from .cadence_experiment import CadenceExperimentError
 from .cadence_runner import (
     apply_safety_attempt,
+    attempt_outcome,
     new_safety_state,
     plan_tick,
     validate_runner_config,
@@ -371,24 +372,22 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             source_report.get("source"))
         if annotation is not None:
             source_report["cadence_experiment"] = annotation
-            if not source_report.get("skipped_cadence"):
-                if source_report.get("throttled_skip"):
-                    safety_outcome = source_report.get(
-                        "throttle_reason") or "http_503"
-                elif source_report.get("not_modified"):
-                    safety_outcome = "not_modified"
-                elif source_report.get("failures"):
-                    safety_outcome = source_report[
-                        "failures"][0].get("reason") \
-                        or "fetch_failed"
-                else:
-                    safety_outcome = "success"
+            # Off-phase ticks are not scheduled attempts and
+            # never enter safety scope; the stamped attempt
+            # outcome (attempt_outcome, cadence_runner) is the
+            # safety outcome, so item-level failures on a 2xx
+            # parseable fetch stay clean.
+            dispatched, safety_outcome = attempt_outcome(
+                source_report)
+            if dispatched and annotation.get(
+                    "poll_due") is not False:
                 state = cadence_safety_state.setdefault(
                     source_report["source"], new_safety_state())
                 apply_safety_attempt(
                     state, outcome=safety_outcome,
                     arm=annotation["arm"],
-                    at=annotation["scheduled_attempt_at"],
+                    at=annotation.get("scheduled_attempt_at")
+                    or started_at,
                     dispatched=True,
                     control_phase=(
                         annotation["phase_offset_minutes"] == 0
@@ -563,6 +562,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "content_hashes": [],
                     "skipped_cadence": True,
                     "cadence_skip_reason": reason_skip,
+                    "attempt_outcome": reason_skip,
                     "poll_interval_minutes":
                         entry["poll_interval_minutes"],
                     "last_attempt_at":
@@ -667,6 +667,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             "content_hashes": [],
                             "auth_failed": True,
                             "auth_reason": exc.reason,
+                            "attempt_outcome": exc.reason,
                         })
                         continue
                     if exc.reason not in THROTTLED_REASONS:
@@ -682,6 +683,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 "failures": [{
                                     "reason": exc.reason,
                                     "detail": str(exc)}],
+                                "attempt_outcome": exc.reason,
                                 "record_ids": [],
                                 "content_hashes": [],
                             })
@@ -706,6 +708,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         "content_hashes": [],
                         "throttled_skip": True,
                         "throttle_reason": exc.reason,
+                        "attempt_outcome": exc.reason,
                     })
                     continue
                 last_fetch_at_by_host[entry["host"]] = time.monotonic()
@@ -727,6 +730,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         "record_ids": [],
                         "content_hashes": [],
                         "not_modified": True,
+                        "attempt_outcome": "not_modified",
                     })
                     continue
                 try:
@@ -764,6 +768,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             "failures": [{
                                 "reason": "feed_parse_error",
                                 "detail": str(exc)}],
+                            "attempt_outcome": "feed_parse_error",
                             "record_ids": [],
                             "content_hashes": [],
                         })
@@ -819,6 +824,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "records": len(records),
                     "duplicates": duplicates,
                     "failures": source_failures,
+                    # Explicit attempt outcome stamped at the
+                    # fetch site: a 2xx parseable fetch is
+                    # success even when source_failures carries
+                    # item-level missing_required_field /
+                    # malformed_link entries.
+                    "attempt_outcome": "success",
                     "record_ids": [r["record_id"] for r in records],
                     "content_hashes": [r["content_hash"] for r in records],
                     "published_at_raw": [

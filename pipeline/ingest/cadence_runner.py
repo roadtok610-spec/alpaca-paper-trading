@@ -70,6 +70,17 @@ ARMS_ABBA = ("control", "variant", "variant", "control")
 CLEAN_OUTCOMES = ("success", "not_modified")
 THROTTLE_OUTCOMES = ("http_429", "http_503")
 RESUME_CLEAN_FETCHES = 4
+# Per-item terminal failures on an otherwise parseable fetch.
+# These are counted in the source entry's failures list but are
+# NOT the attempt outcome: section 7 failure is HTTP/transport/
+# parse failure and section 8 clean is a dispatched 2xx
+# parseable fetch, so one bad item neither fails the attempt
+# nor breaks the clean streak (Data BLOCK ts 1798422636.787629).
+ITEM_LEVEL_FAILURES = ("missing_required_field", "malformed_link")
+# Warm-up seed window bound: preregistration section 4 is one
+# seed fetch before quad 1, so the window opens at most this
+# long before the first quad (and at least 30 minutes before).
+MAX_WARMUP_SEED_LEAD = timedelta(hours=2)
 
 
 def _parse_iso_z(value, label):
@@ -168,12 +179,15 @@ def validate_runner_config(config):
     feeds = config.get("feeds")
     if feeds is None and config.get("feed") is not None:
         feeds = [config["feed"]]
-    if (not isinstance(feeds, list) or not feeds
-            or len(set(feeds)) != len(feeds)
-            or any(feed not in FEEDS for feed in feeds)):
+    # Concurrent both-feed is the corrected binding: a
+    # single-feed config is not a reviewed exception, it
+    # refuses (Data nit, BLOCK ts 1798422636.787629).
+    if (not isinstance(feeds, list)
+            or sorted(feeds) != sorted(FEEDS)):
         raise CadenceExperimentError(
-            "cadence runner feeds must be a non-empty unique "
-            "subset of %r, got %r" % (FEEDS, feeds))
+            "cadence runner feeds must be both feeds %r "
+            "(concurrent both-feed binding), got %r"
+            % (FEEDS, feeds))
     variant = config.get("variant")
     if variant not in VARIANT_BARS:
         raise CadenceExperimentError(
@@ -184,9 +198,7 @@ def validate_runner_config(config):
     terms_records = config.get("terms_records") or {}
     if variant == "q15":
         for feed in feeds:
-            record = terms_records.get(feed) or (
-                config.get("terms_record")
-                if len(feeds) == 1 else None)
+            record = terms_records.get(feed)
             if not isinstance(record, str) or not record.strip():
                 raise CadenceExperimentError(
                     "q15 for %r needs the preregistration "
@@ -278,6 +290,14 @@ def validate_runner_config(config):
         raise CadenceExperimentError(
             "warmup_seed_at must leave a control-phase seed "
             "window at least 30 minutes before the first quad")
+    if warmup_seed_at < ordered[0]["_start"] \
+            - MAX_WARMUP_SEED_LEAD:
+        raise CadenceExperimentError(
+            "warmup_seed_at must be at most %s before the "
+            "first quad; the seed window is bounded "
+            "(preregistration section 4, one seed fetch), "
+            "not days of pre-experiment polling"
+            % MAX_WARMUP_SEED_LEAD)
     expires_at = ordered[-1]["_end"]
     if config.get("expires_at") is not None and _parse_iso_z(
             config["expires_at"], "expires_at") != expires_at:
@@ -379,7 +399,7 @@ def plan_tick(config, feed, now, safety_state=None):
         return dict(base, kind="expired", arm="control",
                     poll_interval_minutes=interval,
                     phase_offset_minutes=offset,
-                    scheduled_attempt_at=_window_start(
+                    scheduled_attempt_at=_attempt_stamp(
                         now, interval, offset),
                     poll_due=_due(now, interval, offset))
     for quad in config["quads"]:
@@ -397,7 +417,7 @@ def plan_tick(config, feed, now, safety_state=None):
                         stratum=block["stratum"],
                         poll_interval_minutes=interval,
                         phase_offset_minutes=offset,
-                        scheduled_attempt_at=_window_start(
+                        scheduled_attempt_at=_attempt_stamp(
                             now, interval, offset),
                         poll_due=_due(now, interval, offset))
                 interval, offset = phase_for_arm(
@@ -417,20 +437,27 @@ def plan_tick(config, feed, now, safety_state=None):
                         "replacement_quad_id"],
                     poll_interval_minutes=interval,
                     phase_offset_minutes=offset,
-                    scheduled_attempt_at=_window_start(
+                    scheduled_attempt_at=_attempt_stamp(
                         now, interval, offset),
                     poll_due=_due(now, interval, offset))
     warmup = _parse_iso_z(config["warmup_seed_at"],
                            "warmup_seed_at")
     first_quad = _parse_iso_z(config["quads"][0]["start_at"],
                                "first quad start_at")
+    if now < warmup:
+        # Pre-warm-up: no annotation at all. Labelling these
+        # gap_control would seed the seen set as gap attempts
+        # and bypass the pre-experiment eligibility exclusion
+        # for as long as a config sits merged before warm-up
+        # (Data nit, BLOCK ts 1798422636.787629). The tick
+        # polls on the ordinary registry cadence, unannotated.
+        return None
     interval, offset = phase_for_arm(variant, "control")
-    kind = "warmup_seed" if warmup <= now < first_quad \
-        else "gap_control"
+    kind = "warmup_seed" if now < first_quad else "gap_control"
     return dict(base, kind=kind, arm="control",
                 poll_interval_minutes=interval,
                 phase_offset_minutes=offset,
-                scheduled_attempt_at=_window_start(
+                scheduled_attempt_at=_attempt_stamp(
                     now, interval, offset),
                 poll_due=_due(now, interval, offset))
 
@@ -446,6 +473,20 @@ def _window_start(now, interval, offset):
     start = now.replace(second=0, microsecond=0) - timedelta(
         minutes=phase)
     return _iso_z(start)
+
+
+def _attempt_stamp(now, interval, offset):
+    """Scheduled-attempt timestamp, or None off-phase.
+
+    Ticks run q15 and both offset-q30 arms poll q30, so half
+    the ticks in any block are off-phase. An off-phase tick is
+    not a scheduled attempt: stamping it with the floored
+    phase window duplicates the real attempt's timestamp and
+    poisons assembly (Data BLOCK ts 1798422303.581059).
+    """
+    if not _due(now, interval, offset):
+        return None
+    return _window_start(now, interval, offset)
 
 
 def new_safety_state():
@@ -583,19 +624,36 @@ def _parse_published(raw):
     return parsed.astimezone(timezone.utc)
 
 
-def _attempt_outcome(source):
-    """(dispatched, outcome-or-never-reason) from a tick source."""
+def attempt_outcome(source):
+    """(dispatched, outcome-or-never-reason) from a tick source.
+
+    The explicit ``attempt_outcome`` stamped at the fetch site
+    (run.py) is authoritative. Harvested reports from before
+    the stamp carry no such field: fall back to the entry
+    shape, filtering item-level failures
+    (missing_required_field / malformed_link) out of the
+    outcome so a 2xx parseable fetch with bad items still
+    reads success/clean, while a genuine HTTP/transport/parse
+    failure entry still reads as that failure.
+    """
     if source.get("skipped_cadence"):
         return False, source.get("cadence_skip_reason") \
             or "skipped_cadence"
+    stamped = source.get("attempt_outcome")
+    if isinstance(stamped, str) and stamped:
+        return True, stamped
     if source.get("throttled_skip"):
         return True, source.get("throttle_reason") or "http_503"
     if source.get("not_modified"):
         return True, "not_modified"
-    failures = source.get("failures") or []
-    if failures:
-        return True, failures[0].get("reason") or "fetch_failed"
+    for failure in source.get("failures") or []:
+        reason = failure.get("reason")
+        if reason not in ITEM_LEVEL_FAILURES:
+            return True, reason or "fetch_failed"
     return True, "success"
+
+
+_attempt_outcome = attempt_outcome
 
 
 def assemble_feed_blocks(config, feed, reports):
@@ -624,6 +682,13 @@ def assemble_feed_blocks(config, feed, reports):
             annotation = source.get("cadence_experiment")
             if not annotation:
                 continue
+            if annotation.get("poll_due") is False:
+                # Off-phase tick: not a scheduled attempt,
+                # whatever timestamp a pre-fix report floored
+                # onto it. Excluded from assembly and from
+                # safety_sequence alike. (Annotations without
+                # poll_due are older/synthetic due attempts.)
+                continue
             attempts.append((annotation.get(
                 "scheduled_attempt_at") or report.get(
                     "started_at"), annotation, source, report))
@@ -650,16 +715,51 @@ def assemble_feed_blocks(config, feed, reports):
                 "scheduled_attempt_timestamps":
                     scheduled_attempts(variant, block),
                 "_seen_attempts": set(),
+                "_cap_missing": set(),
             })
             blocks[block["block_id"]] = record
 
+    # Cap truncation before this feed's source entry exists
+    # (cap hit earlier in the tick): no annotated entry to
+    # carry cap_truncated, so surface it from the report
+    # itself when the tick was a due scheduled attempt of a
+    # pinned block. The never-dispatched reason for that
+    # stamp becomes cap_exceeded, not missing_tick_report,
+    # so correlated_invalidity sees the cap reason.
+    for report in reports:
+        if report.get("reason") != "cap_exceeded":
+            continue
+        annotated = any(
+            source.get("source") == feed
+            and (source.get("cadence_experiment") or {}).get(
+                "poll_due") is not False
+            and source.get("cadence_experiment")
+            for source in report.get("sources", []))
+        if annotated:
+            continue
+        for block in blocks.values():
+            if report.get("started_at") in block[
+                    "scheduled_attempt_timestamps"]:
+                block["cap_truncated"] = True
+                block["_cap_missing"].add(
+                    report["started_at"])
     seen = set()
+    seen_non_block = set()
     gap_attempts = []
     warmup_attempts = []
     safety_sequence = []
     for scheduled_at, annotation, source, report in attempts:
         dispatched, outcome = _attempt_outcome(source)
         kind = annotation.get("kind")
+        if kind != "block":
+            # Duplicate gap/warm-up annotation for one
+            # scheduled attempt (e.g. a re-harvested tick):
+            # count it once, never double-seed or double-enter
+            # safety scope. Block duplicates still raise below.
+            key = (kind, scheduled_at)
+            if key in seen_non_block:
+                continue
+            seen_non_block.add(key)
         safety_sequence.append({
             "scheduled_attempt_at": scheduled_at,
             "kind": kind,
@@ -754,8 +854,10 @@ def assemble_feed_blocks(config, feed, reports):
                 "scheduled_attempt_timestamps"]
                 if stamp not in record["_seen_attempts"]]
             record["never_dispatched_reasons"].extend(
-                ["missing_tick_report"] * len(missing))
+                "cap_exceeded" if stamp in record["_cap_missing"]
+                else "missing_tick_report" for stamp in missing)
             record.pop("_seen_attempts")
+            record.pop("_cap_missing")
             ordered_blocks.append(record)
     return {
         "feed": feed,

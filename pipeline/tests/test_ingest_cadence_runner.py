@@ -432,5 +432,225 @@ class RunLoopIntegrationTest(unittest.TestCase):
         self.assertEqual(transport.calls, [])
 
 
+BAD_ITEM_RSS = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>t</title>
+<item><title>Story one</title><link>https://example.com/1</link>
+<guid>g1</guid><description>d1</description>
+<pubDate>Mon, 04 Jan 2027 14:10:00 GMT</pubDate></item>
+<item><link>https://example.com/2</link><guid>g2</guid>
+<pubDate>Mon, 04 Jan 2027 14:11:00 GMT</pubDate></item>
+<item><title>Bad link</title><link>not a url</link>
+<guid>g3</guid><description>d3</description>
+<pubDate>Mon, 04 Jan 2027 14:12:00 GMT</pubDate></item>
+</channel></rss>"""
+
+
+class BadItemTransport(Transport):
+    def get(self, url, headers, timeout):
+        return 200, {}, BAD_ITEM_RSS
+
+
+class FixRoundTest(unittest.TestCase):
+    """Data BLOCK fix round (ts 1798422303.581059 /
+    1798422636.787629): off-phase ticks are not scheduled
+    attempts; item-level failures are not attempt outcomes;
+    pre-warm-up / both-feeds / cap nits folded."""
+
+    def setUp(self):
+        self.config = cr.validate_runner_config(pinned_config())
+
+    def run_tick(self, now, **kwargs):
+        kwargs.setdefault("registry", outlets_only_registry())
+        kwargs.setdefault("transport", RssTransport())
+        kwargs.setdefault("store", MockR2())
+        kwargs.setdefault("now", now)
+        kwargs.setdefault("run_id", "cadence-fix-test")
+        kwargs.setdefault("cadence_config", pinned_config())
+        return run_ingest(**kwargs)
+
+    def test_both_feeds_pinned_single_feed_rejected(self):
+        with self.assertRaises(ce.CadenceExperimentError):
+            cr.validate_runner_config(
+                pinned_config(feeds=["cnbc-finance"]))
+        config = pinned_config()
+        del config["feeds"]
+        config["feed"] = "cnbc-finance"
+        with self.assertRaises(ce.CadenceExperimentError):
+            cr.validate_runner_config(config)
+
+    def test_prewarmup_unannotated_window_bounded_gap_kept(self):
+        # Before warmup_seed_at: no annotation at all, so the
+        # tick cannot seed as gap_control.
+        self.assertIsNone(cr.plan_tick(
+            self.config, "cnbc-finance",
+            at("2027-01-04T12:00:00Z")))
+        # Warm-up window bounded above: >2h before quad 1
+        # refuses (prereg section 4 is one seed fetch).
+        with self.assertRaises(ce.CadenceExperimentError):
+            cr.validate_runner_config(pinned_config(
+                warmup_seed_at="2027-01-04T11:30:00Z"))
+        # Gap control between blocks still works as designed.
+        gap = cr.plan_tick(self.config, "cnbc-finance",
+                           at("2027-01-04T19:00:00Z"))
+        self.assertEqual(gap["kind"], "gap_control")
+
+    def test_off_phase_ticks_have_no_scheduled_attempt(self):
+        for stamp in ("2027-01-04T14:45:00Z",   # control block
+                      "2027-01-04T15:30:00Z",   # variant block
+                      "2027-01-04T13:45:00Z",   # warm-up
+                      "2027-01-04T19:15:00Z"):  # gap
+            plan = cr.plan_tick(self.config, "cnbc-finance",
+                                at(stamp))
+            self.assertFalse(plan["poll_due"], stamp)
+            self.assertIsNone(plan["scheduled_attempt_at"],
+                              stamp)
+
+    def test_assembly_excludes_off_phase_and_duplicates(self):
+        # Harvested-report shape from before the fix: off-phase
+        # annotations carry poll_due=False and a floored
+        # scheduled_attempt_at duplicating the real attempt.
+        def report(run_id, scheduled, kind, block=None,
+                   arm="control", offset=0, poll_due=True):
+            rep = tick_report(run_id, scheduled, kind, [],
+                              block=block, arm=arm, offset=offset)
+            rep["sources"][0]["cadence_experiment"][
+                "poll_due"] = poll_due
+            return rep
+        reports = [
+            report("w1", "2027-01-04T13:30:00Z", "warmup_seed"),
+            report("w1dup", "2027-01-04T13:30:00Z",
+                   "warmup_seed"),
+            report("b1a", "2027-01-04T14:30:00Z", "block",
+                   block="m1-b1"),
+            report("b1off", "2027-01-04T14:30:00Z", "block",
+                   block="m1-b1", poll_due=False),
+            report("b1b", "2027-01-04T15:00:00Z", "block",
+                   block="m1-b1"),
+            report("g1", "2027-01-04T19:00:00Z", "gap_control"),
+            report("g1dup", "2027-01-04T19:00:00Z",
+                   "gap_control"),
+            report("goff", "2027-01-04T19:00:00Z", "gap_control",
+                   poll_due=False),
+        ]
+        assembled = cr.assemble_feed_blocks(
+            self.config, "cnbc-finance", reports)
+        block = assembled["blocks"][0]
+        self.assertEqual(block["scheduled_attempts"], 2)
+        self.assertEqual(block["attempt_outcomes"],
+                         ["success", "success"])
+        self.assertEqual(block["never_dispatched_reasons"], [])
+        self.assertFalse(block["wrong_phase"])
+        self.assertEqual(len(assembled["warmup_attempts"]), 1)
+        self.assertEqual(len(assembled["gap_attempts"]), 1)
+        # Safety sequence: due attempts only, no duplicates.
+        stamps = [e["scheduled_attempt_at"]
+                  for e in assembled["safety_sequence"]]
+        self.assertEqual(stamps, sorted(set(stamps)))
+        self.assertEqual(len(stamps), 4)
+
+    def test_joined_run_loop_quad_assembles_both_feeds(self):
+        # Every q15 tick across quad m1 (14:30-18:30Z), both
+        # arms, off-phase ticks included, assembled per feed.
+        reports = []
+        for hour in (14, 15, 16, 17, 18):
+            for minute in (0, 15, 30, 45):
+                if (hour, minute) < (14, 30) or \
+                        (hour, minute) >= (18, 30):
+                    continue
+                reports.append(self.run_tick(at(
+                    "2027-01-04T%02d:%02d:00Z" % (hour, minute))))
+        self.assertEqual(len(reports), 16)
+        for feed in ce.FEEDS:
+            assembled = cr.assemble_feed_blocks(
+                self.config, feed, reports)
+            for block in assembled["blocks"][:4]:
+                self.assertEqual(block["scheduled_attempts"], 2,
+                                 (feed, block["block_id"]))
+                self.assertEqual(
+                    len(block["attempt_outcomes"])
+                    + len(block["never_dispatched_reasons"]),
+                    block["scheduled_attempts"],
+                    (feed, block["block_id"]))
+                self.assertEqual(block["attempt_outcomes"],
+                                 ["success", "success"],
+                                 (feed, block["block_id"]))
+                self.assertEqual(
+                    block["never_dispatched_reasons"], [],
+                    (feed, block["block_id"]))
+                self.assertFalse(block["wrong_phase"],
+                                 (feed, block["block_id"]))
+
+    def test_item_level_failures_stay_success_clean(self):
+        # 2xx parseable RSS, one missing-field item and one
+        # malformed-link item alongside a valid item: the
+        # attempt outcome is success, not a section 7 failure,
+        # and the section 8 clean streak is not broken.
+        safety = {feed: cr.new_safety_state()
+                  for feed in ce.FEEDS}
+        report = self.run_tick(
+            at("2027-01-04T19:00:00Z"),  # gap control phase
+            transport=BadItemTransport(),
+            cadence_safety_state=safety)
+        for source in report["sources"]:
+            self.assertEqual(
+                sorted(f["reason"] for f in source["failures"]),
+                ["malformed_link", "missing_required_field"])
+            self.assertEqual(source["attempt_outcome"],
+                             "success")
+            self.assertEqual(len(source["record_ids"]), 1)
+        for feed in ce.FEEDS:
+            self.assertEqual(safety[feed]["clean_streak"], 1)
+        # Assembly of a block tick with the same feed body
+        # records a success outcome.
+        block_report = self.run_tick(
+            at("2027-01-04T14:30:00Z"),
+            transport=BadItemTransport())
+        assembled = cr.assemble_feed_blocks(
+            self.config, "cnbc-finance", [block_report])
+        self.assertEqual(
+            assembled["blocks"][0]["attempt_outcomes"],
+            ["success"])
+
+    def test_legacy_unstamped_item_failures_success_genuine_kept(
+            self):
+        # Harvested older reports carry no attempt_outcome
+        # stamp: item-level-only failures still read success,
+        # a genuine HTTP failure still reads as that failure.
+        legacy = tick_report("old", "2027-01-04T14:30:00Z",
+                             "block", [], block="m1-b1")
+        legacy["sources"][0]["failures"] = [
+            {"reason": "missing_required_field"},
+            {"reason": "malformed_link"}]
+        genuine = tick_report("gen", "2027-01-04T15:00:00Z",
+                              "block", [], outcome="http_403",
+                              block="m1-b1")
+        assembled = cr.assemble_feed_blocks(
+            self.config, "cnbc-finance", [legacy, genuine])
+        self.assertEqual(
+            assembled["blocks"][0]["attempt_outcomes"],
+            ["success", "http_403"])
+
+    def test_cap_truncation_without_source_entry_surfaces(self):
+        # Cap hit before this feed's source entry exists: the
+        # block still records cap_truncated and the
+        # never-dispatched reason is cap_exceeded, so
+        # correlated_invalidity sees the cap reason.
+        reports = [{"run_id": "cap", "started_at":
+                    "2027-01-04T14:30:00Z",
+                    "reason": "cap_exceeded", "sources": []}]
+        assembled = cr.assemble_feed_blocks(
+            self.config, "cnbc-finance", reports)
+        block = assembled["blocks"][0]
+        self.assertTrue(block["cap_truncated"])
+        self.assertIn("cap_exceeded",
+                      block["never_dispatched_reasons"])
+        self.assertNotIn("missing_tick_report",
+                         block["never_dispatched_reasons"][:1])
+        table = cr.correlated_invalidity(
+            {"cnbc-finance": assembled["blocks"]})
+        reasons = table[0]["invalid_by_feed"]["cnbc-finance"]
+        self.assertIn("cap_truncated", reasons)
+
+
 if __name__ == "__main__":
     unittest.main()

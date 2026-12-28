@@ -314,7 +314,16 @@ terms reading).
   workflow supplies no config or safety state, q15 without a
   per-feed terms record refuses, and no block dispatch
   happens until Primary gives the go on a pinned schedule in
-  a reviewed config change.
+  a reviewed config change. Fix round (Data BLOCK): off-phase
+  q15 ticks carry no scheduled-attempt stamp and are excluded
+  from assembly/safety (they are not scheduled attempts);
+  every source entry stamps an explicit `attempt_outcome` at
+  the fetch site, so item-level failures on a 2xx parseable
+  fetch stay success/clean; config validation pins both
+  feeds and bounds the warm-up seed window (pre-warm-up ticks
+  are unannotated); a cap truncation before a feed's source
+  entry still surfaces as `cap_truncated`/`cap_exceeded` in
+  assembly.
 - `docs/phase3-canary-switch-runbook.md` — Phase 3 write-canary
   and switch runbook, ruled Dec 23, 2026 (item 1 after #294;
   amended Dec 23 with Primary's rulings on Data's §6 answers
