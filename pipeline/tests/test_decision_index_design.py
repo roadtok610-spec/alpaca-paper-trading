@@ -3,8 +3,8 @@
 Slice 1 (Primary slicing ruling #pipeline ts 1798214721.744649):
 these tests pin that (a) the note carries the cap ruling and the
 Data/QA audit bar (derived cache, missing != empty, disagreement
-named, kind counts preserved, q15 arithmetic 37/40/53 incl. nit
-(a)'s triage-report read, backfill and reconciliation), (b) the
+named, kind counts preserved, q15 arithmetic
+37/40/53/56 incl. nit (a)'s triage-report read, backfill and reconciliation), (b) the
 curated-index prefix appears only in the pure core, retention
 cover, and tests -- never in workflows or any write path before
 2a -- and (c) the enabled set is unchanged.
@@ -45,7 +45,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         # Amended pins (Primary ruling on #312): ID buckets,
         # report-alone scope, always-Put empty log / 2-Put
         # projection, existing-report already-complete guard,
-        # slice-4 deferrals stated as deferred-binding.
+        # #344 nit 1: the fresh-run_id ruling recorded, the
+        # superseded deferred-binding phrase removed.
         self.assertIn("1798229244.558649", self.note)
         self.assertIn("the report alone\nproves uniqueness",
                       self.note)
@@ -53,8 +54,10 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                       self.note)
         self.assertIn("valid-but-shifted = already-complete",
                       self.note)
-        self.assertIn("deferred-binding -- not implemented or\n"
-                      "proven in slice 2a", self.note)
+        self.assertIn("There is no fresh-run_id-barring rule",
+                      self.note)
+        self.assertIn("pending-counts governs", self.note)
+        self.assertNotIn("fresh-run_id-" + "barred", self.note)
 
     def test_note_carries_cap_arithmetic(self):
         # The merged wiring's finding the index exists to close.
@@ -69,6 +72,16 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         # must not survive anywhere in this context (QA item 4).
         self.assertIn("**40 Class B of\n500**", self.note)
         self.assertIn("**53 Class\nB of 500**", self.note)
+        # #344 nit 2: combined worst (one absent-log pending
+        # run + sampled worst) is 56; pending scales 2-3
+        # reads/folder, so n such runs project to 53 + 3n.
+        self.assertIn("**56 Class B of 500**", self.note)
+        self.assertIn("53 + 3n", self.note)
+        # #344 nit 3: manifest-location listing expectation
+        # against the 100/run Class A cap.
+        self.assertIn("at most 4 manifest-location listings",
+                      self.note)
+        self.assertIn("~47 Class A of 100", self.note)
         self.assertNotIn("39 Class B", self.note)
         self.assertNotIn("(39 with", self.note)
         # Backfill is one date per dispatch, never the whole window.
@@ -257,6 +270,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("decision_index.py", readme)
         self.assertIn("40 one pending worst case", readme)
         self.assertIn("53 sampled worst", readme)
+        self.assertIn("56 combined worst", readme)
+        self.assertNotIn("fresh-run_id-" + "barred", readme)
         self.assertNotIn("39 Class B", readme)
         self.assertNotIn("(39 with", readme)
 

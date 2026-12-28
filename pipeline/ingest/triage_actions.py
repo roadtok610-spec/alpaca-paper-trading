@@ -92,10 +92,13 @@ byte-identical content); valid-but-shifted partition =
 no re-scrape, so headline-decision attribution stays with
 the original run; invalid/conflicting = fail loud named. A
 new run_id cannot name the same manifest, so decisions
-cannot double-count under two runs. Fresh-run_id-barred-
-while-pending and ``decision_index_pending_expired``
-fail-loud are slice-4 dedupe behaviour, deferred-binding --
-not implemented or proven in this slice.
+cannot double-count under two runs.
+``decision_index_pending_expired`` fail-loud is slice-4
+dedupe behaviour. There is no fresh-run_id-barring rule
+(Primary ruling Dec 28, 2026, issue #344): design section 4
+pending-counts governs -- pending decisions count folder-
+by-folder and dedupe proceeds; a fresh run_id is not barred
+while a prior run is pending.
 
 Duplicate-dispatch guard (Primary ruling Dec 26, 2026,
 #curation thread ts 1798319121.941199): the triage window is

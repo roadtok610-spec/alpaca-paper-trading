@@ -56,7 +56,10 @@ Cap arithmetic (nit (a)): steady state 37 Class B of 500 at q15
 log+manifest); one pending run worst case 40 (37 + log + manifest
 + the +1 triage-report read the absent-log zero rule needs);
 sampled worst case 53 (37 + 16 triage-report reads, one per
-sampled run whose log is absent). :func:`project_class_b_reads`
+sampled run whose log is absent); combined worst case 56
+(one absent-log pending run coinciding with the sampled
+worst case, #344 nit 2; pending scales at 2-3 reads per
+folder). :func:`project_class_b_reads`
 carries the report reads explicitly so no caller tests against
 the stale pre-nit 39.
 """
@@ -1328,7 +1331,9 @@ def project_class_b_reads(*, dates=LOOKBACK_DATES,
     zero rule needs the report to prove zero headline rejects --
     one pending worst case **40**, not the stale pre-nit 39.
     Each sampled run with an absent log likewise adds its +1
-    report read -- sampled worst case 37 + 16 = **53**. Report
+    report read -- sampled worst case 37 + 16 = **53**, and
+    the combined worst case (one absent-log pending run plus
+    the sampled worst case) is 53 + 3 = **56**. Report
     reads are explicit parameters, bounded by the runs they
     belong to, so a projection cannot quietly omit or invent
     them. Listing pages are Class A and not counted here.
@@ -1370,11 +1375,14 @@ def project_class_b_reads(*, dates=LOOKBACK_DATES,
 
 
 def cap_projection_scenarios():
-    """The three pinned q15 numbers, from the projection helper.
+    """The four pinned q15 numbers, from the projection helper.
 
     37 steady / 40 one pending (worst, incl. its triage-report
     read) / 53 sampled worst (every sampled log absent, 16
-    report reads). Tests and docs pin these, never stale 39.
+    report reads) / 56 combined worst (one absent-log pending
+    run coinciding with the sampled worst case, #344 nit 2;
+    pending scales at 2-3 reads per folder). Tests and docs
+    pin these, never stale 39.
     """
     return {
         "steady_state": project_class_b_reads(
@@ -1384,6 +1392,12 @@ def cap_projection_scenarios():
             pending_absent_log_report_reads=1,
         )["total_class_b_reads"],
         "sampled_worst": project_class_b_reads(
+            sampled_absent_log_report_reads=(
+                LOOKBACK_DATES * SAMPLE_RUNS_PER_DATE),
+        )["total_class_b_reads"],
+        "combined_worst": project_class_b_reads(
+            pending_runs=1,
+            pending_absent_log_report_reads=1,
             sampled_absent_log_report_reads=(
                 LOOKBACK_DATES * SAMPLE_RUNS_PER_DATE),
         )["total_class_b_reads"],
