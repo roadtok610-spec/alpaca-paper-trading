@@ -3,9 +3,12 @@
 Implements the code side of
 ``pipeline/docs/cadence-comparison-preregistration.md`` without
 running anything: the block-schedule config defaults to no
-experiment, no caller in the ingest run loop reads it, and the
-accounting below is a pure function over block records a future
-block runner would supply. Merging this enables no variant,
+experiment, and the accounting below is a pure function over
+block records the dormant runner (cadence_runner.py, corrected
+plan Primary #pipeline ts 1798394896.202829) assembles from
+tick reports. The run loop reads a runner config only when one
+is supplied; DEFAULT_CONFIG stays None and the workflow
+supplies none, so no block runs on merge. Merging this enables no variant,
 changes no registry cadence (control phase offset stays 0), and
 dispatches no block; running blocks still needs a Primary go per
 comparison, q15 additionally needs the §3 per-feed sub-30 terms
