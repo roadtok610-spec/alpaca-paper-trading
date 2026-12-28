@@ -481,8 +481,9 @@ terms reading).
   hypotheses. Budget: max 24 scrapes, worst-case ~26 Puts
   (24 bodies + reject log + triage report) inside the 80 cap.
   Plus a read-only
-  `curated-index/triage-reports/` read-api allowlist (full
-  prefix in slice 4, no write-route widening).
+  `curated-index/` read-api allowlist (triage-reports/ from
+  slice 2a, full prefix from slice 4, no write-route
+  widening).
 - `close_actions.py` + `.github/workflows/pipeline-close.yml`
   — decision-index slice 2b close-run dispatch: Data dispatches
   explicitly (run_id + date, dispatch-only, per-date
@@ -499,9 +500,7 @@ terms reading).
   is backfill, slice 3). Re-close identical is a no-op with no
   Put; same run_id with different entries never overwrites.
   Dormant: dry-run holds no credentials, write needs
-  `CURATION_WRITES_ENABLED` (Ben gate); the dedupe read-path
-  switch (4) is a later dormant slice, and the merged R + D
-  dedupe path stands until slice 4.
+  `CURATION_WRITES_ENABLED` (Ben gate).
 - `backfill_actions.py` + `.github/workflows/pipeline-backfill.yml`
   — decision-index slice 3 backfill dispatch: one date per
   dispatch (dispatch-only, shares close's per-date concurrency
@@ -570,38 +569,39 @@ terms reading).
   threaded through `triage_actions` validation (disjoint, exact
   cover) so the completeness arithmetic stays checkable;
   incomplete/truncated enumeration fails loud pre-triage, never
-  a silently shrunk `already_curated` set. Encoding, confirmed
-  Dec 25 (Data's questions, QA's author answer): all three
-  decision kinds count — headline rejects, briefs, and
-  body-reject records; headline-reject IDs live in each run
-  folder's `rejects-headline.txt`, one read per run folder (R),
-  and `content_hash` joins from the decision run's own manifest
-  (parallel `record_ids`/`content_hashes`, lookup only, never
-  proof of curation, so a skipped tick's records resurface), one
-  manifest read per decision run (D) plus the current run's.
-  Read-count arithmetic is reserved before each request and
-  carried in the report: Class A = P listing pages (curated
-  enumeration + `manifests/<YYYYMMDD>` location pages), Class
-  B = R + D + 1 object reads (full arithmetic P + R + D + 1);
-  an unreadable log/manifest fails loud like truncated
-  enumeration. After enumeration and before log/manifest
-  reads, projected Class B reads are checked against the
-  remaining cap and fail loud named pre-triage if they do not
-  fit; the report carries the projection and the
-  already_curated breakdown by kind. A decision run folder
-  with no `rejects-headline.txt` fails loud unless its
-  manifest positively declares zero headline rejects —
-  absence vs zero is never conflated. Named cap finding, stated
-  rather than the lookback or decision kinds silently narrowed:
-  at full q15 curation the 4-date window holds 384 run folders,
-  so R + D + 1 = 769 Class B reads against the 500/run cap and
-  the dispatch fails loud pre-triage (Class A fits, ~43 of
-  100); hourly curation is 193 reads and fits, break-even ~62
-  curated runs/day — Primary ruled Dec 25, 2026 that q15
-  curation is not proposed for enablement until a per-date
-  decision index or equivalent is designed and reviewed
-  (`docs/decision-index-design.md` is that design; slice 1 pure
-  core built dormant, nothing enabled or written). Credential
+  a silently shrunk `already_curated` set. Decision-index
+  slice 4 (design note section 4) is the read path: per date,
+  no listed folders means no decisions and no index read;
+  otherwise one `curated-index/<date>.json` read attempt,
+  strict core parse, and a listing cross-check (every indexed
+  run still listed, brief/body-reject keys matching) before
+  the index triples are trusted -- disagreement fails loud
+  `decision_index_disagreement`. Young pending folders
+  (listed, unindexed, within the 2h bound from the listing's
+  earliest `last_modified`; missing age fails the whole tick
+  named) count folder-by-folder (reject log + manifest, +1
+  triage-report read when the log is absent and the zero rule
+  needs it); pending past the bound is
+  `decision_index_pending_expired`, and an absent index with
+  an old folder is `decision_index_missing` -- never a
+  fallback to unbounded folder reads, the repair is
+  close/backfill inside a Ben-authorized write window.
+  Sampled reconciliation re-reads 4 indexed runs per date
+  (deterministic probabilistic sampling, seed from date +
+  dispatch id recorded in the report, not guaranteed
+  rotation): log (or zero-rule report) + manifest by stored
+  key, compared entry-for-entry incl. brief/body-reject
+  hashes and the manifest footing. Read arithmetic reserved
+  before each request and carried in the report: Class A =
+  curated listing pages + pending manifest-location pages;
+  Class B steady state 37 of 500 at q15 (4 index + 1 current
+  manifest + sampled log/manifest), 40 one pending worst
+  case, 53 sampled worst; the projection is checked before
+  pending/sampled reads and fails loud named pre-triage. The
+  merged R + D folder-read path this replaces was 769 Class B
+  reads at full q15 against the 500/run cap (hourly curation
+  193), which is what the index exists to close; q15/recurring
+  enablement remains Ben's gate on top. Credential
   shape, Ben's final call Dec 25, 2026 via Primary (superseding
   the read-Worker / dedicated-credential shape): enumeration
   reuses the existing `R2_ACCESS_KEY_ID` /

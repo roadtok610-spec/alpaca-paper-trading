@@ -2,7 +2,7 @@
 // narrow curated-write endpoint for Data's editorial briefs.
 // Bindings: env.BUCKET (R2), env.READ_TOKEN + env.WRITE_TOKEN (secrets).
 
-const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/", "bodies/", "bodies-rejected/", "curated-index/triage-reports/"];
+const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/", "bodies/", "bodies-rejected/", "curated-index/"];
 // bodies/ holds scraped article bodies (bodies/<date>/<id>.txt).
 // Read-only, same token model as the other prefixes: Data needs
 // to list bodies/ to verify body deletion by the deletion
@@ -14,14 +14,13 @@ const ALLOWED_PREFIXES = ["raw/", "normalized/", "manifests/", "curated/", "bodi
 // bodies/ alone shows passed/briefed candidates. No write
 // route touches either body prefix; the move is the gated
 // deletion dispatch's job.
-// curated-index/triage-reports/ (decision-index slice 2a,
-// Primary slicing ruling Dec 25, 2026): read-only subprefix
-// only, so Data/QA can independently read back persisted
-// triage reports after a gated dispatch instead of trusting
-// its log. The full curated-index/ prefix (the index objects
-// themselves) is NOT allowlisted until slice 4, and no write
-// route is widened: PUT/batch/DELETE still construct keys
-// under curated/ only, so curated-index/ is unwritable here.
+// curated-index/ (decision-index slices 2a + 4, Primary
+// slicing ruling Dec 25, 2026): read-only, so Data/QA can
+// independently read back persisted triage reports and the
+// per-date index objects after a gated dispatch instead of
+// trusting its log. No write route is widened: PUT/batch/
+// DELETE still construct keys under curated/ only, so
+// curated-index/ is unwritable here.
 const MAX_CURATED_BYTES = 1024 * 1024; // 1 MiB
 const CURATED_CONTENT_TYPES = new Set([
   "application/json",

@@ -6,7 +6,8 @@ merged as #311; slice 2a (triage-report persistence) merged as
 maximize-passes amendment (triage-report/v2 + close exact-
 cover amendment, Primary #curation ts 1798301316.074459 and
 #prs ts 1798387779.071829) merged as #330; slice 3 (bounded
-backfill dispatch, section 5) is the PR carrying this update.
+backfill dispatch, section 5) merged as #340; slice 4 (dedupe
+read-path switch, section 4) is the PR carrying this update.
 Nothing here enables or writes an index outside a
 Ben-authorized curation write window.** Primary's slicing ruling (#pipeline
 ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
@@ -489,9 +490,11 @@ before any object read, matching re-run a no-op, nothing to
 derive writes nothing); running it still needs that window;
 (4) dedupe read path switches to the
 index with the §4 checks, age provenance enforced end-to-end
-against the R2-adapter listing shape pinned in slice 1. Until
-step 4 merges, the merged R + D path stands and hourly
-curation (193) remains the only cadence that fits — the switch is a reviewed PR, not a flag flip.
+against the R2-adapter listing shape pinned in slice 1 -- the
+PR carrying this update. Until step 4 merges, the merged
+R + D path stands and hourly curation (193) remains the only
+cadence that fits — the switch is a reviewed PR, not a flag
+flip.
 
 ## 6. Alternatives considered, and rulings
 
@@ -547,7 +550,17 @@ backfill dispatch (`ingest/backfill_actions.py` +
 `.github/workflows/pipeline-backfill.yml`): one date per
 dispatch, section-5 exact-cover/pre-report/young-pending/
 never-shrink rules, own caps ledger -- dormant behind the
-existing gate, no read-path change. Implementation remains
+existing gate, no read-path change. Slice 4 switches the
+dedupe dispatch (`ingest/dedupe_actions.py`) to this note's
+section-4 read path -- per-date index read + listing
+cross-check, young pending counted folder-by-folder, missing/
+expired/disagreement fail-loud named, sampled reconciliation
+seeded by date + dispatch id -- and widens the read-api
+allowlist to the full read-only `curated-index/` prefix.
+Merging slice 4 enables nothing and writes nothing; a window
+with old unindexed folders now fails loud named until
+close/backfill index them inside a Ben-authorized write
+window. Implementation remains
 sequenced PRs, each dormant, each reviewed (Data reviews, QA
 second-checks, Primary merges). Writing any index object -- close or
 backfill -- needs the same Ben-authorized curation write window as any other

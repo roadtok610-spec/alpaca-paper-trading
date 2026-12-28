@@ -1,109 +1,97 @@
-"""Pre-triage cross-tick dedupe dispatch (wiring for the core).
+"""Pre-triage cross-tick dedupe dispatch (decision-index slice 4).
 
-Primary ruling Dec 25, 2026 (#pipeline ts 1798186043.025209,
-adopting QA's author input), sequenced after Data closed the
-curation canary rerun window (cycle report #curation
-ts 1798193568.351259, ``CURATION_WRITES_ENABLED`` deleted /
-dormant verified):
+Primary slicing ruling #pipeline ts 1798214721.744649; design
+note ``pipeline/docs/decision-index-design.md`` section 4.
+This dispatch is the dedupe read-path switch: instead of the
+merged R + D folder reads (one reject log + one manifest per
+decision run -- 769 Class B reads at full q15 against the
+500/run cap), it reads the per-date decision index
+(``curated-index/<date>.json``, written by the close/backfill
+dispatches inside the existing curation gate) and cross-checks
+it against the ``curated/<date>/`` listing before trusting it.
 
-- Lookback: enumerate ``curated/<date>/`` for the current UTC
-  date partition + previous 3 UTC dates. Exact
-  ``(record_id, content_hash)`` matches only (core:
-  cross_tick_dedupe.py). Incomplete/truncated enumeration
-  fails loud pre-triage -- never a silently shrunk
-  already_curated set.
-- Read surface: this pre-triage dispatch emits the named
-  report Data consumes before headline triage -- new-ID list,
-  already_curated IDs + count, enumeration page count, and
-  the object-read breakdown below. The already_curated list
-  threads through triage_actions validation (rejects +
-  survivors + already_curated = items seen, disjoint), so
-  completeness arithmetic stays checkable end to end.
-- Credential shape: Ben's final call Dec 25, 2026 (Primary
-  #pipeline ts 1798243610.958389, superseding the read-Worker /
-  dedicated-credential shape and the same-day READ_TOKEN
-  note): enumeration reuses the existing R2 key pair already
-  on Actions (Object Read & Write on the bucket, so reads are
-  included) -- no new secret, no READ_TOKEN in Actions. The
-  containment is in code: reads run only through
-  ``writer.R2ReadOnlyStore`` (``list_page`` / ``get_object``
-  only, no put/delete method reachable, non-GET refused
-  before the transport; tests pin it). The workflow maps the
-  three existing secrets into the dedupe dispatch job only;
-  neither write-enable variable is consulted, because dedupe
-  never writes. Missing config fails closed
-  ``read_surface_unavailable`` with zero reads/writes.
-  ``--store-dir`` remains the local-fixture path.
+Per date in the 4-date lookback window (current UTC date
+partition + previous 3, exact ``(record_id, content_hash)``
+matches only, core: cross_tick_dedupe.py):
 
-Encoding (Data questions #pipeline ts 1798188373.577139, QA
-author answer ts 1798188975.025279, folded in per Data's
-#307 nit):
+- No run folders listed: no decisions for that date, no index
+  read spent; the listing itself proves emptiness.
+- Otherwise one index read attempt (counted even when absent),
+  strict core parse, and ``classify_index_date`` partitions the
+  listed folders into indexed vs pending. Every indexed run
+  must still be listed and its brief/body-reject listing keys
+  must match the index, else ``decision_index_disagreement``.
+- Pending folders (listed, not yet indexed) within the 2h age
+  bound -- age from the R2-adapter listing's earliest
+  ``last_modified``, the slice-1 provenance pin; missing/naive/
+  future age fails the whole tick named, never default-young --
+  are the named state ``decision_index_pending`` and their
+  decisions count toward dedupe: reject log + manifest read
+  per pending run (2 Class B), plus the triage-report read
+  when the log is absent and the section-3 zero rule needs
+  the report to prove zero headline rejects (absent log with
+  no report, or a report declaring rejects, is
+  ``missing_reject_log`` -- absence is never zero). An absent
+  index with only young pending folders is this same state,
+  not missing. Pending past the bound fails loud
+  ``decision_index_pending_expired`` (index present) or
+  ``decision_index_missing`` (index absent -- a missing index
+  never reads as "nothing curated yet"; the repair is the
+  backfill dispatch, never a fallback to unbounded folder
+  reads).
+- Sampled reconciliation: 4 indexed runs per date (all if
+  fewer) by deterministic probabilistic sampling (seed from
+  date + dispatch id, recorded in the report with the sampled
+  run_ids; not guaranteed rotation). Each sampled run's
+  reject log (absent only under the zero rule, +1 report
+  read) and its manifest via the stored ``manifest_key`` are
+  re-read and compared entry-for-entry against the index:
+  headline entries against the log, brief/body-reject entries
+  against the listing keys joined to manifest hashes, counts
+  by kind, and entries + already_curated_count +
+  below_pool_count + pool_undecided_count against the
+  manifest record count. Any mismatch is
+  ``decision_index_disagreement``. Pending runs are not
+  sampled; they are already read in full.
 
-- All three decision kinds count as already_curated:
-  headline rejects, briefs, and body-reject records. Headline
-  reject IDs live in each run folder's rejects-headline.txt
-  body, so enumeration reads one log per run folder that has
-  one (R reads); excluding them would re-triage the bulk of
-  every repeat window.
-- content_hash joins from the decision run's own manifest
-  (sources carry parallel record_ids + content_hashes) --
-  lookup only, never a decision source; a decision absent
-  from its run's manifest fails loud. One manifest read per
-  decision run (D reads), plus one for the current run.
-  Manifests are located by listing ``manifests/<YYYYMMDD>``
-  (the run date's compact prefix) and matching the
-  ``-<run-id>.json`` suffix exactly, so location cost is
-  bounded per date instead of listing all of manifests/.
-- Read-count arithmetic, reserved before each request on
-  the caps ledger and carried in the report: Class A =
-  P listing pages (curated enumeration pages + manifest
-  location pages); Class B = R + D + 1 object reads.
-  Unreadable log/manifest fails loud the same way truncated
-  enumeration does.
+Cap arithmetic (design section 5): steady state 37 Class B of
+500 at q15 (4 index + 1 current manifest + 4 sampled runs/date
+x 4 dates x log+manifest); one pending run worst case 40
+(incl. its triage-report read); sampled worst case 53. The
+projection (index reads already spent + pending/sampled worst
+case, report reads explicit) is checked against the remaining
+cap before any pending/sampled read and fails loud named
+``dedupe_read_cap_exceeded`` pre-triage. Class A is the
+curated listing pages plus up to one manifest-location listing
+per date with a pending run. Every listing page and object
+read reserves on this dispatch's own caps ledger before its
+request and is carried in the report.
 
-Named cap finding (QA's warning, arithmetic stated rather
-than the lookback or decision kinds silently narrowed): if
-every q15 tick were curated, the 4-date window holds
-4 x 96 = 384 run folders, so R + D + 1 = 769 Class B reads
-against the 500/run cap -- the dispatch would fail loud on
-the cap, pre-triage, with the counts in the report. Class A
-fits (~39 curated pages for ~38,800 keys at 1000/page + 4
-manifest-location pages = 43 of 100). Hourly curation
-(24 runs/day) is 193 Class B reads and fits; the break-even
-is ~62 curated runs/day. Closing the q15 gap needs a
-Primary ruling (e.g. a per-date decision index object, 4
-reads instead of R + D); it is not built or assumed here.
-
-Projection + missing-log edge (Pipeline commitment
-#pipeline ts 1798190687.945679, Data-endorsed
-ts 1798191982.411089, Primary deferral ruling on #307):
-after enumeration and before log/manifest reads, projected
-Class B reads (R + D, D at every enumerated run folder) are
-checked against the remaining cap and fail loud named
-pre-triage if they do not fit; the report carries the
-projection and the already_curated breakdown by kind. A
-decision run folder with no rejects-headline.txt fails loud
-unless its manifest positively declares zero headline
-rejects (``headline_rejects: 0``) -- absence vs zero is never
-conflated. Listing pages P reserve Class A and reads reserve
-Class B, so the full request arithmetic is P + R + D + 1.
-
-A decision folder for the current run itself, if one already
-exists (re-dispatch after triage), counts like any other:
-its decided records are already_curated, so a re-run triages
-only what was never decided instead of double-curating.
+Credential shape is unchanged (Ben's final call Dec 25, 2026,
+Primary #pipeline ts 1798243610.958389): enumeration reuses
+the existing R2 key pair already on Actions through
+``writer.R2ReadOnlyStore`` (list/get only, no put/delete
+reachable, non-GET refused before the transport); no new
+secret, neither write-enable variable consulted, dedupe never
+writes (``writes_attempted`` 0 by construction). Missing
+config fails closed ``read_surface_unavailable`` with zero
+reads/writes. ``--store-dir`` remains the local-fixture path;
+the local store presents the same adapter listing shape
+(``last_modified`` from file mtime).
 
 Duplicate-dispatch guard (Primary ruling Dec 26, 2026,
-#curation thread ts 1798319121.941199): dedupe runs the same
-window_key derivation/validation as ingest/triage (the run's
-q15 slot; an explicit window_key must match it exactly) and a
-read-only claims check for its own namespace, recorded in the
-report. It lands no claim: dedupe is read-only by Ben's final
-call above, and a duplicate dedupe writes nothing -- its
-report is deterministic for the same manifest/curated state
--- so there is no duplicate-write exposure to claim against.
-The force input is accepted and recorded for shape parity;
-it bypasses nothing here because nothing is blocked.
+#curation thread ts 1798319121.941199) is unchanged: same
+window_key derivation/validation as ingest/triage and a
+read-only claims check recorded in the report; dedupe lands
+no claim because it writes nothing.
+
+Merging this slice enables nothing by itself: no schedule, no
+writes, no variable change. It changes what a manually
+dispatched dedupe reads, so a window whose dates have old
+unindexed folders will now fail loud named
+(``decision_index_missing`` / ``..._pending_expired``) until
+close/backfill index them inside a Ben-authorized curation
+write window -- that fail-loud is the design, not a fallback.
 """
 import argparse
 import json
@@ -115,19 +103,30 @@ from .caps import (
     CapExceeded,
     CounterUnavailable,
 )
+from .close_actions import CloseActionsError, _load_manifest
+from .cross_tick_dedupe import (
+    DedupeError,
+    classify_curated_key,
+    filter_already_curated,
+    parse_headline_reject_log,
+    resolve_decision_keys,
+)
+from .decision_index import (
+    DecisionIndexError,
+    classify_index_date,
+    combine_decision_triples,
+    index_key,
+    parse_index,
+    parse_triage_report,
+    probabilistic_sample_runs,
+    triage_report_key,
+)
 from .duplicate_guard import (
     DuplicateGuardError,
     check_claims_read_only,
     derive_window_key,
     validate_window_key,
     window_key_from_run_id,
-)
-from .cross_tick_dedupe import (
-    DedupeError,
-    filter_already_curated,
-    classify_curated_key,
-    parse_headline_reject_log,
-    resolve_decision_keys,
 )
 from .headline_triage import TriageError, curated_rejects_key
 from .writer import R2StoreError, StoreObjectAbsent
@@ -171,16 +170,18 @@ def lookback_dates(date_str):
     ]
 
 
-def _list_all_counted(store, prefix, caps):
-    """(keys, pages) for every key under prefix.
+def _list_all_objects_counted(store, prefix, caps):
+    """(objects, pages) for every object under prefix.
 
     One Class A attempt reserved per page, before the request.
-    A malformed page, a key outside the prefix, a duplicate
-    key across pages, or a repeating/non-string continuation
-    token all fail loud: a listing that cannot prove
-    completeness must never be presented as complete.
+    Objects (not just keys) because pending age provenance
+    needs each folder's earliest ``last_modified``. A malformed
+    page, a key outside the prefix, a duplicate key across
+    pages, or a repeating/non-string continuation token all
+    fail loud: a listing that cannot prove completeness must
+    never be presented as complete.
     """
-    keys = []
+    objects = []
     seen_keys = set()
     seen_tokens = set()
     token = None
@@ -211,10 +212,10 @@ def _list_all_counted(store, prefix, caps):
                     "enumeration completeness cannot be proven"
                     % (prefix, obj["key"]))
             seen_keys.add(obj["key"])
-            keys.append(obj["key"])
+            objects.append(obj)
         token = page.get("continuation_token")
         if not token:
-            return keys, pages
+            return objects, pages
         if not isinstance(token, str) or token in seen_tokens:
             raise DedupeActionsError(
                 "store_listing_malformed",
@@ -223,6 +224,12 @@ def _list_all_counted(store, prefix, caps):
                 "to loop or guess completeness"
                 % (prefix, token))
         seen_tokens.add(token)
+
+
+def _list_all_counted(store, prefix, caps):
+    """(keys, pages); see _list_all_objects_counted."""
+    objects, pages = _list_all_objects_counted(store, prefix, caps)
+    return [obj["key"] for obj in objects], pages
 
 
 def _get_bytes(store, key, caps):
@@ -234,6 +241,21 @@ def _get_bytes(store, key, caps):
             "store_object_absent",
             "required object %r is absent; refusing to guess "
             "around a missing log/manifest" % (key,))
+    if not isinstance(body, (bytes, bytearray)):
+        raise DedupeActionsError(
+            "store_object_unreadable",
+            "object %r read back as %r, not bytes"
+            % (key, type(body).__name__))
+    return bytes(body)
+
+
+def _get_bytes_optional(store, key, caps):
+    """Object bytes or None when absent; Class B either way."""
+    caps.reserve(class_b=1)
+    try:
+        body = store.get_object(key)
+    except StoreObjectAbsent:
+        return None
     if not isinstance(body, (bytes, bytearray)):
         raise DedupeActionsError(
             "store_object_unreadable",
@@ -267,10 +289,12 @@ class _ManifestLocator:
     """Locate + read run manifests, counting pages and reads.
 
     Location lists ``manifests/<YYYYMMDD>`` once per date
-    (cached: the current run and decision runs on the same
-    date share the listing) and matches ``-<run-id>.json``
-    exactly -- zero or multiple matches fail loud, never a
-    guessed pick. Each manifest read is one Class B attempt.
+    (cached: the current run and pending runs on the same date
+    share the listing) and matches ``-<run-id>.json`` exactly
+    -- zero or multiple matches fail loud, never a guessed
+    pick. Sampled runs skip location: the index stores their
+    ``manifest_key``, read directly (design section 4). Each
+    manifest read is one Class B attempt.
     """
 
     def __init__(self, store, caps):
@@ -290,7 +314,7 @@ class _ManifestLocator:
         return self._listings[prefix]
 
     def load(self, date_str, run_id):
-        """(manifest_key, [(record_id, content_hash), ...]).
+        """(manifest_key, [(record_id, content_hash)], manifest).
 
         Validates the manifest is this run's, successful, filed
         under the expected date, and carries parallel
@@ -314,79 +338,221 @@ class _ManifestLocator:
                 "%d manifests end with %r (%s); refusing to "
                 "pick one" % (len(candidates), suffix,
                               ", ".join(sorted(candidates))))
-        manifest_key = candidates[0]
-        manifest = _get_json(self.store, manifest_key, self.caps)
+        return self.load_by_key(date_str, run_id, candidates[0])
+
+    def load_by_key(self, date_str, run_id, manifest_key):
+        """Same validation as load(), key already known.
+
+        The hash-join validation is close's
+        ``_load_manifest``, imported so the index
+        writers and this reader cannot drift on what a usable
+        manifest is; its named reasons are preserved.
+        """
+        try:
+            pairs, manifest = _load_manifest(
+                self.store, manifest_key, self.caps,
+                run_id=run_id, date_str=date_str)
+        except CloseActionsError as exc:
+            raise DedupeActionsError(exc.reason, exc.detail)
         self.reads += 1
-        if not isinstance(manifest, dict) \
-                or manifest.get("run_id") != run_id:
-            raise DedupeActionsError(
-                "manifest_run_id_mismatch",
-                "manifest %r does not carry run_id %r"
-                % (manifest_key, run_id))
-        if manifest.get("outcome") != "success":
-            raise DedupeActionsError(
-                "manifest_not_success",
-                "manifest %r outcome is %r; dedupe runs "
-                "against successful ingest runs only"
-                % (manifest_key, manifest.get("outcome")))
-        started = manifest.get("started_at")
-        if not isinstance(started, str) \
-                or started[:10] != date_str:
-            raise DedupeActionsError(
-                "date_run_mismatch",
-                "run %r manifest started_at %r does not match "
-                "date partition %r" % (run_id, started, date_str))
-        sources = manifest.get("sources")
-        if not isinstance(sources, list):
-            raise DedupeActionsError(
-                "manifest_hashes_missing",
-                "manifest %r has no sources list; record "
-                "hashes cannot be joined" % (manifest_key,))
-        pairs = []
-        seen = set()
-        for source in sources:
-            if not isinstance(source, dict) \
-                    or not isinstance(source.get("record_ids"),
-                                      list) \
-                    or not isinstance(source.get("content_hashes"),
-                                      list) \
-                    or len(source["record_ids"]) \
-                    != len(source["content_hashes"]):
-                raise DedupeActionsError(
-                    "manifest_hashes_missing",
-                    "manifest %r source %r does not carry "
-                    "parallel record_ids/content_hashes; exact "
-                    "(record_id, content_hash) matching cannot "
-                    "be proven from it"
-                    % (manifest_key,
-                       source.get("source")
-                       if isinstance(source, dict) else source))
-            for record_id, content_hash in zip(
-                    source["record_ids"],
-                    source["content_hashes"]):
-                if record_id in seen:
-                    raise DedupeActionsError(
-                        "manifest_record_duplicate",
-                        "manifest %r lists record_id %r twice; "
-                        "refusing an ambiguous hash join"
-                        % (manifest_key, record_id))
-                seen.add(record_id)
-                pairs.append((record_id, content_hash))
         return manifest_key, pairs, manifest
 
 
+def _enumerate_date_folders(objects, partition):
+    """Run folders for one date from its curated/ listing.
+
+    Returns {run_id: folder} where folder carries the listing
+    objects (age provenance), brief/body-reject IDs from the
+    keys, and the reject-log key or None. Layout mixing and
+    duplicate brief/body-reject records fail loud exactly as
+    the merged wiring did: an ambiguous folder is never
+    merged silently.
+    """
+    folders = {}
+    for obj in sorted(objects, key=lambda o: o["key"]):
+        key = obj["key"]
+        entry = classify_curated_key(key)
+        if entry["date"] != partition:
+            raise DedupeActionsError(
+                "store_listing_malformed",
+                "listing for curated/%s/ contains key %r filed "
+                "under %s" % (partition, key, entry["date"]))
+        folder = folders.setdefault(entry["run_id"], {
+            "run_id": entry["run_id"],
+            "objects": [],
+            "brief_ids": [],
+            "body_reject_ids": [],
+            "log_key": None,
+            "layouts": set(),
+            "record_kinds": {},
+        })
+        folder["objects"].append(obj)
+        folder["layouts"].add(entry["layout"])
+        if len(folder["layouts"]) > 1:
+            # Transition rule (layout ruling Dec 25, 2026): a
+            # flat run and a split run on the same date both
+            # enumerate, but one run folder holding both
+            # layouts is ambiguous.
+            raise DedupeActionsError(
+                "mixed_curated_layout",
+                "curated run folder %s/%s holds both flat and "
+                "accepted/rejected layout keys (e.g. %r); "
+                "refusing to merge two layouts silently"
+                % (partition, entry["run_id"], key))
+        if entry["kind"] == "headline_log":
+            if folder["log_key"] is not None:
+                raise DedupeActionsError(
+                    "duplicate_decision_record",
+                    "curated run folder %s/%s holds two headline "
+                    "reject logs (%r and %r); refusing to pick "
+                    "one" % (partition, entry["run_id"],
+                             folder["log_key"], key))
+            folder["log_key"] = key
+        else:
+            if entry["record_id"] in folder["record_kinds"]:
+                raise DedupeActionsError(
+                    "duplicate_decision_record",
+                    "article_id %r has both %s and %s decision "
+                    "records in curated run folder %s/%s; "
+                    "accepted/rejected partition is not "
+                    "disjoint, refusing to guess which decision "
+                    "stands"
+                    % (entry["record_id"],
+                       folder["record_kinds"][entry["record_id"]],
+                       entry["kind"], partition, entry["run_id"]))
+            folder["record_kinds"][entry["record_id"]] = \
+                entry["kind"]
+            folder[entry["kind"] + "_ids"].append(
+                entry["record_id"])
+    return folders
+
+
+def _headline_reject_ids(store, caps, partition, folder, counts):
+    """Headline-reject IDs for one folder, zero rule enforced.
+
+    Present log: read + parse it (1 Class B). Absent log: the
+    triage report must positively declare zero rejects
+    (empty ``reject_ids``) -- the +1 report read of design
+    section 4 nit (a); no report, or a report declaring
+    rejects whose log is missing, is ``missing_reject_log``.
+    ``counts`` is the report's object-read breakdown, updated
+    in place.
+    """
+    run_id = folder["run_id"]
+    # The log read is attempted even when the listing showed
+    # no log (design section 5 counts it: 2 reads, +1 report
+    # read when absent): the listing is a snapshot, and a log
+    # that landed after it must count, not be papered over by
+    # the zero rule. Absence is proven by the read attempt,
+    # then the report proves zero.
+    log_key = folder["log_key"]
+    if log_key is None:
+        if "split" in folder["layouts"]:
+            log_key = "curated/%s/%s/rejected/" \
+                "rejects-headline.txt" % (partition, run_id)
+        else:
+            log_key = "curated/%s/%s/rejects-headline.txt" \
+                % (partition, run_id)
+    body = _get_bytes_optional(store, log_key, caps)
+    counts["reject_logs"] += 1
+    if body is not None:
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DedupeActionsError(
+                "store_object_unreadable",
+                "object %r is not readable UTF-8 text: %s"
+                % (log_key, exc))
+        entries = parse_headline_reject_log(text, run_id=run_id)
+        return [entry["record_id"] for entry in entries]
+    report_body = _get_bytes_optional(
+        store, triage_report_key(partition, run_id), caps)
+    counts["triage_reports"] += 1
+    if report_body is None:
+        raise DedupeActionsError(
+            "missing_reject_log",
+            "curated run folder %s/%s has no "
+            "rejects-headline.txt and no triage report proving "
+            "zero headline rejects; refusing to treat a "
+            "missing log as zero rejects" % (partition, run_id))
+    report = parse_triage_report(
+        report_body, expected_date=partition,
+        expected_run_id=run_id)
+    if report["reject_ids"]:
+        raise DedupeActionsError(
+            "missing_reject_log",
+            "curated run folder %s/%s has no "
+            "rejects-headline.txt but its triage report "
+            "declares %d headline rejects; the log is missing, "
+            "not empty" % (partition, run_id,
+                           len(report["reject_ids"])))
+    return []
+
+
+def _folder_triples(store, caps, locator, partition, folder,
+                    counts, manifest_key=None):
+    """Decision triples for one folder read in full.
+
+    Headline rejects (log / zero rule) + brief/body-reject
+    listing keys, hash-joined from the run's own manifest
+    (lookup only; a decision absent from its manifest fails
+    loud). Used for pending runs (decisions count) and for
+    sampled reconciliation (compared against the index).
+    Returns (triples, manifest_pairs).
+    """
+    run_id = folder["run_id"]
+    headline_ids = _headline_reject_ids(
+        store, caps, partition, folder, counts)
+    for record_id in headline_ids:
+        if record_id in folder["record_kinds"]:
+            raise DedupeActionsError(
+                "duplicate_decision_record",
+                "article_id %r is headline-rejected and also "
+                "has a %s record in curated run folder %s/%s; "
+                "partition is not disjoint"
+                % (record_id, folder["record_kinds"][record_id],
+                   partition, run_id))
+    if manifest_key is None:
+        _key, pairs, _manifest = locator.load(partition, run_id)
+    else:
+        _key, pairs, _manifest = locator.load_by_key(
+            partition, run_id, manifest_key)
+    counts["decision_manifests"] += 1
+    decisions = (
+        [{"record_id": rid, "run_id": run_id,
+          "kind": "headline_reject"} for rid in headline_ids]
+        + [{"record_id": rid, "run_id": run_id, "kind": "brief"}
+           for rid in folder["brief_ids"]]
+        + [{"record_id": rid, "run_id": run_id,
+            "kind": "body_reject"}
+           for rid in folder["body_reject_ids"]])
+    hashes = {run_id: dict(pairs)}
+    resolved = resolve_decision_keys(decisions, hashes)
+    triples = [[record_id, content_hash, decision["kind"]]
+               for decision, (record_id, content_hash)
+               in zip(decisions, resolved)]
+    return triples, pairs
+
+
 def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
-                        window_key=None, force_window=False):
+                        window_key=None, force_window=False,
+                        now=None, dispatch_id=None):
     """One pre-triage dedupe dispatch; returns the counted report.
 
     ``store`` is the read-only protocol: ``list_page`` +
-    ``get_object`` only. This function never puts or deletes;
-    ``writes_attempted`` is 0 by construction. Order: current
-    manifest first (an invalid current run fails before any
-    curated enumeration is spent), then the 4-date curated
-    enumeration, reject-log reads, decision-manifest hash
-    joins, and the core filter. Every listing page and object
-    read reserves on ``caps`` before its request.
+    ``get_object`` only, presenting the R2-adapter listing
+    shape (``last_modified`` aware datetime per object). This
+    function never puts or deletes; ``writes_attempted`` is 0
+    by construction. Order: current manifest first (an invalid
+    current run fails before any curated enumeration is
+    spent), duplicate-guard read-only check, then per date the
+    curated listing, index read + classification, sampled-run
+    selection, the cap projection, and only then pending /
+    sampled folder reads. ``now`` is the pending-age clock
+    (default: wall clock UTC); ``dispatch_id`` seeds sampled
+    reconciliation (default: the run_id; the workflow passes
+    the Actions run id so consecutive dispatches sample
+    probabilistically, not identically).
     """
     if not callable(getattr(store, "list_page", None)) \
             or not callable(getattr(store, "get_object", None)):
@@ -401,6 +567,16 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             "invalid_window_key",
             "force_window must be a bool, got %r"
             % (force_window,))
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if not isinstance(now, datetime) or now.tzinfo is None \
+            or now.utcoffset() is None:
+        raise DedupeActionsError(
+            "invalid_now",
+            "pending-age clock must be an aware datetime, "
+            "got %r" % (now,))
+    if dispatch_id is None:
+        dispatch_id = run_id
     # Validate date + run_id shape before touching the store.
     try:
         curated_rejects_key(date_str, run_id)
@@ -410,7 +586,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     caps = caps if caps is not None else CapCounter()
     locator = _ManifestLocator(store, caps)
 
-    manifest_key, current_pairs, _current_manifest = \
+    manifest_key, current_pairs, current_manifest = \
         locator.load(date_str, run_id)
     current_reads = locator.reads
     # Duplicate-guard read-only check (see module docstring):
@@ -421,7 +597,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     derived_window = window_key_from_run_id(run_id)
     if derived_window is None:
         started_dt = datetime.strptime(
-            _current_manifest["started_at"],
+            current_manifest["started_at"],
             "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         derived_window = derive_window_key(started_dt)
     if window_key is not None and window_key != derived_window:
@@ -439,211 +615,218 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
         {"record_id": record_id, "content_hash": content_hash}
         for record_id, content_hash in current_pairs]
 
-    decisions = []
-    decision_counts = {"headline_reject": 0, "brief": 0,
-                       "body_reject": 0}
-    reject_logs = []  # (date, run_id, key)
-    run_folders = set()  # (date, run_id) with any curated key
-    log_folders = set()  # (date, run_id) with a reject log
-    folder_layouts = {}  # (date, run_id) -> {"flat"|"split"}
-    folder_record_ids = {}  # (date, run_id) -> {record_id: kind}
+    counts = {"index_objects": 0, "reject_logs": 0,
+              "decision_manifests": 0, "triage_reports": 0,
+              "current_manifest": current_reads}
     curated_pages = 0
     curated_keys = 0
+    run_folders = 0
+    date_states = []
+    pending_work = []   # (partition, folder)
+    sampled_work = []   # (partition, folder, index run)
+    triples = []
+    decision_runs = []
     for partition in dates:
-        keys, pages = _list_all_counted(
+        objects, pages = _list_all_objects_counted(
             store, CURATED_PREFIX + partition + "/", caps)
         curated_pages += pages
-        curated_keys += len(keys)
-        for key in sorted(keys):
-            entry = classify_curated_key(key)
-            folder = (partition, entry["run_id"])
-            run_folders.add(folder)
-            layouts = folder_layouts.setdefault(folder, set())
-            layouts.add(entry["layout"])
-            if len(layouts) > 1:
-                # Transition rule (layout ruling Dec 25, 2026):
-                # a flat run and a split run on the same date
-                # both enumerate, but one run folder holding
-                # both layouts is ambiguous -- which partition
-                # is authoritative cannot be guessed.
-                raise DedupeActionsError(
-                    "mixed_curated_layout",
-                    "curated run folder %s/%s holds both flat "
-                    "and accepted/rejected layout keys (e.g. "
-                    "%r); refusing to merge two layouts "
-                    "silently" % (folder[0], folder[1], key))
-            if entry["kind"] == "headline_log":
-                # rejects-headline.txt: IDs live in the body;
-                # the log itself is never an article record.
-                reject_logs.append((partition, entry["run_id"], key))
-                log_folders.add(folder)
-            else:
-                seen_ids = folder_record_ids.setdefault(folder, {})
-                if entry["record_id"] in seen_ids:
-                    raise DedupeActionsError(
-                        "duplicate_decision_record",
-                        "article_id %r has both %s and %s "
-                        "decision records in curated run folder "
-                        "%s/%s; accepted/rejected partition is "
-                        "not disjoint, refusing to guess which "
-                        "decision stands"
-                        % (entry["record_id"],
-                           seen_ids[entry["record_id"]],
-                           entry["kind"], folder[0], folder[1]))
-                seen_ids[entry["record_id"]] = entry["kind"]
-                decisions.append(entry)
-                decision_counts[entry["kind"]] += 1
+        curated_keys += len(objects)
+        folders = _enumerate_date_folders(objects, partition)
+        run_folders += len(folders)
+        if not folders:
+            # Design section 4: no folders listed, no decisions
+            # for the date, no index read spent.
+            date_states.append({
+                "date": partition, "state": "empty",
+                "index_present": False, "indexed_run_ids": [],
+                "pending_runs": [], "sampled_run_ids": [],
+                "sample_seed": None})
+            continue
+        index_body = _get_bytes_optional(
+            store, index_key(partition), caps)
+        counts["index_objects"] += 1
+        index = None
+        if index_body is not None:
+            index = parse_index(index_body,
+                                expected_date=partition)
+        classification = classify_index_date(
+            date_str=partition, index=index,
+            listed_runs=[{
+                "run_id": folder["run_id"],
+                "objects": folder["objects"],
+                "brief_ids": folder["brief_ids"],
+                "body_reject_ids": folder["body_reject_ids"],
+            } for folder in folders.values()],
+            now=now)
+        indexed_runs = {}
+        if index is not None:
+            indexed_runs = {run["run_id"]: run
+                            for run in index["runs"]}
+            for run in index["runs"]:
+                triples.extend(run["entries"])
+                decision_runs.append(
+                    {"date": partition, "run_id": run["run_id"],
+                     "state": "indexed"})
+        sample = probabilistic_sample_runs(
+            date_str=partition, dispatch_id=dispatch_id,
+            run_ids=classification["indexed_run_ids"])
+        for sampled_id in sample["sampled_run_ids"]:
+            sampled_work.append(
+                (partition, folders[sampled_id],
+                 indexed_runs[sampled_id]))
+        for pending in classification["pending_runs"]:
+            pending_work.append(
+                (partition, folders[pending["run_id"]]))
+            decision_runs.append(
+                {"date": partition, "run_id": pending["run_id"],
+                 "state": "pending"})
+        date_states.append({
+            "date": partition,
+            "state": classification["state"],
+            "index_present": classification["index_present"],
+            "indexed_run_ids":
+                classification["indexed_run_ids"],
+            "pending_runs": classification["pending_runs"],
+            "sampled_run_ids": sample["sampled_run_ids"],
+            "sample_seed": sample["seed"],
+            "age_bound_seconds":
+                classification["age_bound_seconds"],
+            "age_provenance": classification["age_provenance"],
+        })
 
-    # Projection after enumeration, before triage reads
-    # (Pipeline commitment #pipeline ts 1798190687.945679,
-    # Data-endorsed ts 1798191982.411089): R = reject-log
-    # reads, D = decision-run manifest reads (projected at
-    # every enumerated run folder, the worst case), +1
-    # current manifest already read. If the projection does
-    # not fit the remaining Class B cap, fail loud named
-    # pre-triage -- before spending the reads -- rather than
-    # narrowing the lookback or decision kinds. Listing pages
-    # P reserve Class A, reads reserve Class B; the report
-    # carries P + R + D + 1 in full.
-    projected_remaining = len(reject_logs) + len(run_folders)
-    if caps.class_b_attempts + projected_remaining \
-            > CLASS_B_PER_RUN:
+    # Cap projection before pending/sampled reads (design
+    # section 5): each such run costs log + manifest (2 Class
+    # B), plus the triage-report read when the listing showed
+    # no log (the zero rule's +1; exact from the listing, not
+    # padded). Index reads and the current manifest are
+    # already spent and counted. Fail loud named pre-triage
+    # rather than narrowing the lookback, the sample, or the
+    # pending set.
+    def _work_reads(work):
+        return sum(2 + (1 if folder["log_key"] is None else 0)
+                   for _partition, folder, *_rest in work)
+    pending_reads = _work_reads(pending_work)
+    sampled_reads = _work_reads(sampled_work)
+    projected_total = caps.class_b_attempts + pending_reads \
+        + sampled_reads
+    if projected_total > CLASS_B_PER_RUN:
         raise DedupeActionsError(
             "dedupe_read_cap_exceeded",
             "projected dedupe reads do not fit the Class B "
-            "cap: %d already reserved + R=%d reject-log reads "
-            "+ D<=%d decision-manifest reads > %d/run; "
-            "failing loud pre-triage as a named finding "
-            "(per-date decision index is the likely fix), "
-            "never silently narrowing the lookback or "
-            "decision kinds"
-            % (caps.class_b_attempts, len(reject_logs),
-               len(run_folders), CLASS_B_PER_RUN))
+            "cap: %d already reserved (current manifest + "
+            "index objects) + %d pending-run reads + %d "
+            "sampled-reconciliation reads > %d/run; failing "
+            "loud pre-triage, never silently narrowing the "
+            "lookback, sample, or pending set"
+            % (caps.class_b_attempts, pending_reads,
+               sampled_reads, CLASS_B_PER_RUN))
 
-    reject_log_reads = 0
-    for _partition, log_run_id, key in sorted(reject_logs):
-        text = _get_text(store, key, caps)
-        reject_log_reads += 1
-        entries = parse_headline_reject_log(
-            text, run_id=log_run_id)
-        seen_ids = folder_record_ids.setdefault(
-            (_partition, log_run_id), {})
-        for entry in entries:
-            if entry["record_id"] in seen_ids:
-                raise DedupeActionsError(
-                    "duplicate_decision_record",
-                    "article_id %r is headline-rejected and "
-                    "also has a %s record in curated run "
-                    "folder %s/%s; partition is not disjoint"
-                    % (entry["record_id"],
-                       seen_ids[entry["record_id"]],
-                       _partition, log_run_id))
-            seen_ids[entry["record_id"]] = "headline_reject"
-            entry["date"] = _partition
-        decisions.extend(entries)
-        decision_counts["headline_reject"] += len(entries)
+    for partition, folder in sorted(
+            pending_work,
+            key=lambda work: (work[0], work[1]["run_id"])):
+        folder_triples, _pairs = _folder_triples(
+            store, caps, locator, partition, folder, counts)
+        triples.extend(folder_triples)
 
-    decision_runs = sorted({
-        (entry["date"], entry["run_id"]) for entry in decisions})
-    run_dates = {}
-    for run_date, decision_run_id in decision_runs:
-        if decision_run_id in run_dates \
-                and run_dates[decision_run_id] != run_date:
-            raise DedupeActionsError(
-                "decision_run_ambiguous",
-                "run_id %r has curated decisions under both "
-                "%s and %s; the hash join is keyed by run and "
-                "refusing to merge two runs' hashes"
-                % (decision_run_id, run_dates[decision_run_id],
-                   run_date))
-        run_dates[decision_run_id] = run_date
-    hashes_by_run = {}
-    manifests_by_run = {}
-    for run_date, decision_run_id in decision_runs:
-        _key, pairs, decision_manifest = locator.load(
-            run_date, decision_run_id)
-        hashes_by_run[decision_run_id] = dict(pairs)
-        manifests_by_run[decision_run_id] = decision_manifest
+    for partition, folder, index_run in sorted(
+            sampled_work,
+            key=lambda work: (work[0], work[1]["run_id"])):
+        actual_triples, pairs = _folder_triples(
+            store, caps, locator, partition, folder, counts,
+            manifest_key=index_run["manifest_key"])
+        expected = sorted(
+            [list(entry) for entry in index_run["entries"]])
+        actual = sorted([list(entry)
+                         for entry in actual_triples])
+        footing = len(expected) \
+            + index_run["already_curated_count"] \
+            + index_run["below_pool_count"] \
+            + index_run["pool_undecided_count"]
+        if actual != expected or footing != len(pairs):
+            raise DecisionIndexError(
+                "decision_index_disagreement",
+                "sampled run %s/%s does not reconcile with "
+                "the index: folder entries %s vs index "
+                "entries %s; entries + already_curated_count "
+                "+ below_pool_count + pool_undecided_count "
+                "= %d vs %d manifest records"
+                % (partition, folder["run_id"], actual,
+                   expected, footing, len(pairs)))
 
-    # Missing-log edge (Pipeline ts 1798190687.945679,
-    # Data-endorsed ts 1798191982.411089): a decision run
-    # folder with no rejects-headline.txt fails loud unless
-    # its manifest positively declares zero headline rejects
-    # (headline_rejects: 0). Absence vs zero must not be
-    # conflated: a missing log silently treated as zero
-    # rejects shrinks already_curated exactly like truncated
-    # enumeration. Triage dispatches always put the log, even
-    # empty, so a folder without one is incomplete/manual.
-    for run_date, folder_run_id in sorted(run_folders):
-        if (run_date, folder_run_id) in log_folders:
-            continue
-        declared = manifests_by_run.get(folder_run_id, {}).get(
-            "headline_rejects")
-        if declared != 0 or isinstance(declared, bool):
-            raise DedupeActionsError(
-                "missing_reject_log",
-                "curated run folder %s/%s has decision records "
-                "but no rejects-headline.txt, and its manifest "
-                "does not positively declare zero headline "
-                "rejects; refusing to treat a missing log as "
-                "zero rejects" % (run_date, folder_run_id))
-    decision_manifest_reads = locator.reads - current_reads
+    combined = combine_decision_triples(None, triples)
+    filtered = filter_already_curated(
+        current_records,
+        [tuple(pair) for pair in combined["pairs"]])
 
-    prior_pairs = resolve_decision_keys(decisions, hashes_by_run)
-    filtered = filter_already_curated(current_records, prior_pairs)
-
-    # already_curated breakdown by kind (Data consumer
-    # addition, ts 1798191982.411089): unique current
+    # already_curated breakdown by kind: unique current
     # already_curated IDs per decision kind, so the
     # all-three-kinds check is arithmetic. An ID decided
-    # under two kinds in different runs counts in both, so
-    # the breakdown can sum above the already_curated total.
+    # under two kinds in different runs cannot occur -- the
+    # combined kind-conflict check above fails loud first.
     current_pair_set = set(current_pairs)
     kind_ids = {"headline_reject": set(), "brief": set(),
                 "body_reject": set()}
-    for entry in decisions:
-        pair = (entry["record_id"],
-                hashes_by_run[entry["run_id"]][entry["record_id"]])
-        if pair in current_pair_set:
-            kind_ids[entry["kind"]].add(entry["record_id"])
+    for record_id, content_hash, kind in combined["triples"]:
+        if (record_id, content_hash) in current_pair_set:
+            kind_ids[kind].add(record_id)
     already_curated_by_kind = {
         kind: len(ids) for kind, ids in kind_ids.items()}
 
     pages_total = curated_pages + locator.listing_pages
-    reads_total = reject_log_reads + decision_manifest_reads \
-        + current_reads
+    reads_total = counts["index_objects"] \
+        + counts["reject_logs"] + counts["decision_manifests"] \
+        + counts["triage_reports"] + counts["current_manifest"]
+    decision_runs.sort(
+        key=lambda run: (run["date"], run["run_id"]))
     report = {
         "outcome": "success",
         "run_id": run_id,
         "date": date_str,
+        "dispatch_id": str(dispatch_id),
         "manifest_key": manifest_key,
         "lookback_dates": dates,
-        "decision_runs": [
-            {"date": run_date, "run_id": decision_run_id}
-            for run_date, decision_run_id in decision_runs],
-        "decision_counts": decision_counts,
+        "decision_runs": decision_runs,
+        "decision_counts": combined["counts_by_kind"],
         "already_curated_by_kind": already_curated_by_kind,
+        "decision_index": {
+            "dates": date_states,
+            "pending_runs": [
+                {"date": partition, "run_id": folder["run_id"]}
+                for partition, folder in sorted(
+                    pending_work,
+                    key=lambda work: (work[0],
+                                      work[1]["run_id"]))],
+            "sampled_runs": [
+                {"date": partition, "run_id": folder["run_id"]}
+                for partition, folder, _run in sorted(
+                    sampled_work,
+                    key=lambda work: (work[0],
+                                      work[1]["run_id"]))],
+            "duplicate_pairs_collapsed":
+                combined["duplicate_pairs_collapsed"],
+        },
         "projection": {
-            "listing_pages_p": curated_pages
-            + locator.listing_pages,
-            "reject_log_reads_r": reject_log_reads,
-            "decision_manifest_reads_d":
-                decision_manifest_reads,
+            "listing_pages_p": pages_total,
+            "index_reads": counts["index_objects"],
+            "pending_reads": pending_reads,
+            "sampled_reconciliation_reads": sampled_reads,
             "current_manifest_reads": current_reads,
-            "projected_class_b_reads": reads_total,
+            "projected_class_b_reads": projected_total,
             "class_b_cap": CLASS_B_PER_RUN,
         },
         "enumeration": {
             "curated_pages": curated_pages,
             "curated_keys": curated_keys,
-            "run_folders": len(run_folders),
+            "run_folders": run_folders,
             "manifest_listing_pages": locator.listing_pages,
             "pages_total": pages_total,
         },
         "object_reads": {
-            "reject_logs": reject_log_reads,
-            "decision_manifests": decision_manifest_reads,
-            "current_manifest": current_reads,
+            "index_objects": counts["index_objects"],
+            "reject_logs": counts["reject_logs"],
+            "decision_manifests": counts["decision_manifests"],
+            "triage_reports": counts["triage_reports"],
+            "current_manifest": counts["current_manifest"],
             "total": reads_total,
         },
         "window_key": window_key,
@@ -658,7 +841,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Pre-triage cross-tick dedupe dispatch "
-                    "(read-only, dormant).")
+                    "(read-only, decision-index slice 4).")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--date", required=True,
                         help="Current run date YYYY-MM-DD (UTC).")
@@ -673,6 +856,10 @@ def main(argv=None):
                         help="Recorded for guard-shape parity; "
                              "dedupe is read-only and blocks "
                              "nothing.")
+    parser.add_argument("--dispatch-id", default=None,
+                        help="Sampled-reconciliation seed input; "
+                             "the workflow passes the Actions "
+                             "run id. Defaults to the run_id.")
     parser.add_argument("--report", default=None)
     args = parser.parse_args(argv)
 
@@ -697,7 +884,8 @@ def main(argv=None):
                     LocalDirectoryStore(args.store_dir),
                     run_id=args.run_id, date_str=args.date,
                     window_key=args.window_key or None,
-                    force_window=args.force_window)
+                    force_window=args.force_window,
+                    dispatch_id=args.dispatch_id or None)
             except TriageActionsError as exc:
                 raise DedupeActionsError(exc.reason, exc.detail)
             return emit(report, 0)
@@ -718,10 +906,11 @@ def main(argv=None):
         report = run_dedupe_dispatch(
             store, run_id=args.run_id, date_str=args.date,
             window_key=args.window_key or None,
-            force_window=args.force_window)
+            force_window=args.force_window,
+            dispatch_id=args.dispatch_id or None)
         return emit(report, 0)
     except (DedupeError, TriageError, DedupeActionsError,
-            DuplicateGuardError,
+            DecisionIndexError, DuplicateGuardError,
             R2StoreError, CapExceeded, CounterUnavailable) as exc:
         return emit({
             "outcome": "failed",

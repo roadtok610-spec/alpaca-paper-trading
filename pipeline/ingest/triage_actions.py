@@ -263,7 +263,27 @@ class LocalDirectoryStore:
                 if continuation_token in keys else len(keys)
         page = keys[start:start + LOCAL_LIST_PAGE_KEYS]
         token = page[-1] if start + len(page) < len(keys) else None
-        return {"objects": [{"key": k} for k in page],
+        # R2-adapter listing shape (decision-index slice 4):
+        # last_modified is an aware datetime, here the file
+        # mtime, so pending-age provenance works identically
+        # against local fixtures and the real listing.
+        objects = []
+        for k in page:
+            try:
+                # lstat, not _path: listing must not validate
+                # (or follow) keys -- a symlinked body escaping
+                # the root is the deletion dispatch's named
+                # failure at delete time, not a listing error.
+                modified = datetime.fromtimestamp(
+                    os.lstat(os.path.join(self.root, k)).st_mtime,
+                    tz=timezone.utc)
+            except OSError:
+                modified = None
+            obj = {"key": k}
+            if modified is not None:
+                obj["last_modified"] = modified
+            objects.append(obj)
+        return {"objects": objects,
                 "continuation_token": token}
 
     def put_object(self, key, body):
