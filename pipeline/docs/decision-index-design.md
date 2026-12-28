@@ -5,7 +5,8 @@ merged as #311; slice 2a (triage-report persistence) merged as
 #312; slice 2b (close-run dispatch) merged as #329;
 maximize-passes amendment (triage-report/v2 + close exact-
 cover amendment, Primary #curation ts 1798301316.074459 and
-#prs ts 1798387779.071829) is the PR carrying this update.
+#prs ts 1798387779.071829) merged as #330; slice 3 (bounded
+backfill dispatch, section 5) is the PR carrying this update.
 Nothing here enables or writes an index outside a
 Ben-authorized curation write window.** Primary's slicing ruling (#pipeline
 ts 1798214721.744649, adopting Data ts 1798213561.825079 and QA
@@ -477,7 +478,16 @@ allowlist amendment, no write-route widening) -- merged #312;
 merged #329; maximize-passes triage-report/v2 + close
 exact-cover amendment -- the PR carrying this update;
 (3) backfill for the dates then in the window, under a bounded
-Ben-authorized write window; (4) dedupe read path switches to the
+Ben-authorized write window -- the dispatch is built dormant
+(`ingest/backfill_actions.py` +
+`.github/workflows/pipeline-backfill.yml`, sharing close's
+per-date concurrency group; young pending folders excluded and
+named unread, indexed runs re-derived and compared so the
+existing index is never shrunk, a triage report without its
+folder fails loud, projection 1 + 3/folder refused over cap
+before any object read, matching re-run a no-op, nothing to
+derive writes nothing); running it still needs that window;
+(4) dedupe read path switches to the
 index with the §4 checks, age provenance enforced end-to-end
 against the R2-adapter listing shape pinned in slice 1. Until
 step 4 merges, the merged R + D path stands and hourly
@@ -532,7 +542,12 @@ dispatch (`ingest/close_actions.py` +
 dispatch, four-bucket exact cover, absent-log zero rule,
 first-close absent-index rule, idempotent single-Put update,
 own caps ledger, per-date concurrency group -- dormant behind
-the existing gate, no read-path change. Implementation remains
+the existing gate, no read-path change. Slice 3 adds the
+backfill dispatch (`ingest/backfill_actions.py` +
+`.github/workflows/pipeline-backfill.yml`): one date per
+dispatch, section-5 exact-cover/pre-report/young-pending/
+never-shrink rules, own caps ledger -- dormant behind the
+existing gate, no read-path change. Implementation remains
 sequenced PRs, each dormant, each reviewed (Data reviews, QA
 second-checks, Primary merges). Writing any index object -- close or
 backfill -- needs the same Ben-authorized curation write window as any other
