@@ -57,14 +57,23 @@ matches only, core: cross_tick_dedupe.py):
 Cap arithmetic (design section 5): steady state 37 Class B of
 500 at q15 (4 index + 1 current manifest + 4 sampled runs/date
 x 4 dates x log+manifest); one pending run worst case 40
-(incl. its triage-report read); sampled worst case 53. The
+(incl. its triage-report read); sampled worst case 53;
+combined worst case 56 (one absent-log pending run
+coinciding with the sampled worst case; pending scales at
+2-3 reads per folder, so n absent-log pending runs project
+to 53 + 3n against the sampled worst case). The
 projection (index reads already spent + pending/sampled worst
 case, report reads explicit) is checked against the remaining
 cap before any pending/sampled read and fails loud named
 ``dedupe_read_cap_exceeded`` pre-triage. Class A is the
-curated listing pages plus up to one manifest-location listing
-per date with a pending run. Every listing page and object
-read reserves on this dispatch's own caps ledger before its
+curated listing pages (~43 at q15) plus manifest-location
+listing pages: the locator lists ``manifests/<YYYYMMDD>``
+once per date and caches it (the current run and pending
+runs on the same date share it), so the 4-date window
+spends at most 4 such listings, expected 1 page each at
+q15 (96 ingest manifests per date against the 1,000-key
+list page) -- ~47 Class A of 100 expected in total.
+Every listing page and object read reserves on this dispatch's own caps ledger before its
 request and is carried in the report.
 
 Credential shape is unchanged (Ben's final call Dec 25, 2026,

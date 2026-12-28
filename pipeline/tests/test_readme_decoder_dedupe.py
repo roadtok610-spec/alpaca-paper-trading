@@ -14,7 +14,7 @@ robots check, the counted failure reasons, pacing/backoff,
 bodies/ in the read-API prefix list, and the ruled dedupe
 lookback / read-only credential shape / sequencing, and
 the Dec 25 encoding answers and the slice-4 read path
-(index + pending + sampled reconciliation, 37/40/53).
+(index + pending + sampled reconciliation, 37/40/53/56).
 """
 import os
 import re
@@ -119,6 +119,13 @@ class ReadmeDedupeWiringRulingTestCase(_ReadmeCase):
         self.assertInReadme("37 of 500 at q15")
         self.assertInReadme("40 one pending worst case")
         self.assertInReadme("53 sampled worst")
+        # #344: combined worst + Class A expectation stated,
+        # superseded barred phrase gone (all three locations
+        # grep-swept; triage docstring pinned by the same
+        # sweep in review, README pinned here).
+        self.assertInReadme("56 combined worst")
+        self.assertInReadme("~47 of 100")
+        self.assertNotIn("fresh-run_id-" + "barred", self.readme)
         # The R + D path it replaces, named with its cap
         # finding, not silently narrowed away.
         self.assertInReadme("769 Class B reads at full q15 "

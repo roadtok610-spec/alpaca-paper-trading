@@ -72,10 +72,14 @@ even when absent): identical partition = repair proceeds
 order); valid-but-shifted = already-complete, no overwrite
 of log or report, no re-scrape, attribution stays with the
 original run; invalid/conflicting fails loud named.
-Fresh-run_id-barred-while-pending and
-`decision_index_pending_expired` fail-loud are slice-4
-dedupe behaviour, deferred-binding -- not implemented or
-proven in slice 2a.
+`decision_index_pending_expired` fail-loud is slice-4 dedupe
+behaviour. There is no fresh-run_id-barring rule (Primary
+ruling Dec 28, 2026, issue #344, superseding the earlier
+deferred-binding phrase): §4 pending-counts governs --
+pending decisions count folder-by-folder and dedupe
+proceeds; a fresh run_id is not barred while a prior run
+is pending, and no barring behaviour is to be invented
+under that name without a new ruling.
 
 ## The problem, in the merged arithmetic
 
@@ -423,13 +427,30 @@ steady state while Data is mid-cycle -- is **40 Class B of
 (`project_class_b_reads` in the core; the pre-nit figure is
 stale and must not be tested against). The sampled worst case,
 every sampled log absent, is 37 + 16 report reads = **53 Class
-B of 500**. The existing projection check fails loud pre-triage
+B of 500**. The combined worst case -- one absent-log pending
+run coinciding with the sampled worst case -- is 53 + 3 =
+**56 Class B of 500** (#344 nit 2, pinned as `combined_worst`
+in the core's `cap_projection_scenarios`); pending scales at
+2-3 reads per folder (log + manifest, +1 report read when the
+log is absent), so n absent-log pending runs against the
+sampled worst case project to 53 + 3n. The existing
+projection check fails loud pre-triage
 if pending accumulation
 ever threatened the cap (the §4 age bound makes that a named
 operational failure long before it is a cap failure). Class A is
-P ≈ 43 listing pages of 100, plus up to 4 manifest-location pages
-for pending runs' manifests. The margin (~460 Class B at one
-pending worst case, ~447 sampled worst) is the
+P ≈ 43 curated listing pages, plus manifest-location listing
+pages (#344 nit 3): the locator lists `manifests/<YYYYMMDD>`
+once per date and caches it (the current run and pending runs
+on the same date share the listing), so a 4-date window spends
+at most 4 manifest-location listings, expected 1 page each at
+q15 (96 ingest manifests per date against the 1,000-key list
+page) -- at most 4 pages expected, ~47 Class A of 100 in
+total. Every page reserves against the 100/run Class A cap
+before its request, so a date whose manifests outgrow one
+page counts its extra pages on the same ledger and fails
+loud on the cap rather than listing unbounded. The margin
+(~460 Class B at one pending worst case, ~447 sampled worst,
+~444 combined worst) is the
 point: the lookback could double to 8 dates or the reconciliation
 sample could grow several-fold without approaching the cap, so
 the next cadence or audit decision is a policy call, not another

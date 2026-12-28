@@ -355,7 +355,8 @@ terms reading).
   (deterministic probabilistic sampling, seed from date +
   dispatch id, not guaranteed rotation), 37 Class B steady
   state at q15 (40 one pending worst case incl. the +1
-  triage-report read, 53 sampled worst), backfill one date per
+  triage-report read, 53 sampled worst, 56 combined worst
+  with one absent-log pending run), backfill one date per
   dispatch. Slice 1 (pure core, below) is built dormant;
   nothing is enabled or written, and the read-credential
   choice plus any q15/recurring enablement remain Ben's.
@@ -436,7 +437,8 @@ terms reading).
   listing `last_modified` (missing age = named fail of the whole
   dedupe tick, never default-young), deterministic probabilistic
   sampling (seed + sampled run_ids for the dispatch report),
-  and cap projection pinning 37/40/53. No R2/workflow imports,
+  and cap projection pinning 37/40/53/56. No R2/workflow
+  imports,
   no writer in the core. Slice 2a adds the strict
   triage-report schema (now `triage-report/v2`, maximize-
   passes: ranked pool order = rank verbatim incl. declared
@@ -462,9 +464,12 @@ terms reading).
   regardless of submitted ID order; valid-but-shifted =
   `already_complete`, no overwrite of log or report, no
   re-scrape; invalid/conflicting fails loud named.
-  Fresh-run_id-barred-while-pending and
-  `decision_index_pending_expired` fail-loud are slice-4
-  dedupe behaviour, deferred-binding, not proven here.
+  `decision_index_pending_expired` fail-loud is slice-4
+  dedupe behaviour. There is no fresh-run_id-barring rule
+  (Primary ruling Dec 28, 2026, issue #344): §4 pending-
+  counts governs -- pending decisions count folder-by-folder
+  and dedupe proceeds; a fresh run_id is not barred while a
+  prior run is pending.
   Maximize-passes close amendment: the exact cover is
   headline rejects + briefs + body rejects + already_curated
   + below-pool + pool-undecided = manifest, ID-level, brief/
@@ -593,10 +598,15 @@ terms reading).
   key, compared entry-for-entry incl. brief/body-reject
   hashes and the manifest footing. Read arithmetic reserved
   before each request and carried in the report: Class A =
-  curated listing pages + pending manifest-location pages;
+  curated listing pages (~43 at q15) + manifest-location
+  pages (locator lists `manifests/<YYYYMMDD>` once per date,
+  cached, at most 4 listings in the window, expected 1 page
+  each at q15 -- ~47 of 100 total);
   Class B steady state 37 of 500 at q15 (4 index + 1 current
   manifest + sampled log/manifest), 40 one pending worst
-  case, 53 sampled worst; the projection is checked before
+  case, 53 sampled worst, 56 combined worst (one absent-log
+  pending run coinciding; pending scales 2-3 reads/folder);
+  the projection is checked before
   pending/sampled reads and fails loud named pre-triage. The
   merged R + D folder-read path this replaces was 769 Class B
   reads at full q15 against the 500/run cap (hourly curation

@@ -7,8 +7,8 @@ kind conflict on the combined index+pending set, pending/missing/
 disagreement classification, 2h bound, missing last_modified as a
 named whole-tick fail against the R2-adapter listing contract,
 deterministic probabilistic sampling (seed recorded, not
-guaranteed rotation), cap numbers 37/40/53 incl. nit (a)'s +1
-triage-report read, and KEPT_LONG_PREFIXES cover before any
+guaranteed rotation), cap numbers 37/40/53/56 incl. nit
+(a)'s +1 triage-report read, and KEPT_LONG_PREFIXES cover before any
 gated write under curated-index/ (2a).
 """
 import ast
@@ -413,11 +413,14 @@ class SamplingTestCase(unittest.TestCase):
 
 
 class CapProjectionTestCase(unittest.TestCase):
-    def test_pinned_numbers_37_40_53(self):
+    def test_pinned_numbers_37_40_53_56(self):
         self.assertEqual(cap_projection_scenarios(), {
             "steady_state": 37,
             "one_pending_worst": 40,
             "sampled_worst": 53,
+            # #344 nit 2: one absent-log pending run coinciding
+            # with the sampled worst case.
+            "combined_worst": 56,
         })
         steady = project_class_b_reads()
         self.assertEqual(steady["index_reads"], 4)
@@ -432,6 +435,11 @@ class CapProjectionTestCase(unittest.TestCase):
         sampled_worst = project_class_b_reads(
             sampled_absent_log_report_reads=16)
         self.assertEqual(sampled_worst["total_class_b_reads"], 53)
+        combined_worst = project_class_b_reads(
+            pending_runs=1, pending_absent_log_report_reads=1,
+            sampled_absent_log_report_reads=16)
+        self.assertEqual(
+            combined_worst["total_class_b_reads"], 56)
 
     def test_report_reads_bounded_by_their_runs(self):
         with self.assertRaises(DecisionIndexError):
