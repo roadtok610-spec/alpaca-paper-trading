@@ -188,20 +188,22 @@
       "terms_status": "verified"
     },
     {
-      "enabled": false,
+      "cadence_mode": "tick-phase",
+      "phase_offset_minutes": 0,
+      "enabled": true,
       "family": "marketwatch",
       "feed_url": "https://feeds.content.dowjones.io/public/rss/mw_topstories",
       "host": "feeds.content.dowjones.io",
       "id": "marketwatch-top-stories",
       "kind": "rss",
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 6a, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Top Stories is the candidate; the older MarketPulse/real-time-headlines feeds are reported stale since mid-2025, so they are not registered. Approved cadence q60 (feed ttl=60, Data packet; Ben order Dec 26, 2026: MarketWatch after CNBC/Benzinga) -- interval pinned at 60 while disabled so a later flip cannot poll faster.",
+      "notes": "Enabled Dec 28, 2026 shadow-first q60 (Ben source-expansion order Dec 26, 2026 via Primary #pipeline ts 1798299938.826369: CNBC/Benzinga q30, then MarketWatch q60, extra Google queries last; sequencing after the cadence runner and the Dec 27 design notes, #335-#337 merged). Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include outlet records until Ben/Primary explicitly accept storing them (same explicit-acceptance shape as Google News). Feed existence evidence Dec 28: Top Stories at feeds.content.dowjones.io/public/rss/mw_topstories is live in current fetched-feed listings (10 items, all new within 24h when fetched Dec 24, 2026; newest item Dec 28, 2026 in a same-day feed listing); the older MarketPulse/real-time-headlines feeds stopped in mid-2025 and stay unregistered. Host tolerance from the Actions runner is what this shadow measures -- failures/throttles are counted (throttled_skip / fetch_failed), never silent, and a denied host is a shadow finding to report, not to circumvent. Terms reading recorded for review: Dow Jones terms (effective Nov 4, 2026) make the services individual, personal and non-commercial use only, RSS content included, and bar using downloaded/printed/stored articles to develop or operate an automated trading system or for text/data mining -- this paper project stores nothing from this feed in shadow (dry-run reports only) and any storage or trading-input use needs the same explicit Ben/Primary acceptance as other outlet records; Data/Primary BLOCK if their packet reading differs. Cadence q60 tick-phase: polls only in the :00 tick window (cadence.py), at most once per 60 minutes (feed ttl=60, Data packet), no cross-run state needed; registry validation rejects a faster interval. Statistical-only: a quiet feed means volume looked normal, not that nothing was missed.",
       "outlet_name": "MarketWatch",
       "outlet_url": "https://www.marketwatch.com/",
       "poll_interval_minutes": 60,
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
-      "terms_status": "pending-verification"
+      "terms_status": "verified"
     },
     {
       "cadence_mode": "tick-phase",

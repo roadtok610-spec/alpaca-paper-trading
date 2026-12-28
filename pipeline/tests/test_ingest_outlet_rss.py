@@ -1,7 +1,8 @@
 """Tests for outlet RSS (plan Phases 6a/6b, protocol 1-3).
 
 CNBC + Benzinga enabled Dec 26, 2026 shadow-first q30 tick-phase
-(Ben source-expansion ruling via Primary); MarketWatch / Nasdaq /
+and MarketWatch enabled Dec 28, 2026 shadow-first q60 tick-phase
+(Ben source-expansion ruling via Primary); Nasdaq /
 Investing.com / Seeking Alpha stay registered DISABLED. Yahoo Finance and Zacks
 (also 6b in the plan) are deliberately NOT registered: Yahoo's feed
 is per-ticker and reported retired (404, Nov 2026), and no clear
@@ -72,16 +73,20 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.outlets = [s for s in self.registry["sources"]
                         if s["family"] in OUTLET_FAMILIES]
 
-    def test_outlets_registered_cnbc_benzinga_enabled_q30(self):
+    def test_outlets_registered_cnbc_benzinga_q30_marketwatch_q60(self):
         self.assertEqual(sorted(s["id"] for s in self.outlets),
                          sorted(EXPECTED))
         for source in self.outlets:
             family, host, url = EXPECTED[source["id"]]
             live = source["id"] in ("cnbc-finance",
+                                    "marketwatch-top-stories",
                                     "benzinga-top-stories")
             self.assertEqual(source["enabled"], live, source["id"])
             if live:
-                self.assertEqual(source["poll_interval_minutes"], 30)
+                self.assertEqual(
+                    source["poll_interval_minutes"],
+                    60 if source["id"] == "marketwatch-top-stories"
+                    else 30, source["id"])
                 self.assertEqual(source["cadence_mode"],
                                  "tick-phase")
             self.assertEqual(source["family"], family)
@@ -97,11 +102,13 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
-        # EDGAR Dec 25 + CNBC/Benzinga Dec 26, shadow-first.
+        # EDGAR Dec 25 + CNBC/Benzinga Dec 26 + MarketWatch
+        # Dec 28, shadow-first.
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
+                          "marketwatch-top-stories",
                           "benzinga-top-stories"])
 
     def test_enabling_without_terms_verification_rejected(self):

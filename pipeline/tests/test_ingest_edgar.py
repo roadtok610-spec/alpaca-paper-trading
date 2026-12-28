@@ -72,6 +72,7 @@ class EdgarRegistryTestCase(unittest.TestCase):
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
+                          "marketwatch-top-stories",
                           "benzinga-top-stories"])
 
     def test_edgar_feed_url(self):
@@ -302,9 +303,10 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
                      "ALPACA_NEWS_API_SECRET_KEY": "test-secret"})
         self.assertEqual(report["outcome"], "success")
         # Google + EDGAR x2 + Alpaca News (q15 shadow) +
-        # CNBC/Benzinga (q30 tick-phase, NOW is in-window;
-        # fixture RSS serves the outlets too).
-        self.assertEqual(len(transport.urls), 6)
+        # CNBC/Benzinga (q30 tick-phase) + MarketWatch (q60
+        # tick-phase; NOW 03:04 UTC is in both windows, fixture
+        # RSS serves the outlets too).
+        self.assertEqual(len(transport.urls), 7)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 14)
         self.assertLessEqual(sleeps[0], 15)

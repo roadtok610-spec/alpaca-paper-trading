@@ -235,6 +235,7 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
+                          "marketwatch-top-stories",
                           "benzinga-top-stories"])
 
     def test_readme_links_the_note_and_numbers(self):

@@ -188,15 +188,20 @@ terms reading).
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
-  Dec 26, 2026 shadow-first at q30** (Ben source-expansion ruling
-  via Primary; scheduled ticks dry-run, writes Ben-gated, no write
-  dispatch may include outlet records until storing them is
-  explicitly accepted). Slow outlets poll tick-phase
-  (`cadence.py`): only in the first tick window of each interval
-  (q30 = :00/:30 ticks), at most once per interval with no
+  Dec 26, 2026 shadow-first at q30** and MarketWatch Top Stories
+  **enabled Dec 28, 2026 shadow-first at q60** (Ben
+  source-expansion ruling via Primary; scheduled ticks dry-run,
+  writes Ben-gated, no write dispatch may include outlet records
+  until storing them is explicitly accepted -- Dow Jones terms
+  are personal/non-commercial and bar automated-trading or
+  text-mining use of stored articles, so MarketWatch storage or
+  trading-input use needs that explicit acceptance first). Slow
+  outlets poll tick-phase (`cadence.py`): only in the first tick
+  window of each interval (q30 = :00/:30 ticks, q60 = :00 tick;
+  MarketWatch feed ttl=60), at most once per interval with no
   cross-run state; quota/auth sources keep fail-closed cadence
-  state. MarketWatch Top Stories (q60 pinned, ttl=60), Nasdaq
-  Original, Investing.com Stock Market News, and Seeking Alpha
+  state. Nasdaq Original, Investing.com Stock Market News, and
+  Seeking Alpha
   Market Currents stay registered **disabled**, each its own family
   (record_id is outlet-level) with an explicit registry `feed_url`
   (https, host must match the declared rate-limit host, no
@@ -817,8 +822,10 @@ terms reading).
   `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
   (enabled Dec 25, 2026, shadow-first) plus Alpaca News (enabled
   Dec 26, 2026, q15 shadow) plus CNBC Finance and Benzinga
-  (enabled Dec 26, 2026, q30 tick-phase shadow) are enabled; the
-  other four outlet feeds stay registered-disabled.
+  (enabled Dec 26, 2026, q30 tick-phase shadow) plus MarketWatch
+  Top Stories (enabled Dec 28, 2026, q60 tick-phase shadow) are
+  enabled; the other three outlet feeds stay
+  registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version
