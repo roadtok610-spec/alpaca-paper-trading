@@ -20,7 +20,13 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
-from pipeline.ingest.edgar import apply_lookback, parse_atom  # noqa: E402
+from pipeline.ingest.edgar import (  # noqa: E402
+    apply_lookback,
+    canonical_form_type,
+    form_matches,
+    parse_atom,
+    parse_entry_title,
+)
 from pipeline.ingest.registry import (  # noqa: E402
     RegistryError,
     enabled_sources,
@@ -150,6 +156,19 @@ class EdgarRegistryTestCase(unittest.TestCase):
                 del source["form_type"]
         with self.assertRaises(RegistryError):
             validate_registry(bad)
+
+    def test_edgar_form_type_pinned_allowlist(self):
+        # Dec 29, 2026 parser slice: only the pinned forms may
+        # register. Legacy/typo labels, amendments as their own
+        # source, and Schedule 13G (out of scope) must not
+        # validate; the pinned Form 4 / Schedule 13D labels do
+        # (validating registers/enables nothing by itself).
+        for form in ("SC 13D", "13D", "SCHEDULE 13D/A", "4/A",
+                     "SCHEDULE 13G", "8-k", "10-K"):
+            with self.assertRaises(RegistryError, msg=form):
+                validate_registry(self._mutated(form_type=form))
+        for form in ("8-K", "6-K", "4", "SCHEDULE 13D"):
+            validate_registry(self._mutated(form_type=form))
 
 
 class ParseAtomTestCase(unittest.TestCase):
@@ -372,6 +391,152 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
             "USER_AGENT_CONTACT: "
             "${{ secrets.USER_AGENT_CONTACT }}", text)
         self.assertNotIn("vars.USER_AGENT_CONTACT", text)
+
+
+def _atom(entries):
+    """Synthetic Atom feed from (title, category_term, accession)
+    triples; category_term None omits the category element."""
+    body = []
+    for title, term, accession in entries:
+        category = ('<category label="form type" term="%s"/>' % term
+                    if term else "")
+        body.append(
+            "<entry><title>%s</title>"
+            '<link rel="alternate" href="https://www.sec.gov/'
+            'Archives/edgar/data/1/%s/%s-index.htm"/>'
+            "<summary>Filed: 2026-12-29 AccNo: %s</summary>"
+            "<updated>2026-12-29T10:00:00-05:00</updated>%s"
+            "<id>urn:tag:sec.gov,2008:accession-number=%s</id>"
+            "</entry>" % (title, accession.replace("-", ""),
+                          accession, accession, category,
+                          accession))
+    return ('<feed xmlns="http://www.w3.org/2005/Atom">'
+            + "".join(body) + "</feed>").encode()
+
+
+class FormPinningTestCase(unittest.TestCase):
+    """Dec 29, 2026 QA parser slice (Tier-1 Form 4/13D verdict):
+    exact-form re-filter against SEC prefix-match spill, counted
+    filtered_form_mismatch, multi-word/role title parsing. No
+    source is registered by these tests; fixtures are synthetic
+    and no live SEC fetch is made."""
+
+    def test_canonical_and_form_matches(self):
+        self.assertEqual(canonical_form_type(" sc  13d/a "),
+                         "SCHEDULE 13D/A")
+        self.assertEqual(canonical_form_type("8-k"), "8-K")
+        # Exact + own amendment pass, for every pinned form.
+        for expected, actual in (("8-K", "8-K"), ("8-K", "8-K/A"),
+                                 ("4", "4"), ("4", "4/A"),
+                                 ("SCHEDULE 13D", "SCHEDULE 13D"),
+                                 ("SCHEDULE 13D", "SC 13D/A")):
+            self.assertTrue(form_matches(expected, actual),
+                            (expected, actual))
+        # Prefix spill and out-of-scope forms never pass.
+        for expected, actual in (("4", "424B2"), ("4", "425"),
+                                 ("4", "40-APP"), ("4", "3"),
+                                 ("SCHEDULE 13D", "SCHEDULE 13G"),
+                                 ("SCHEDULE 13D", "SCHEDULE 13G/A"),
+                                 ("8-K", "8-K12B"),
+                                 ("SCHEDULE 13D/A", "SCHEDULE 13D"),
+                                 ("4", ""), ("", "4")):
+            self.assertFalse(form_matches(expected, actual),
+                             (expected, actual))
+
+    def test_parse_entry_title_roles_and_multiword_forms(self):
+        self.assertEqual(
+            parse_entry_title(
+                "SCHEDULE 13D/A - ACME CORP (0000000001) (Subject)"),
+            {"form_type": "SCHEDULE 13D/A", "name": "ACME CORP",
+             "cik": "0000000001", "role": "Subject"})
+        self.assertEqual(
+            parse_entry_title(
+                "4 - DOE JANE (0000000002) (Reporting)")["name"],
+            "DOE JANE")
+        # A name containing " - " keeps everything up to the CIK.
+        self.assertEqual(
+            parse_entry_title(
+                "8-K - ACME - BETA INC (0000000003) (Filer)")["name"],
+            "ACME - BETA INC")
+        self.assertIsNone(parse_entry_title("no shape here"))
+        self.assertIsNone(parse_entry_title(""))
+
+    def test_prefix_spill_filtered_and_counted(self):
+        body = _atom([
+            ("4 - DOE JANE (0000000002) (Reporting)", "4",
+             "0000000002-26-000010"),
+            ("424B2 - ACME CORP (0000000001) (Filer)", "424B2",
+             "0000000001-26-000011"),
+            ("425 - BETA INC (0000000003) (Filer)", "425",
+             "0000000003-26-000012"),
+            ("4/A - DOE JANE (0000000002) (Reporting)", "4/A",
+             "0000000002-26-000013"),
+        ])
+        result = parse_atom(body, "edgar", expected_form_type="4")
+        self.assertEqual(
+            [r.source_native_id for r in result.records],
+            ["0000000002-26-000010", "0000000002-26-000013"])
+        self.assertEqual(result.filtered_form_mismatch, 2)
+        self.assertEqual(result.failures, [])
+        # Source name comes from the title whatever the role.
+        self.assertEqual(result.records[0].source_name, "DOE JANE")
+        # Without an expected form, parsing stays form-agnostic.
+        unfiltered = parse_atom(body, "edgar")
+        self.assertEqual(len(unfiltered.records), 4)
+        self.assertEqual(unfiltered.filtered_form_mismatch, 0)
+
+    def test_13d_scope_13g_filtered_legacy_label_accepted(self):
+        body = _atom([
+            ("SCHEDULE 13D - ACME CORP (0000000001) (Subject)",
+             "SCHEDULE 13D", "0000000001-26-000020"),
+            ("SCHEDULE 13G - BETA INC (0000000003) (Subject)",
+             "SCHEDULE 13G", "0000000003-26-000021"),
+            # No category: title fallback, legacy SC label.
+            ("SC 13D/A - GAMMA INC (0000000004) (Subject)", None,
+             "0000000004-26-000022"),
+            # Neither category nor parseable title: form cannot
+            # be proven, so it filters counted, never waved in.
+            ("mystery entry", None, "0000000005-26-000023"),
+        ])
+        result = parse_atom(body, "edgar",
+                            expected_form_type="SCHEDULE 13D")
+        self.assertEqual(
+            [r.source_native_id for r in result.records],
+            ["0000000001-26-000020", "0000000004-26-000022"])
+        self.assertEqual(result.filtered_form_mismatch, 2)
+        self.assertEqual(result.records[0].source_name, "ACME CORP")
+
+    def test_run_footing_counts_filtered_spill(self):
+        # End to end through run_ingest on the shipped edgar-8k
+        # source: one 8-K, one 8-K/A, one prefix-spill entry.
+        # items_seen must foot records + filtered, and the spill
+        # must not become a record or a failure.
+        body = _atom([
+            ("8-K - ACME CORP (0000000001) (Filer)", "8-K",
+             "0000000001-26-000030"),
+            ("8-K/A - ACME CORP (0000000001) (Filer)", "8-K/A",
+             "0000000001-26-000031"),
+            ("8-K12B - BETA INC (0000000003) (Filer)", "8-K12B",
+             "0000000003-26-000032"),
+        ])
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = source["id"] == "edgar-8k"
+        validate_registry(registry)
+        transport = _FixtureTransport(body)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            sleep=lambda _s: None,
+            now=datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc),
+            environ={"USER_AGENT_CONTACT": CONTACT})
+        self.assertEqual(report["outcome"], "success")
+        source = report["sources"][0]
+        self.assertEqual(source["records"], 2)
+        self.assertEqual(source["filtered_form_mismatch"], 1)
+        self.assertEqual(source["items_seen"], 3)
+        self.assertEqual(source["failures"], [])
+        self.assertEqual(
+            source["pagination"]["filtered_form_mismatch"], 1)
 
 
 if __name__ == "__main__":
