@@ -167,7 +167,15 @@ terms reading).
   registration still owes volume/fresh-per-15 measurement,
   headline-triage treatment, and the named filing-body test
   (`docs/tier1-body-verification.md`); enablement/storage stay
-  Ben-gated. Run dispatch is by registry `kind`
+  Ben-gated. The scraper half of that body test landed Dec 29,
+  2026 (QA, dormant): `scraper.py` now recognises Form 4/4/A
+  and Schedule 13D/13D/A primaries (current `SCHEDULE 13D` and
+  legacy `SC 13D` labels; 13G still excluded) and renders
+  structured-XML primaries as `path/to/leaf: value` field
+  lines so values stay attributable; EX-24 is never extracted.
+  That changes no registry entry and polls nothing -- it only
+  stops a future Form 4/13D survivor body from failing counted
+  `edgar_no_primary_document` (or storing bare XML values). Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `edgar_sizing.py` — offline per-form sizing analysis (Dec 29,
   2026, QA; dormant, pure functions, no I/O, not wired into
@@ -903,7 +911,9 @@ terms reading).
   refused unless a real R2 writer is supplied. EDGAR filing-index
   survivors (canonical URL `.../<accession>-index.htm`) fetch the
   complete-submission `.txt` for the same accession instead and
-  extract the primary document (8-K/6-K) plus EX-99.1/EX-99
+  extract the primary document (8-K/6-K, and dormant Form
+  4/Schedule 13D incl. legacy `SC 13D` labels, XML primaries
+  rendered as field lines) plus EX-99.1/EX-99
   exhibit from its SGML `<DOCUMENT>` sections into one body
   (provenance `edgar_documents:` line) — the index page itself is
   never stored (cycle-1 blocker, Dec 25, 2026); no primary/exhibit
