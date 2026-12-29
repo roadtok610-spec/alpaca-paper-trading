@@ -97,6 +97,12 @@ def form_matches(expected_form_type, actual_form_type):
     actual = canonical_form_type(actual_form_type)
     if not expected or not actual:
         return False
+    if expected.endswith("/A"):
+        # A requested amendment accepts only itself — never a
+        # double amendment ("8-K/A" rejects "8-K/A/A"). The
+        # registry allowlist makes this unreachable today; pin
+        # the semantics anyway so docstring and code agree.
+        return actual == expected
     return actual == expected or actual == expected + "/A"
 
 
@@ -143,17 +149,32 @@ def _summary_text(raw):
 
 
 def _entry_form_type(entry, title):
-    """The entry's form: category term first, title second.
+    """The entry's form: labelled category, category, title.
 
     The Atom category carries the form type structurally
     (``<category label="form type" term="8-K"/>`` in the pinned
-    fixture); the title prefix is the fallback for feeds/entries
-    without it. Returns the canonical form, or "" when neither
-    proves one."""
+    fixture), so a category explicitly labelled "form type"
+    wins wherever it sits in the entry — an earlier unlabelled
+    or differently-labelled category (a topic/industry tag, say)
+    must not be misread as the form. Only when no labelled
+    category carries a term does the first category term count,
+    and the title prefix is the fallback for entries without
+    any category term. A labelled category with a blank term
+    proves nothing and is skipped, never treated as a form.
+    Returns the canonical form, or "" when nothing proves one."""
+    first_term = ""
     for child in entry:
-        if _localname(child.tag) == "category" \
-                and (child.get("term") or "").strip():
-            return canonical_form_type(child.get("term"))
+        if _localname(child.tag) != "category":
+            continue
+        term = (child.get("term") or "").strip()
+        if not term:
+            continue
+        if (child.get("label") or "").strip().lower() == "form type":
+            return canonical_form_type(term)
+        if not first_term:
+            first_term = term
+    if first_term:
+        return canonical_form_type(first_term)
     parsed_title = parse_entry_title(title)
     return parsed_title["form_type"] if parsed_title else ""
 
