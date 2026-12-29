@@ -60,7 +60,8 @@ class _FixtureTransport(Transport):
     """Serve one local RSS file for every fetch (local dev only).
 
     EDGAR (sec.gov) fetches get a minimal empty Atom feed and
-    Alpaca News (data.alpaca.markets) fetches an empty news page
+    Alpaca News (data.alpaca.markets) and Finnhub (finnhub.io)
+fetches an empty news page
     instead: the fixture file is RSS, and serving it to the Atom
     or JSON parser would fail the local dry run for a reason that
     says nothing about the code under test. Zero EDGAR/Alpaca
@@ -71,7 +72,8 @@ class _FixtureTransport(Transport):
     EMPTY_ATOM = (b'<?xml version="1.0" encoding="UTF-8"?>'
                   b'<feed xmlns="http://www.w3.org/2005/Atom">'
                   b"<title>fixture</title></feed>")
-    EMPTY_ALPACA_NEWS = b'{"news": [], "next_page_token": null}' 
+    EMPTY_ALPACA_NEWS = b'{"news": [], "next_page_token": null}'
+    EMPTY_FINNHUB_NEWS = b"[]"
 
     def __init__(self, path):
         with open(path, "rb") as fh:
@@ -84,6 +86,8 @@ class _FixtureTransport(Transport):
             return 200, {}, self.EMPTY_ATOM
         if "://data.alpaca.markets/" in url:
             return 200, {}, self.EMPTY_ALPACA_NEWS
+        if "://finnhub.io/" in url:
+            return 200, {}, self.EMPTY_FINNHUB_NEWS
         return 200, {}, self.body
 
 

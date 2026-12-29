@@ -355,4 +355,41 @@ registered, EDGAR registers only
 `edgar-8k`/`edgar-6k`, and the guard tests pin that absence so
 a future registration has to supersede these verdicts
 explicitly, with new evidence. Data's slice (extra Google,
-TradingEconomics, Fed/BLS/BEA, Finnhub terms) remains open.
+TradingEconomics, Fed/BLS/BEA) remains open; Finnhub terms
+were closed by the shadow slice below.
+
+## Finnhub — SUMMARY YES, BODY VIA PUBLISHER (shadow Dec 29, 2026)
+
+Pipeline slice on Primary's assignment (#pipeline
+ts 1798563459.890349) after Ben added `FINNHUB_API_KEY` to
+Actions secrets (Dec 29, 2026 09:57 MST). Firsthand Dec 29:
+`finnhub.io/robots.txt` allows the API path (only
+`/terms-of-service` and `/faq` disallowed); the swagger
+`MarketNews` shape was read at
+`finnhub.io/static/swagger.json` (top-level array of
+category/datetime/headline/id/related/source/summary/url);
+an unauthenticated probe answered 401. The key itself is
+unreadable to agents, so no live payload was captured — the
+parser fixture is synthetic in the swagger sample shape and
+the first shadow tick is the live count/shape proof.
+
+- Discovery: YES, `GET /api/v1/news?category=general`, one
+  call per q15 tick against the free tier's 60 calls/minute.
+  Auth rides the `X-Finnhub-Token` header so the key never
+  enters a recorded feed URL, report, or manifest; a 401/403
+  is contained `auth_failed` (Alpaca News contract) while
+  the run still fails loud.
+- Bodies: payload is summary-depth only, stamped
+  `body_source=finnhub-summary`; article bodies still land
+  on publisher robots via the scraper, never skipped on a
+  summary alone. No body verdict beyond that is claimed.
+- Terms as written: every self-serve plan is strictly
+  personal use, no redistribution of data or derived results
+  without written approval, all data deleted when the
+  subscription ends. This personal paper project fits the
+  personal-use reading; revisit before any real-money move.
+- Registered enabled shadow-first as `finnhub-general`
+  (dry-run ticks count fresh-per-15 and marginal yield after
+  dedupe; no rate claimed before data). Storage acceptance
+  for any write dispatch remains Ben's separate gate, and
+  Phase 4/recurring writes stay Ben-gated.

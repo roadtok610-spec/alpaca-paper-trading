@@ -31,7 +31,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_default_registry_loads(self):
         registry = load_registry()
         self.assertEqual(registry["version"], REGISTRY_VERSION)
-        self.assertEqual(len(registry["sources"]), 17)
+        self.assertEqual(len(registry["sources"]), 18)
 
     def test_default_registry_path_exists(self):
         self.assertTrue(os.path.exists(DEFAULT_REGISTRY_PATH))
@@ -48,7 +48,9 @@ class LoadRegistryTestCase(unittest.TestCase):
         # #pipeline ts 1798480438.024389) + Business Insider
         # All Content q30 tick-phase offset 15 shadow Dec 29,
         # 2026 (Ben terms ruling via Primary #pipeline
-        # ts 1798563188.005529). Nothing else may enable
+        # ts 1798563188.005529) + Finnhub general q15 shadow
+        # Dec 29, 2026 (Ben FINNHUB_API_KEY secret; Primary
+        # #pipeline ts 1798563459.890349). Nothing else may enable
         # without its own ruling.
         enabled = enabled_sources(load_registry())
         self.assertEqual([s["id"] for s in enabled],
@@ -57,7 +59,8 @@ class LoadRegistryTestCase(unittest.TestCase):
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
                           "nasdaq-stocks",
-                          "business-insider-all"])
+                          "business-insider-all",
+                          "finnhub-general"])
         self.assertEqual(enabled[0]["family"], "google-news")
         self.assertEqual(enabled[0]["query"], "earnings guidance")
 

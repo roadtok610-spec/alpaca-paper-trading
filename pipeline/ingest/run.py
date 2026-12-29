@@ -29,7 +29,8 @@ is the retry); every other failure still fails the run.
 One containment, not an exception (Dec 27, 2026, first Alpaca
 News shadow ticks after the #325 flip all failed http_401 and
 aborted the tick before later sources): an Alpaca News auth
-rejection (http_401/http_403) in dry-run/shadow is contained to
+rejection (http_401/http_403; Finnhub joined the same
+containment Dec 29, 2026 shadow enablement) in dry-run/shadow is contained to
 that source -- a counted auth_failed source entry, a top-level
 failure, auth_failed_sources in report and manifest -- and the
 remaining sources still fetch, but the run outcome is still
@@ -89,6 +90,7 @@ from .fetcher import (
     update_conditional_state,
 )
 from .alpaca_news import parse_alpaca_news
+from .finnhub import parse_finnhub_news
 from .cadence import (
     CADENCE_STATE_AUTHORITY,
     CadenceStateError,
@@ -746,6 +748,28 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "APCA-API-KEY-ID": key_value,
                     "APCA-API-SECRET-KEY": secret_value,
                 }
+            if entry["family"] == "finnhub":
+                # Same fail-closed contract as Alpaca News: the
+                # value comes from the environment under the
+                # secret NAME in the registry (Ben's
+                # FINNHUB_API_KEY Actions secret, mapped by the
+                # workflow); missing/blank/internal-whitespace
+                # fails before any fetch. Header auth only --
+                # the documented ?token= form would put the key
+                # in the recorded feed_url/report/manifest.
+                key_name = entry.get("api_key_secret_name") or ""
+                key_value = (environ.get(key_name) or "").strip()
+                if not key_value or any(
+                        c.isspace() for c in key_value):
+                    raise _RunFailed(
+                        "missing_credentials",
+                        "finnhub env %s not set or malformed; "
+                        "refusing to poll unauthenticated"
+                        % (key_name or "?"))
+                extra_headers = {
+                    "Accept": "application/json",
+                    "X-Finnhub-Token": key_value,
+                }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
             # Bounded pagination plan (pagination.py): only
@@ -881,7 +905,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             else None)
                         detail = _redact_token(
                             str(exc), current_page_token)
-                        if (entry["family"] == "alpaca-news"
+                        if (entry["family"] in
+                                ("alpaca-news", "finnhub")
                                 and exc.reason
                                 in AUTH_FAILURE_REASONS
                                 and mode != "write"):
@@ -1043,6 +1068,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     try:
                         if entry["kind"] == "alpaca-json":
                             parsed = parse_alpaca_news(result.body)
+                        elif entry["kind"] == "finnhub-json":
+                            parsed = parse_finnhub_news(result.body)
                         elif entry["kind"] == "atom" and \
                                 entry["family"] != "edgar":
                             # Outlet Atom (Business Insider,

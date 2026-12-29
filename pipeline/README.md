@@ -277,6 +277,23 @@ terms reading).
   enablement/cadence change. Parallel ingest only — the live trading
   path is untouched. Known gaps: no crypto coverage, partial
   analyst-action coverage.
+- Finnhub market news **enabled Dec 29, 2026 shadow-first
+  at q15** (`finnhub-general`, category=general; Ben added
+  `FINNHUB_API_KEY` to Actions secrets, Primary assignment
+  #pipeline ts 1798563459.890349). Header auth only
+  (`X-Finnhub-Token`) so the key never enters a recorded
+  feed URL/report/manifest; missing env fails closed before
+  any fetch, 401/403 is contained `auth_failed` like Alpaca
+  News while the run still fails loud. Payload is
+  headline/summary/url class: summary stamped
+  `body_source=finnhub-summary`, bodies via publisher
+  robots/scraper, never skipped on summary alone. Terms:
+  self-serve plans personal use only, no redistribution,
+  data deleted at subscription end — personal paper project
+  fits, revisit before real money; no write dispatch may
+  include Finnhub records until storing them is explicitly
+  accepted. Fixture synthetic in the swagger sample shape;
+  first shadow tick is the live count proof.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15**,
