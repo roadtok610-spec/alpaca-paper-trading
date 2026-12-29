@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 from pipeline.ingest.edgar_sizing import (  # noqa: E402
     allocate_pages,
     pacing_seconds,
+    pacing_wait_seconds,
     pages_needed,
     summarize_page,
 )
@@ -70,6 +71,9 @@ class SummarizePageTestCase(unittest.TestCase):
             stamps(1) + [FETCHED + timedelta(minutes=2)])
         self.assertEqual(summary["future_dated"], 1)
         self.assertEqual(summary["entries_in_window"], 1)
+        # Fail-closed (Data #360 nit 1): a future-dated stamp
+        # makes the count inexact, matching the README.
+        self.assertFalse(summary["fresh_per_window_exact"])
 
     def test_unparseable_and_naive_make_summary_inexact(self):
         summary = summarize_page(
@@ -153,6 +157,26 @@ class PacingAndAllocationTestCase(unittest.TestCase):
         self.assertEqual(result["allocation"], {"8-K": 1, "4": 4})
         # 4 is starved by the cap, named even with budget spare.
         self.assertEqual(result["starved"], ["4"])
+
+    def test_pacing_wait_is_budget_minus_first_fetch(self):
+        # Data #360 nit 3: 240s is the budget upper bound;
+        # actual sleep waits at most 225s for 16 pages (first
+        # fetch never sleeps, fetch time counts).
+        self.assertEqual(pacing_wait_seconds([4, 4, 4, 4]), 225.0)
+        self.assertEqual(pacing_wait_seconds([1]), 0.0)
+        self.assertEqual(pacing_wait_seconds([]), 0.0)
+
+    def test_lower_bound_forms_named_even_when_satisfied(self):
+        # Data #360 nit 2: a censored form at its lower-bound
+        # need looks satisfied; it must still be named.
+        needs = [{"form_type": "8-K", "pages_needed": 1,
+                  "is_lower_bound": False},
+                 {"form_type": "4", "pages_needed": 2,
+                  "is_lower_bound": True}]
+        result = allocate_pages(needs, max_total_pages=10)
+        self.assertEqual(result["allocation"], {"8-K": 1, "4": 2})
+        self.assertEqual(result["starved"], [])
+        self.assertEqual(result["lower_bound_forms"], ["4"])
 
     def test_zero_budget_allocates_nothing_and_names_all(self):
         result = allocate_pages(self._needs(("8-K", 2), ("4", 1)),
