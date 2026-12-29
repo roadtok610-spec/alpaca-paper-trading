@@ -89,6 +89,26 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         text = read_workflow()
         self.assertIn("contents: read", text)
 
+    def test_actions_read_widening_explicit_and_read_only(self):
+        # Primary locked bars Dec 28, 2026: the seen-set prior
+        # artifact fetch deliberately widens the ingest workflow
+        # to actions: read (read-only, same repo). Pin it so the
+        # widening is approved knowingly and never grows a write
+        # scope silently; the token reaches only the ingest step
+        # env, and no cache fallback exists to degrade to.
+        text = read_workflow()
+        self.assertIn("actions: read", text)
+        self.assertNotIn("actions: write", text)
+        self.assertNotIn("contents: write", text)
+        self.assertIn(
+            "GITHUB_TOKEN: ${{ github.token }}", text)
+        self.assertIn(
+            "GITHUB_RUN_ID: ${{ github.run_id }}", text)
+        self.assertIn(
+            "GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}",
+            text)
+        self.assertNotIn("actions/cache", text)
+
     def test_secrets_only_behind_both_write_gates(self):
         text = read_workflow()
         # The analytics token never belongs in ingest at all.
@@ -341,20 +361,34 @@ class GatedRealWriterTestCase(unittest.TestCase):
     def test_network_access_only_in_fetcher_and_writer(self):
         for name in sorted(os.listdir(INGEST_DIR)):
             if not name.endswith(".py") \
-                    or name in ("fetcher.py", "writer.py"):
+                    or name in ("fetcher.py", "writer.py",
+                                "seen_set.py"):
                 continue
             with open(os.path.join(INGEST_DIR, name),
                       encoding="utf-8") as fh:
                 text = fh.read()
             # urllib.parse (URL parsing) is fine anywhere; the
             # network half (urllib.request / urlopen) lives only
-            # in fetcher.py (feed GETs) and writer.py (gated R2
-            # PUTs).
+            # in fetcher.py (feed GETs), writer.py (gated R2
+            # PUTs), and seen_set.py (Dec 28, 2026 locked bars:
+            # read-only Actions API GETs for the prior tick's
+            # report artifact, api.github.com only, auth
+            # stripped on the signed-URL redirect -- pinned by
+            # test_seen_set_network_is_github_api_only below).
             self.assertNotIn("urllib.request", text,
                              "urllib.request in %s" % name)
             self.assertNotIn("urlopen", text, "urlopen in %s" % name)
             self.assertNotIn("http.client", text, "http.client in %s"
                              % name)
+
+
+    def test_seen_set_network_is_github_api_only(self):
+        with open(os.path.join(INGEST_DIR, "seen_set.py"),
+                  encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("https://api.github.com/repos/", text)
+        for token in ("R2_", "CLOUDFLARE", "secrets."):
+            self.assertNotIn(token, text)
 
 
 if __name__ == "__main__":
