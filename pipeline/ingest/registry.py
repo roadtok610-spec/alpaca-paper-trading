@@ -17,6 +17,16 @@ DEFAULT_REGISTRY_PATH = os.path.join(os.path.dirname(
     os.path.abspath(__file__)), "registry.json")
 GOOGLE_NEWS_BASE = "https://news.google.com/rss/search"
 EDGAR_BASE = "https://www.sec.gov/cgi-bin/browse-edgar"
+# EDGAR forms this pipeline may register, pinned Dec 29, 2026
+# (QA parser slice): the two live forms plus the Tier-1
+# conditional Form 4 / Schedule 13D. The SEC type= filter is a
+# prefix match, so a typo'd or legacy label (SC 13D, 13D) would
+# silently poll the wrong window; amendments (/A) arrive on the
+# base form's feed and are never separate sources, and Schedule
+# 13G is out of the pinned scope. Widening this tuple is a
+# reviewed change with its own body/terms/volume evidence, and
+# listing a form here registers/enables nothing by itself.
+EDGAR_FORM_TYPES = ("8-K", "6-K", "4", "SCHEDULE 13D")
 ALPACA_NEWS_BASE = "https://data.alpaca.markets/v1beta1/news"
 # Secret NAMES are env-var shaped; a pasted credential value
 # (mixed case, punctuation) must never validate as a name.
@@ -104,6 +114,14 @@ def validate_registry(data):
             if not entry.get("form_type"):
                 raise RegistryError(
                     "edgar source %r needs a form_type" % entry["id"])
+            if entry["form_type"] not in EDGAR_FORM_TYPES:
+                raise RegistryError(
+                    "edgar source %r form_type %r is not in the "
+                    "pinned EDGAR_FORM_TYPES %r (amendments ride "
+                    "the base form's feed; Schedule 13G is out "
+                    "of scope; widening is a reviewed change)"
+                    % (entry["id"], entry["form_type"],
+                       EDGAR_FORM_TYPES))
             # Page size for offset pagination: bounded so a
             # config edit cannot turn one page into an unbounded
             # dump; max_pages bounds the page count separately.
