@@ -215,7 +215,7 @@ class CapsTestCase(unittest.TestCase):
 
     def test_projection_counts_kill_switch_get_class_b(self):
         projection = caps_projection(
-            bodies_count=0, rejected_count=0, candidate_count=0)
+            bodies_count=0, rejected_count=0, linkage_lookups=0)
         self.assertEqual(projection["class_a_attempts"],
                          2 * 2 + 2)
         self.assertEqual(projection["class_b_attempts"], 1)
@@ -225,24 +225,24 @@ class CapsTestCase(unittest.TestCase):
         # 24k in one prefix: 2 * (24 + 1) + 2 = 52, fine.
         fine = caps_projection(bodies_count=24000,
                                rejected_count=0,
-                               candidate_count=0)
+                               linkage_lookups=0)
         self.assertEqual(fine["class_a_attempts"], 52)
         self.assertFalse(fine["refuses"])
         # 48k: 2 * (48 + 1) + 2 = 100, at cap; 49k refuses.
         at_cap = caps_projection(bodies_count=48000,
                                  rejected_count=0,
-                                 candidate_count=0)
+                                 linkage_lookups=0)
         self.assertEqual(at_cap["class_a_attempts"], 100)
         self.assertFalse(at_cap["refuses"])
         over = caps_projection(bodies_count=49000,
                                rejected_count=0,
-                               candidate_count=0)
+                               linkage_lookups=0)
         self.assertTrue(over["refuses"])
 
-    def test_linkage_lookups_bounded_by_candidates_class_b(self):
+    def test_linkage_lookups_charged_class_b(self):
         projection = caps_projection(
             bodies_count=10, rejected_count=0,
-            candidate_count=500)
+            linkage_lookups=500)
         self.assertEqual(projection["class_b_attempts"], 501)
         self.assertTrue(projection["refuses"])
 
@@ -304,6 +304,89 @@ class DormancyTestCase(unittest.TestCase):
         for needle in ("import requests", "urllib", "boto",
                        "os.environ", "subprocess"):
             self.assertNotIn(needle, source)
+
+
+class BindingNits354TestCase(unittest.TestCase):
+    """Data #354 nits binding before dry-run reliance/wiring
+    (#prs ts 1798530332.948089 + ts 1798530623.033079)."""
+
+    def test_per_prefix_footing_counts_unparseable_and_excluded(self):
+        excluded = "bodies-rejected/pre-layout-junk.txt"
+        report = classify([
+            obj("bodies/2026-12-01/a.txt", size=10),
+            obj("bodies/junk/d.txt", size=20),
+            obj(excluded, size=30),
+            obj("bodies-rejected/2026-12-28/e.txt",
+                modified_days_ago=1, size=40),
+        ], exclusion_keys=[excluded], exclusions_reviewed=True)
+        per_prefix = report["per_prefix_bucket_counts"]
+        self.assertEqual(
+            sum(sum(c.values()) for c in per_prefix.values()),
+            report["snapshot_count"])
+        self.assertEqual(per_prefix["bodies/"]["age_unestablished"], 1)
+        self.assertEqual(
+            per_prefix["bodies-rejected/"]
+            ["excluded_pre_layout_pending_ben"], 1)
+        # Caps snapshot counts charge the junk/excluded keys too.
+        self.assertEqual(
+            report["per_prefix_snapshot"]["bodies/"],
+            {"count": 2, "bytes": 30})
+        self.assertEqual(
+            report["per_prefix_snapshot"]["bodies-rejected/"],
+            {"count": 2, "bytes": 70})
+        self.assertEqual(report["snapshot_bytes"], 100)
+
+    def test_linkage_class_b_charges_prescreen_consultations(self):
+        # 600 pre-screen, linkage keeps 200 young: final
+        # candidates 400 but 600 lookups happened, so Class B
+        # is 601 and the projection refuses (Data example).
+        objects, linkage = [], {}
+        for i in range(600):
+            key = "bodies/2026-12-01/%04d.txt" % i
+            objects.append(obj(key))
+            if i < 200:
+                linkage[key] = {"record_id": "r%d" % i,
+                                "linkage_date": "2026-12-20"}
+        report = classify(objects, linkage=linkage)
+        self.assertEqual(report["candidate_count"], 400)
+        self.assertEqual(report["linkage_consulted_count"], 600)
+        projection = report["caps_projection"]
+        self.assertEqual(projection["linkage_lookups"], 600)
+        self.assertEqual(projection["class_b_attempts"], 601)
+        self.assertTrue(projection["refuses"])
+        self.assertIn("caps_projection_exceeds_cap",
+                      report["blockers"])
+
+    def test_audit_keys_dispatch_id_completion_suffix_rejected(self):
+        # 'd1.completion' pre-delete key would collide with
+        # the completion key for dispatch 'd1'.
+        with self.assertRaises(ValueError):
+            audit_keys(RUN_DATE, "d1.completion")
+
+    def test_pre_delete_audit_snapshot_bytes_and_gate_fields(self):
+        key = "bodies/2026-12-01/abc.txt"
+        report = classify(
+            [obj(key, size=123),
+             obj("bodies-rejected/2026-12-01/x.txt", size=7)],
+            mode="write", exclusions_reviewed=True,
+            candidate_ceiling=10)
+        audit = build_pre_delete_audit(
+            report, dispatch_id="d1", kill_switch_state="clear")
+        self.assertEqual(audit["snapshot_bytes"], 130)
+        self.assertEqual(
+            audit["per_prefix_snapshot"]["bodies/"],
+            {"count": 1, "bytes": 123})
+        self.assertEqual(audit["credential_gate"],
+                         "deletion_writes_enabled")
+        self.assertTrue(audit["exclusions_reviewed"])
+        self.assertEqual(audit["candidate_ceiling"], 10)
+        self.assertTrue(audit["write_ready"])
+        self.assertEqual(audit["blockers"], [])
+
+    def test_duplicate_snapshot_keys_rejected(self):
+        with self.assertRaises(ValueError):
+            classify([obj("bodies/2026-12-01/a.txt"),
+                      obj("bodies/2026-12-01/a.txt")])
 
 
 if __name__ == "__main__":

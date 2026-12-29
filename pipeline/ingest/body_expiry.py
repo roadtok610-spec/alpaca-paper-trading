@@ -54,6 +54,17 @@ CPB/NTAP exclusion list is an explicit reviewed input:
 this core ships no invented keys, and a classification
 run without a reviewed exclusion list is never
 write-ready.
+
+Data's #354 nits, binding before dry-run reliance or
+wiring, are also pinned: per-prefix footing and caps
+snapshot counts include unparseable and excluded keys
+(prefix from the key string), linkage Class B charges
+pre-screen consultations not final candidates, a
+dispatch_id ending in ``.completion`` is rejected (its
+pre-delete key would collide with a completion key), the
+pre-delete audit carries snapshot bytes per prefix plus
+the gate fields, and duplicate snapshot keys are
+rejected.
 """
 
 import math
@@ -69,10 +80,13 @@ BODY_EXPIRY_DAYS = 14
 CANDIDATE_MIN_AGE_DAYS = BODY_EXPIRY_DAYS + 1
 PAGE_SIZE = 1000
 
-# Settled run caps (caps.py / design section 6).
-CLASS_A_CAP = 100
-PUT_CAP = 80
-CLASS_B_CAP = 500
+# Settled run caps (design section 6), imported from
+# caps.py so the projection cannot drift from the ledger.
+from .caps import (
+    CLASS_A_PER_RUN as CLASS_A_CAP,
+    CLASS_B_PER_RUN as CLASS_B_CAP,
+    PUT_PER_RUN as PUT_CAP,
+)
 
 BUCKET_CANDIDATE = "candidate"
 BUCKET_KEPT_YOUNG = "kept_young"
@@ -141,14 +155,17 @@ def listing_pages(count):
 
 
 def caps_projection(*, bodies_count, rejected_count,
-                    candidate_count):
+                    linkage_lookups):
     """Cap projection for one expiry run (design section 6).
 
     Snapshot + verification re-listing, two audit Puts
     (pre-delete + sibling completion), one kill-switch GET
-    (Class B, nit 4), and linkage lookups bounded by the
-    candidate count (Class B, two-phase: pre-screen
-    candidates only). Deletes are free in both classes.
+    (Class B, nit 4), and one linkage lookup per pre-screen
+    candidate consulted in phase 2 (Class B) -- including
+    consultations whose linkage then keeps the body young
+    or errors, so the charge is the consulted count, never
+    the final candidate count (Data #354 nit). Deletes are
+    free in both classes.
     ``refuses`` is True when any projection exceeds its
     settled cap; a refusing run deletes nothing rather
     than sweeping up to the cap.
@@ -156,7 +173,7 @@ def caps_projection(*, bodies_count, rejected_count,
     snapshot_pages = (listing_pages(bodies_count)
                       + listing_pages(rejected_count))
     class_a = 2 * snapshot_pages + 2  # + audit Puts
-    class_b = 1 + candidate_count  # kill-switch GET + linkage
+    class_b = 1 + linkage_lookups  # kill-switch GET + linkage
     return {
         "snapshot_pages": snapshot_pages,
         "verification_pages": snapshot_pages,
@@ -167,7 +184,7 @@ def caps_projection(*, bodies_count, rejected_count,
         "put_cap": PUT_CAP,
         "class_b_attempts": class_b,
         "class_b_cap": CLASS_B_CAP,
-        "linkage_lookups": candidate_count,
+        "linkage_lookups": linkage_lookups,
         "kill_switch_gets": 1,
         "refuses": (class_a > CLASS_A_CAP
                     or 2 > PUT_CAP
@@ -175,11 +192,27 @@ def caps_projection(*, bodies_count, rejected_count,
     }
 
 
+def _key_prefix(key):
+    """Body prefix a key sits under, parseable or not.
+
+    Derived from the key string alone so unparseable and
+    excluded pre-layout keys still foot per prefix and
+    charge the caps snapshot counts (Data #354 nit 1).
+    Rejected prefix first: it is not under ``bodies/``.
+    """
+    if isinstance(key, str):
+        for prefix in (BODIES_REJECTED_PREFIX, BODIES_PREFIX):
+            if key.startswith(prefix):
+                return prefix
+    return None
+
+
 def _classify_one(obj, *, run_day, excluded_keys, linkage):
     key = obj.get("key")
     entry = {
         "key": key,
-        "prefix": None,
+        "prefix": _key_prefix(key),
+        "linkage_consulted": False,
         "article_id": None,
         "record_id": None,
         "size": obj.get("size"),
@@ -199,7 +232,7 @@ def _classify_one(obj, *, run_day, excluded_keys, linkage):
     if key in excluded_keys:
         parsed = parse_any_body_key(key)
         if parsed is not None:
-            entry["prefix"], _, entry["article_id"] = parsed
+            _, _, entry["article_id"] = parsed
         entry["bucket"] = BUCKET_EXCLUDED
         entry["reason"] = "excluded_until_ben_rules"
         return entry
@@ -241,6 +274,7 @@ def _classify_one(obj, *, run_day, excluded_keys, linkage):
         return entry
 
     # Phase 2: linkage for pre-screen candidates only.
+    entry["linkage_consulted"] = True
     link = linkage.get(key)
     signal_days = [key_day, modified_day]
     if link is not None:
@@ -305,6 +339,11 @@ def classify_snapshot(objects, *, run_date, linkage=None,
     run_day = _check_run_date(run_date)
     linkage = linkage or {}
     excluded_keys = frozenset(exclusion_keys)
+    seen_keys = [obj.get("key") for obj in objects]
+    if len(set(seen_keys)) != len(seen_keys):
+        # A listing cannot contain a key twice; duplicates
+        # would double-count buckets, bytes, and caps.
+        raise ValueError("duplicate keys in snapshot")
 
     entries = [
         _classify_one(obj, run_day=run_day,
@@ -326,14 +365,39 @@ def classify_snapshot(objects, *, run_date, linkage=None,
     snapshot_count = len(entries)
     bucket_counts = {name: len(buckets[name]) for name in BUCKETS}
     assert sum(bucket_counts.values()) == snapshot_count
+    # Per-prefix footing includes unparseable/excluded keys
+    # (prefix derived from the key string); keys outside
+    # both prefixes are counted, never silently dropped.
+    outside_prefix_count = sum(
+        1 for entry in entries if entry["prefix"] is None)
+    assert sum(sum(counts.values())
+               for counts in per_prefix.values()) \
+        + outside_prefix_count == snapshot_count
+
+    def _bytes(entry):
+        size = entry["size"]
+        return size if isinstance(size, int) \
+            and not isinstance(size, bool) and size > 0 else 0
+
+    per_prefix_snapshot = {
+        prefix: {
+            "count": sum(per_prefix[prefix].values()),
+            "bytes": sum(_bytes(entry) for entry in entries
+                         if entry["prefix"] == prefix),
+        }
+        for prefix in (BODIES_PREFIX, BODIES_REJECTED_PREFIX)
+    }
+    snapshot_bytes = sum(_bytes(entry) for entry in entries)
+    linkage_consulted_count = sum(
+        1 for entry in entries if entry["linkage_consulted"])
 
     candidate_bytes = sum(
         entry["size"] or 0 for entry in buckets[BUCKET_CANDIDATE])
     projection = caps_projection(
-        bodies_count=sum(per_prefix[BODIES_PREFIX].values()),
-        rejected_count=sum(
-            per_prefix[BODIES_REJECTED_PREFIX].values()),
-        candidate_count=bucket_counts[BUCKET_CANDIDATE],
+        bodies_count=per_prefix_snapshot[BODIES_PREFIX]["count"],
+        rejected_count=per_prefix_snapshot[
+            BODIES_REJECTED_PREFIX]["count"],
+        linkage_lookups=linkage_consulted_count,
     )
 
     blockers = []
@@ -358,6 +422,12 @@ def classify_snapshot(objects, *, run_date, linkage=None,
         "run_date": run_day.isoformat(),
         "age_basis": "utc_calendar_date_diff>=15",
         "snapshot_count": snapshot_count,
+        "snapshot_bytes": snapshot_bytes,
+        "outside_prefix_count": outside_prefix_count,
+        "per_prefix_snapshot": per_prefix_snapshot,
+        "linkage_consulted_count": linkage_consulted_count,
+        "exclusions_reviewed": bool(exclusions_reviewed),
+        "candidate_ceiling": candidate_ceiling,
         "bucket_counts": bucket_counts,
         "per_prefix_bucket_counts": per_prefix,
         "buckets": buckets,
@@ -381,7 +451,11 @@ def audit_keys(run_date, dispatch_id):
     """
     run_day = _check_run_date(run_date)
     if not isinstance(dispatch_id, str) or not dispatch_id \
-            or "/" in dispatch_id or ".." in dispatch_id:
+            or "/" in dispatch_id or ".." in dispatch_id \
+            or dispatch_id.endswith(".completion"):
+        # A dispatch_id ending in ".completion" would make
+        # its pre-delete key collide with the completion
+        # key of the shorter dispatch_id (Data #354 nit 2).
         raise ValueError("dispatch_id must be a plain token")
     base = "%s%s/%s" % (AUDIT_PREFIX, run_day.isoformat(),
                         dispatch_id)
@@ -410,7 +484,17 @@ def build_pre_delete_audit(report, *, dispatch_id,
         "run_date": report["run_date"],
         "mode": report["mode"],
         "kill_switch_state": kill_switch_state,
+        "credential_gate": report["credential_gate"],
+        "exclusions_reviewed": report["exclusions_reviewed"],
+        "candidate_ceiling": report["candidate_ceiling"],
+        "write_ready": report["write_ready"],
+        "blockers": report["blockers"],
         "snapshot_count": report["snapshot_count"],
+        "snapshot_bytes": report["snapshot_bytes"],
+        "outside_prefix_count": report["outside_prefix_count"],
+        "per_prefix_snapshot": report["per_prefix_snapshot"],
+        "linkage_consulted_count":
+            report["linkage_consulted_count"],
         "bucket_counts": report["bucket_counts"],
         "per_prefix_bucket_counts":
             report["per_prefix_bucket_counts"],
