@@ -429,7 +429,8 @@ class FormPinningTestCase(unittest.TestCase):
         for expected, actual in (("8-K", "8-K"), ("8-K", "8-K/A"),
                                  ("4", "4"), ("4", "4/A"),
                                  ("SCHEDULE 13D", "SCHEDULE 13D"),
-                                 ("SCHEDULE 13D", "SC 13D/A")):
+                                 ("SCHEDULE 13D", "SC 13D/A"),
+                                 ("8-K/A", "8-K/A")):
             self.assertTrue(form_matches(expected, actual),
                             (expected, actual))
         # Prefix spill and out-of-scope forms never pass.
@@ -439,6 +440,10 @@ class FormPinningTestCase(unittest.TestCase):
                                  ("SCHEDULE 13D", "SCHEDULE 13G/A"),
                                  ("8-K", "8-K12B"),
                                  ("SCHEDULE 13D/A", "SCHEDULE 13D"),
+                                 # A requested amendment accepts
+                                 # only itself, never a double /A.
+                                 ("8-K/A", "8-K/A/A"),
+                                 ("4/A", "4/A/A"),
                                  ("4", ""), ("", "4")):
             self.assertFalse(form_matches(expected, actual),
                              (expected, actual))
@@ -505,6 +510,50 @@ class FormPinningTestCase(unittest.TestCase):
             ["0000000001-26-000020", "0000000004-26-000022"])
         self.assertEqual(result.filtered_form_mismatch, 2)
         self.assertEqual(result.records[0].source_name, "ACME CORP")
+
+    def test_labelled_form_type_category_wins(self):
+        # An earlier unlabelled/other-labelled category must not
+        # be misread as the form: the category explicitly
+        # labelled "form type" decides, wherever it sits.
+        def entry(title, accession, categories):
+            return (
+                "<entry><title>%s</title>"
+                '<link rel="alternate" href="https://www.sec.gov/'
+                'Archives/edgar/data/1/%s/%s-index.htm"/>'
+                "<summary>Filed: 2026-12-29 AccNo: %s</summary>"
+                "<updated>2026-12-29T10:00:00-05:00</updated>%s"
+                "<id>urn:tag:sec.gov,2008:accession-number=%s</id>"
+                "</entry>" % (title, accession.replace("-", ""),
+                              accession, accession, categories,
+                              accession))
+
+        body = ('<feed xmlns="http://www.w3.org/2005/Atom">'
+                # Other-labelled tag first, real form second:
+                # passes as the 8-K it is.
+                + entry("8-K - ACME CORP (0000000001) (Filer)",
+                        "0000000001-26-000040",
+                        '<category label="industry" term="BANK"/>'
+                        '<category label="form type" term="8-K"/>')
+                # Unlabelled term matches, labelled form does
+                # not: filtered and counted, never waved in on
+                # the unlabelled term.
+                + entry("8-K - BETA INC (0000000003) (Filer)",
+                        "0000000003-26-000041",
+                        '<category term="8-K"/>'
+                        '<category label="form type" term="424B2"/>')
+                # Blank labelled term proves nothing: falls back
+                # to the first category term.
+                + entry("8-K/A - GAMMA INC (0000000004) (Filer)",
+                        "0000000004-26-000042",
+                        '<category label="form type" term=""/>'
+                        '<category term="8-K/A"/>')
+                + "</feed>").encode()
+        result = parse_atom(body, "edgar", expected_form_type="8-K")
+        self.assertEqual(
+            [r.source_native_id for r in result.records],
+            ["0000000001-26-000040", "0000000004-26-000042"])
+        self.assertEqual(result.filtered_form_mismatch, 1)
+        self.assertEqual(result.failures, [])
 
     def test_run_footing_counts_filtered_spill(self):
         # End to end through run_ingest on the shipped edgar-8k
