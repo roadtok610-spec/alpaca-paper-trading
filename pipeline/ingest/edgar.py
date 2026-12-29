@@ -18,6 +18,28 @@ the index-page URL. An amendment (8-K/A, 6-K/A) carries its own
 accession number, so it is a new item, not a version of the
 original. Malformed entries are terminal failures with a reason,
 never silently dropped, same contract as rss.py.
+
+Form-type pinning (Dec 29, 2026, QA parser slice for the Tier-1
+Form 4 / Schedule 13D verdict in docs/tier1-body-verification.md;
+no new source is registered by this code): the SEC ``type=``
+filter matches by PREFIX (search-index evidence, labelled as
+such in the Tier-1 record — no live SEC fetch was made from the
+QA seat, which does not hold the declared contact), so a future
+``type=4`` page can carry 424B2/425 entries and a
+``type=SCHEDULE 13D`` page its own amendments. parse_atom
+therefore re-filters on the exact form (category term first,
+title second) when the caller states the expected form: exact
+match or the requested form's ``/A`` amendment passes, everything
+else is counted in ``filtered_form_mismatch``, never silently
+dropped and never a terminal failure (prefix spill is expected
+feed behaviour, not a malformed filing). Scope pinned here:
+Form 4 (``4``/``4/A``) and Schedule 13D (``SCHEDULE 13D`` /
+``SCHEDULE 13D/A``; legacy ``SC 13D`` titles canonicalize to the
+same) are the forms this slice prepares for; Schedule 13G is
+out of scope and filters out as a mismatch. Registration,
+volume/fresh-per-15 measurement, headline-triage treatment, and
+the named filing-body test remain owed before any Form 4/13D
+source is enabled; enablement/storage stay Ben's gates.
 """
 import html
 import re
@@ -27,9 +49,72 @@ from datetime import timedelta, timezone
 from .rss import FeedParseError, ParseResult, RawObservation
 
 ACCESSION_RE = re.compile(r"\b\d{10}-\d{2}-\d{6}\b")
-# "8-K - ACME CORP (0000000001) (Filer)" -> filer name.
-TITLE_FILER_RE = re.compile(r"^\S+\s+-\s+(.+?)\s+\(\d+\)\s+\(Filer\)$")
+# "<FORM> - <NAME> (<CIK>) (<ROLE>)": the form may be multi-word
+# ("SCHEDULE 13D/A - ... (Subject)"), the name may itself contain
+# " - ", and the role is not always (Filer) — Form 4 entries are
+# listed per filer role (e.g. (Reporting)), 13D per subject/filer.
+# The role is preserved verbatim; only the name is extracted.
+TITLE_RE = re.compile(
+    r"^(.+?)\s+-\s+(.+)\s+\((\d{1,10})\)\s+\(([^()]+)\)$")
 TAG_RE = re.compile(r"<[^>]+>")
+
+# Legacy EDGAR labels for the beneficial-ownership schedules.
+# Current SEC filing-index pages label the form SCHEDULE 13D[/A]
+# (search-index evidence, Dec 29, 2026); older material uses
+# SC 13D[/A]. Canonicalize both spellings to one form so the
+# exact-match filter cannot split one schedule into two.
+_FORM_ALIASES = {
+    "SC 13D": "SCHEDULE 13D",
+    "SC 13D/A": "SCHEDULE 13D/A",
+    "SC 13G": "SCHEDULE 13G",
+    "SC 13G/A": "SCHEDULE 13G/A",
+}
+
+
+def canonical_form_type(form_type):
+    """Normalize a form label for exact comparison.
+
+    Uppercase, collapse internal whitespace, resolve the legacy
+    SC 13D/13G aliases. Anything else is returned as normalized
+    (never guessed into a different form)."""
+    normalized = re.sub(r"\s+", " ", (form_type or "").strip().upper())
+    return _FORM_ALIASES.get(normalized, normalized)
+
+
+def form_matches(expected_form_type, actual_form_type):
+    """True iff an entry belongs to the requested form's feed.
+
+    Exact canonical match, or the requested form's own amendment
+    (``8-K`` accepts ``8-K/A``; ``4`` accepts ``4/A``;
+    ``SCHEDULE 13D`` accepts ``SCHEDULE 13D/A``). Prefix spill
+    never matches: ``4`` rejects ``424B2``/``425``/``40-APP`` and
+    ``SCHEDULE 13D`` rejects ``SCHEDULE 13G`` (13G is out of the
+    pinned scope). A requested amendment (``.../A``) accepts only
+    itself. Blank on either side never matches: an entry whose
+    form cannot be proven is filtered and counted, not waved
+    through."""
+    expected = canonical_form_type(expected_form_type)
+    actual = canonical_form_type(actual_form_type)
+    if not expected or not actual:
+        return False
+    return actual == expected or actual == expected + "/A"
+
+
+def parse_entry_title(title):
+    """Split an Atom entry title into form/name/cik/role.
+
+    Returns a dict, or None when the title does not carry the
+    ``<FORM> - <NAME> (<CIK>) (<ROLE>)`` shape. The form is
+    canonicalized; name and role are verbatim (stripped)."""
+    match = TITLE_RE.match((title or "").strip())
+    if not match:
+        return None
+    return {
+        "form_type": canonical_form_type(match.group(1)),
+        "name": match.group(2).strip(),
+        "cik": match.group(3),
+        "role": match.group(4).strip(),
+    }
 
 
 def _localname(tag):
@@ -57,8 +142,33 @@ def _summary_text(raw):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def parse_atom(feed_bytes, source_id=None):
-    """Parse an EDGAR Atom feed into raw observations + failures."""
+def _entry_form_type(entry, title):
+    """The entry's form: category term first, title second.
+
+    The Atom category carries the form type structurally
+    (``<category label="form type" term="8-K"/>`` in the pinned
+    fixture); the title prefix is the fallback for feeds/entries
+    without it. Returns the canonical form, or "" when neither
+    proves one."""
+    for child in entry:
+        if _localname(child.tag) == "category" \
+                and (child.get("term") or "").strip():
+            return canonical_form_type(child.get("term"))
+    parsed_title = parse_entry_title(title)
+    return parsed_title["form_type"] if parsed_title else ""
+
+
+def parse_atom(feed_bytes, source_id=None, expected_form_type=None):
+    """Parse an EDGAR Atom feed into raw observations + failures.
+
+    When ``expected_form_type`` is given (run.py passes the
+    registry ``form_type``), entries whose exact form is neither
+    that form nor its ``/A`` amendment are prefix-match spill:
+    counted in ``result.filtered_form_mismatch`` and excluded
+    from records/failures, so the caller's items_seen footing
+    (records + failures + filtered + dropped) stays exact.
+    Without an expected form, parsing is form-agnostic exactly
+    as before this slice."""
     try:
         root = ET.fromstring(feed_bytes)
     except ET.ParseError as exc:
@@ -70,6 +180,10 @@ def parse_atom(feed_bytes, source_id=None):
     entries = [c for c in root if _localname(c.tag) == "entry"]
     for index, entry in enumerate(entries):
         title = _child_text(entry, "title")
+        if expected_form_type is not None and not form_matches(
+                expected_form_type, _entry_form_type(entry, title)):
+            result.filtered_form_mismatch += 1
+            continue
         link = _entry_link(entry)
         entry_id = _child_text(entry, "id")
         summary = _summary_text(_child_text(entry, "summary"))
@@ -88,7 +202,7 @@ def parse_atom(feed_bytes, source_id=None):
                 })
                 break
         else:
-            filer_match = TITLE_FILER_RE.match(title)
+            parsed_title = parse_entry_title(title)
             result.records.append(RawObservation(
                 source_native_id=accession_match.group(0),
                 title=title,
@@ -96,8 +210,12 @@ def parse_atom(feed_bytes, source_id=None):
                 description=summary,
                 pub_date_raw=_child_text(entry, "updated"),
                 guid=entry_id,
-                source_name=(filer_match.group(1)
-                             if filer_match else "SEC EDGAR"),
+                # Name from the title whatever the role (Filer,
+                # Reporting, Subject, ...); multi-word forms
+                # (SCHEDULE 13D) parse too. Unparseable titles
+                # keep the generic source name, never a guess.
+                source_name=(parsed_title["name"]
+                             if parsed_title else "SEC EDGAR"),
                 source_url="https://www.sec.gov/",
             ))
     return result
