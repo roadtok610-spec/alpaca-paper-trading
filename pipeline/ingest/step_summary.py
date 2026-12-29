@@ -33,13 +33,20 @@ Contract, pinned by tests:
   records count. The fresh/new number is first-class (Ben
   assignment Dec 28, 2026, via Primary #pipeline ts
   1798480746.884839): published_in_last_15m counts records whose
-  published_at_raw falls in the 15 minutes before started_at,
-  computed in-run; new_vs_previous_tick diffs record_ids
-  against a previous tick report when one is supplied
-  (--previous-report) and is named not computable otherwise --
-  a dry-run tick holds no previous tick state, so the readout
-  never invents the diff. Record IDs themselves never render,
-  only counts.
+  published_at_raw falls in [started_at - 15m, started_at],
+  computed in-run, future-dated counted separately;
+  new_vs_previous_tick / first_seen render from the report's
+  embedded fresh_new state, computed by seen_set.py against
+  the previous tick's ingest-report artifact (identity-verified,
+  no walk-back; a missing/partial/failed prior is
+  prior_missing with null counts, never all-new, and a
+  prior-ok tick with zero computable sources renders null
+  named no-computable-sources, never a false 0; partial
+  totals carry a partial qualifier). Reports without embedded
+  state fall back to a previous tick report supplied via
+  --previous-report, named not computable otherwise -- the
+  readout never invents the diff. Record IDs themselves never
+  render, only counts.
 - The CLI never fails the job: a missing, unreadable, or malformed
   report renders a named fallback line, and the process exits 0.
   The summary is a readout, not a gate; the dispatch step's own
@@ -499,21 +506,64 @@ def _source_lines(report, previous):
         headline = ("- fresh/new: published_in_last_15m not "
                     "computable (no parseable started_at)")
     if fresh_new is not None:
+        # Null-source counts: the embedded fresh_new counts are
+        # authoritative; older reports without them derive the
+        # split from per_source (Data/QA #348 nits 1-2).
+        per_source_info = fresh_new.get("per_source")
+        if not isinstance(per_source_info, dict):
+            per_source_info = {}
+
+        def _null_sources(count_key, info_key, fallback):
+            explicit = fresh_new.get(count_key)
+            if _is_count(explicit):
+                return explicit
+            if per_source_info:
+                return sum(
+                    1 for info in per_source_info.values()
+                    if not isinstance(info, dict)
+                    or not _is_count(info.get(info_key)))
+            return fallback
+
+        new_null = _null_sources(
+            "null_sources", "new_vs_previous",
+            totals["null_sources"])
+        first_null = _null_sources(
+            "first_seen_null_sources", "first_seen",
+            totals["null_sources"])
+        prior_ok = fresh_new.get("prior_status") == "ok"
+        prior_reason = _clean(
+            fresh_new.get("prior_missing_reason") or "unknown",
+            80)
         new_total = fresh_new.get("new_vs_previous_tick")
         if _is_count(new_total):
             headline += " new_vs_previous_tick=%d" % new_total
-            if totals["null_sources"]:
+            if new_null:
                 headline += " (partial: %d source(s) null)" % (
-                    totals["null_sources"])
+                    new_null)
+        elif prior_ok:
+            # Prior valid but no source computable (e.g. all
+            # throttled): name it, never prior_missing: unknown.
+            headline += (
+                " new_vs_previous_tick=null "
+                "(no computable sources: %d source(s) null)"
+                % new_null)
         else:
             headline += (" new_vs_previous_tick=null "
-                         "(prior_missing: %s)" % _clean(
-                             fresh_new.get(
-                                 "prior_missing_reason")
-                             or "unknown", 80))
+                         "(prior_missing: %s)" % prior_reason)
         first_total = fresh_new.get("first_seen")
         if _is_count(first_total):
             headline += " first_seen=%d" % first_total
+            if first_null:
+                headline += " (partial: %d source(s) null)" % (
+                    first_null)
+        elif prior_ok:
+            headline += (
+                " first_seen=null "
+                "(no computable sources: %d source(s) null)"
+                % first_null)
+        else:
+            headline += (" first_seen=null "
+                         "(prior_missing: %s)" % prior_reason)
         duplicates = fresh_new.get("duplicates_vs_seen")
         if isinstance(duplicates, dict) and all(
                 _is_count(duplicates.get(key)) for key in (

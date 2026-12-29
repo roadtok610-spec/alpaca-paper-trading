@@ -527,12 +527,49 @@ class IngestReadoutTests(unittest.TestCase):
         }
         text = render_summary(report, "Pipeline ingest")
         self.assertIn("new_vs_previous_tick=2", text)
-        self.assertIn("first_seen=3", text)
+        self.assertIn(
+            "first_seen=3 (partial: 1 source(s) null)", text)
         self.assertIn("url_only=1", text)
         self.assertIn("seen_set: size=42", text)
         self.assertIn("window_truncated=true", text)
         self.assertIn("gap_seconds=1800", text)
         self.assertNotIn("secret-seen", text)
+
+    def test_embedded_zero_computable_named_not_prior_missing(self):
+        # Data/QA #348 nit 1: prior-ok, zero computable sources
+        # (all throttled) names no-computable-sources; never
+        # prior_missing: unknown, never first_seen=0.
+        report = _ingest_report()
+        report["fresh_new"] = {
+            "prior_status": "ok",
+            "prior_missing_reason": None,
+            "new_vs_previous_tick": None,
+            "first_seen": None,
+            "computable_sources": 0,
+            "null_sources": 2,
+            "first_seen_computable_sources": 0,
+            "first_seen_null_sources": 2,
+            "duplicates_vs_seen": {
+                "denominator": 0, "url_only": 0,
+                "headline_only": 0, "union": 0},
+            "per_source": {
+                "alpaca-news": {
+                    "new_vs_previous": None, "first_seen": None,
+                    "null_reason": "throttled:http_429"},
+                "google-news-earnings": {
+                    "new_vs_previous": None, "first_seen": None,
+                    "null_reason": "throttled:http_429"},
+            },
+        }
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn(
+            "new_vs_previous_tick=null "
+            "(no computable sources: 2 source(s) null)", text)
+        self.assertIn(
+            "first_seen=null "
+            "(no computable sources: 2 source(s) null)", text)
+        self.assertNotIn("prior_missing: unknown", text)
+        self.assertNotIn("first_seen=0", text)
 
     def test_embedded_prior_missing_renders_null_reason(self):
         report = _ingest_report()
