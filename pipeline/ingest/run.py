@@ -40,10 +40,27 @@ still fails the whole run closed before any fetch
 (missing_credentials). Write mode keeps the old behaviour: an
 auth rejection raises before any write, so a write dispatch
 never lands a partial-source manifest as if it were complete.
+
+Bounded pagination (pagination.py; Primary ruling #pipeline
+ts 1798513727.664059): EDGAR (start offset) and Alpaca News
+(next_page_token) fetch extra pages newest-first until coverage
+back to the prior tick's last_successful_fetch_ts is proven, the
+registry max_pages cap (4) hits, or host spacing / tick deadline
+/ write-cap headroom truncates -- counted in the source report's
+pagination block, truncated=true, never an invented count and
+never burst past host spacing. prior_missing fetches a single
+page. Failure semantics are the single-page contract applied to
+the whole page sequence: auth on any page is the contained
+auth_failed outcome above, a mid-pagination throttle is
+throttled_skip with partial pages discarded, a later-page parse
+failure fails the run. The page token is in-memory only and is
+redacted from failure details. Merging enables no source, no
+cadence, and no write; Phase 4 stays Ben-gated.
 """
 import json
 import os
 import time
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 
@@ -54,6 +71,8 @@ from .batcher import (
     manifest_key,
 )
 from .caps import (
+    CLASS_A_PER_RUN,
+    PUT_PER_RUN,
     RUNTIME_SECONDS,
     CapCounter,
     CapExceeded,
@@ -94,7 +113,19 @@ from .normalize import (
     require_source_id,
 )
 from .registry import RegistryError, enabled_sources, feed_url
-from .seen_set import build_tick_state, headline_hash, url_hash
+from .pagination import (
+    PAGINATED_FAMILIES,
+    PaginationTracker,
+    decide_next_page,
+    parse_item_ts,
+    write_cap_headroom_ok,
+)
+from .seen_set import (
+    build_tick_state,
+    headline_hash,
+    url_hash,
+    validate_prior_report,
+)
 from .rss import FeedParseError, parse_rss
 from .duplicate_guard import (
     DuplicateGuardError,
@@ -143,6 +174,76 @@ def _require_aware(moment, label):
 def _iso_z(moment):
     _require_aware(moment, "timestamp")
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _redact_token(text, token):
+    """Failure detail with the page token removed.
+
+    fetch_feed error messages name the URL, and an Alpaca page
+    URL carries page_token; the token must never enter a
+    report, manifest, or log. Redact raw and URL-quoted forms.
+    """
+    if not token:
+        return text
+    redacted = text.replace(token, "REDACTED")
+    quoted = urllib.parse.quote_plus(token)
+    if quoted != token:
+        redacted = redacted.replace(quoted, "REDACTED")
+    return redacted
+
+
+def _pagination_plan(entry, prior_state, now):
+    """(boundary, single_page_reason, max_pages) for one source.
+
+    Boundary is the prior tick's last_successful_fetch_ts for
+    this source from the validated prior report. Anything else
+    -- prior_missing, source absent from the prior, malformed
+    or future boundary -- is single-page with a named reason,
+    never an unbounded backfill against an unknown boundary.
+    """
+    max_pages = entry.get("max_pages", 1)
+    if not isinstance(max_pages, int) \
+            or isinstance(max_pages, bool) or max_pages < 1:
+        max_pages = 1
+    max_pages = min(max_pages, 4)
+    if not prior_state["ok"]:
+        return None, "prior_missing_single_page", max_pages
+    raw = prior_state["last_success"].get(entry["id"])
+    if raw is None:
+        return None, "no_boundary_single_page", max_pages
+    boundary = parse_item_ts(raw)
+    if boundary is None or boundary >= now:
+        return None, "invalid_boundary_single_page", max_pages
+    return boundary, None, max_pages
+
+
+def _late_arrival_count(observations, *, family, boundary,
+                        prior_ids):
+    """Items at/before the boundary whose identity was not in
+    the prior seen-set (Pipeline build note 1, #pipeline
+    ts 1798514776.475819): late-indexed items the boundary stop
+    rule would otherwise miss silently. Identity is the
+    record_id the seen-set carries; a malformed link has no
+    record_id and is already a counted terminal failure."""
+    from .canonical import (
+        InvalidUrlError,
+        canonicalize_url,
+        record_id,
+    )
+    count = 0
+    for observation in observations:
+        stamp = parse_item_ts(observation.pub_date_raw)
+        if stamp is None or stamp > boundary:
+            continue
+        try:
+            rid = record_id(
+                family, observation.source_native_id,
+                canonicalize_url(observation.link))
+        except InvalidUrlError:
+            continue
+        if rid not in prior_ids:
+            count += 1
+    return count
 
 
 def stamp_outlet_provenance(observations, entry):
@@ -354,6 +455,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     outcome = "success"
     reason = None
     writer = None
+    # Page token of the fetch in flight, for redacting it
+    # from any failure detail that names the page URL.
+    active_page_token = []
     # Cadence runner: validate before any fetch; an invalid
     # pinned config fails the tick closed with zero requests.
     cadence_plan_by_source = {}
@@ -533,6 +637,28 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # sleep, while EDGAR 8-K -> 6-K waits the full registry
         # interval (15s at 4/minute, far inside SEC fair access).
         last_fetch_at_by_host = {}
+        # Prior seen-set state for bounded pagination, validated
+        # once before any fetch with the same validator
+        # build_tick_state applies at report time: an invalid
+        # prior is prior_missing here too, so pagination falls
+        # back to single-page and fresh counts stay null with
+        # the same named reason. Nothing here fails the tick.
+        prior_state = {"ok": False, "last_success": {},
+                       "prior_ids": set()}
+        if prior_report is not None:
+            prior_ok, _prior_reason = validate_prior_report(
+                prior_report, current_tick_ts=now)
+            if prior_ok:
+                seen = prior_report["seen_set"]
+                prior_state = {
+                    "ok": True,
+                    "last_success": dict(
+                        seen.get("last_successful_fetch_ts")
+                        or {}),
+                    "prior_ids": {
+                        item["record_id"]
+                        for item in seen.get("entries") or []},
+                }
         for entry in enabled:
             guard.check()
             if cadence_validated.get("enabled"):
@@ -618,11 +744,26 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
-            last_fetch_at = last_fetch_at_by_host.get(entry["host"])
-            if last_fetch_at is not None:
-                elapsed = time.monotonic() - last_fetch_at
-                if elapsed < interval:
-                    sleep(interval - elapsed)
+            # Bounded pagination plan (pagination.py): only
+            # EDGAR/Alpaca carry a tracker; every other family
+            # fetches exactly one page as before.
+            paginated = entry["family"] in PAGINATED_FAMILIES
+            if paginated:
+                boundary, single_page_reason, max_pages = \
+                    _pagination_plan(entry, prior_state, now)
+                tracker = PaginationTracker(
+                    max_pages=max_pages, boundary=boundary)
+                page_size = entry.get(
+                    "limit", 50) if entry["family"] == \
+                    "alpaca-news" else entry.get("count", 100)
+                if not isinstance(page_size, int) \
+                        or isinstance(page_size, bool) \
+                        or page_size < 1:
+                    page_size = 50 if entry["family"] == \
+                        "alpaca-news" else 100
+            else:
+                boundary, single_page_reason = None, None
+                tracker, page_size = None, 0
             # Outcome-unknown guard: an unexpected exception after
             # the fetch starts (parser bug, limiter, downstream
             # apply) must still record the attempt, or a crash loop
@@ -633,40 +774,188 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             # the state back in a finally either way).
             fetch_started = False
             attempt_recorded = False
+            skip_source = False
+            pagination_stop = None
+            pagination_truncated = None
+            next_page_token_present = False
+            page_token = ""
+            seen_page_tokens = set()
+            start_offset = 0
+            fetch_started_monotonic = None
+            parsed = None
             try:
                 fetched_at = started_at
                 limiter = HostLimiter(entry["max_concurrent"])
-                try:
-                    with limiter.acquire(entry["host"]):
-                        # Slow sources get one transport attempt: each
-                        # in-run retry counts against the source quota,
-                        # so cadence backoff is the retry mechanism.
-                        fetch_started = True
-                        result = fetch_feed(
-                            url, transport,
-                            conditional_state=conditional_state,
-                            sleep=sleep, extra_headers=extra_headers,
-                            max_attempts=1 if is_slow(entry) else 3)
-                except FetchError as exc:
-                    if cadence_state is not None:
-                        _record_attempt(entry, now,
-                                       exc.reason)
-                        attempt_recorded = True
-                    if (entry["family"] == "alpaca-news"
-                            and exc.reason in AUTH_FAILURE_REASONS
-                            and mode != "write"):
-                        # Contained, not forgiven (module
-                        # docstring): counted auth_failed entry
-                        # + top-level failure, other sources
-                        # continue, run outcome still failed.
+                while True:
+                    # Host spacing before every page fetch,
+                    # measured from the last fetch to the same
+                    # host (page 1 included, as before).
+                    last_fetch_at = last_fetch_at_by_host.get(
+                        entry["host"])
+                    required_sleep = 0.0
+                    if last_fetch_at is not None:
+                        elapsed = time.monotonic() - last_fetch_at
+                        if elapsed < interval:
+                            required_sleep = interval - elapsed
+                    if tracker is not None \
+                            and tracker.pages_fetched >= 1:
+                        # Budget gate before fetching another
+                        # page: deadline/host spacing and
+                        # write-cap headroom truncate counted,
+                        # never burst. Coverage/cap/token stops
+                        # were already decided after the last
+                        # page; this gate only stops for budget.
+                        budget_stop = decide_next_page(
+                            pages_fetched=tracker.pages_fetched,
+                            max_pages=tracker.max_pages,
+                            reached_boundary=False,
+                            has_next_page=True,
+                            remaining_seconds=
+                            guard.remaining_seconds(),
+                            required_sleep_seconds=required_sleep,
+                            cap_headroom_ok=write_cap_headroom_ok(
+                                usage=caps.usage(),
+                                existing_records=max(
+                                    len(all_raw),
+                                    len(all_normalized)),
+                                source_records=len(tracker.records),
+                                page_size=page_size,
+                                class_a_cap=CLASS_A_PER_RUN,
+                                put_cap=PUT_PER_RUN))
+                        if budget_stop is not None:
+                            pagination_stop = budget_stop
+                            break
+                    if required_sleep > 0:
+                        sleep(required_sleep)
+                    if tracker is None \
+                            or tracker.pages_fetched == 0:
+                        page_url = url
+                        current_page_token = ""
+                    elif entry["family"] == "alpaca-news":
+                        page_url = feed_url(
+                            entry, page_token=page_token)
+                        current_page_token = page_token
+                    else:
+                        page_url = feed_url(
+                            entry, start=start_offset)
+                        current_page_token = ""
+                    active_page_token[:] = [current_page_token]
+                    try:
+                        with limiter.acquire(entry["host"]):
+                            # Slow sources get one transport
+                            # attempt: each in-run retry counts
+                            # against the source quota, so
+                            # cadence backoff is the retry
+                            # mechanism.
+                            fetch_started = True
+                            if fetch_started_monotonic is None:
+                                fetch_started_monotonic = \
+                                    time.monotonic()
+                            result = fetch_feed(
+                                page_url, transport,
+                                conditional_state=(
+                                    conditional_state
+                                    if tracker is None
+                                    or tracker.pages_fetched == 0
+                                    else {}),
+                                sleep=sleep,
+                                extra_headers=extra_headers,
+                                max_attempts=1 if is_slow(entry)
+                                else 3)
+                    except FetchError as exc:
+                        if cadence_state is not None:
+                            _record_attempt(entry, now,
+                                            exc.reason)
+                            attempt_recorded = True
                         last_fetch_at_by_host[entry["host"]] = \
                             time.monotonic()
-                        auth_failed_sources.append(entry["id"])
-                        auth_failure_reason = exc.reason
-                        failure = {"reason": exc.reason,
-                                   "detail": str(exc)}
-                        failures.append(failure)
-                        _append_source({
+                        fetch_seconds = (
+                            time.monotonic()
+                            - fetch_started_monotonic
+                            if fetch_started_monotonic is not None
+                            else None)
+                        detail = _redact_token(
+                            str(exc), current_page_token)
+                        if (entry["family"] == "alpaca-news"
+                                and exc.reason
+                                in AUTH_FAILURE_REASONS
+                                and mode != "write"):
+                            # Contained, not forgiven (module
+                            # docstring): counted auth_failed
+                            # entry + top-level failure, other
+                            # sources continue, run outcome
+                            # still failed. Partial pages are
+                            # discarded, never a complete fetch.
+                            auth_failed_sources.append(entry["id"])
+                            auth_failure_reason = exc.reason
+                            failure = {"reason": exc.reason,
+                                       "detail": detail}
+                            failures.append(failure)
+                            auth_entry = {
+                                "source": entry["id"],
+                                "family": entry["family"],
+                                "feed_url": url,
+                                "fetched_at": fetched_at,
+                                "items_seen": 0,
+                                "records": 0,
+                                "duplicates": 0,
+                                "failures": [failure],
+                                "record_ids": [],
+                                "content_hashes": [],
+                                "auth_failed": True,
+                                "auth_reason": exc.reason,
+                                "attempt_outcome": exc.reason,
+                            }
+                            if tracker is not None:
+                                auth_entry["pagination"] = \
+                                    tracker.block(
+                                        stop_reason="auth_failed",
+                                        fetch_seconds=
+                                        fetch_seconds)
+                            _append_source(auth_entry)
+                            skip_source = True
+                            break
+                        if exc.reason not in THROTTLED_REASONS:
+                            if entry["id"] in \
+                                    cadence_plan_by_source:
+                                failed_entry = {
+                                    "source": entry["id"],
+                                    "family": entry["family"],
+                                    "feed_url": url,
+                                    "fetched_at": fetched_at,
+                                    "items_seen": 0,
+                                    "records": 0,
+                                    "duplicates": 0,
+                                    "failures": [{
+                                        "reason": exc.reason,
+                                        "detail": detail}],
+                                    "attempt_outcome": exc.reason,
+                                    "record_ids": [],
+                                    "content_hashes": [],
+                                }
+                                if tracker is not None:
+                                    failed_entry["pagination"] = \
+                                        tracker.block(
+                                            stop_reason=(
+                                                "auth_failed"
+                                                if exc.reason in
+                                                AUTH_FAILURE_REASONS
+                                                else "fetch_failed"),
+                                            fetch_seconds=
+                                            fetch_seconds)
+                                _append_source(failed_entry)
+                            raise
+                        # Throttled host, healthy pipeline:
+                        # counted non-failure, other sources
+                        # continue. The cadence attempt above
+                        # still counts (429 backoff for slow
+                        # sources); for the q15 source the next
+                        # tick is the retry. A mid-pagination
+                        # throttle discards partial pages: the
+                        # source is throttled/null for the tick,
+                        # distinct from truncation.
+                        throttled_sources.append(entry["id"])
+                        throttled_entry = {
                             "source": entry["id"],
                             "family": entry["family"],
                             "feed_url": url,
@@ -674,17 +963,98 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             "items_seen": 0,
                             "records": 0,
                             "duplicates": 0,
-                            "failures": [failure],
+                            "failures": [],
                             "record_ids": [],
                             "content_hashes": [],
-                            "auth_failed": True,
-                            "auth_reason": exc.reason,
+                            "throttled_skip": True,
+                            "throttle_reason": exc.reason,
                             "attempt_outcome": exc.reason,
-                        })
-                        continue
-                    if exc.reason not in THROTTLED_REASONS:
+                        }
+                        if tracker is not None:
+                            throttled_entry["pagination"] = \
+                                tracker.block(
+                                    stop_reason="throttled",
+                                    fetch_seconds=fetch_seconds)
+                        _append_source(throttled_entry)
+                        skip_source = True
+                        break
+                    last_fetch_at_by_host[entry["host"]] = \
+                        time.monotonic()
+                    if tracker is None \
+                            or tracker.pages_fetched == 0:
+                        update_conditional_state(
+                            conditional_state, url, result)
+                    if result.not_modified:
+                        if tracker is not None \
+                                and tracker.pages_fetched >= 1:
+                            # Page>1 sends no conditional
+                            # headers, so a 304 there is a
+                            # server contract breach; partial
+                            # pages are not a complete fetch.
+                            raise _RunFailed(
+                                "unexpected_not_modified",
+                                "source %r page %d returned 304 "
+                                "without conditional headers"
+                                % (entry["id"],
+                                   tracker.pages_fetched + 1))
+                        if cadence_state is not None:
+                            _record_attempt(entry, now,
+                                            "not_modified")
+                            attempt_recorded = True
+                        not_modified_entry = {
+                            "source": entry["id"],
+                            "family": entry["family"],
+                            "feed_url": url,
+                            "fetched_at": fetched_at,
+                            "items_seen": 0,
+                            "records": 0,
+                            "duplicates": 0,
+                            "failures": [],
+                            "record_ids": [],
+                            "content_hashes": [],
+                            "not_modified": True,
+                            "attempt_outcome": "not_modified",
+                        }
+                        if tracker is not None:
+                            not_modified_entry["pagination"] = \
+                                tracker.block(
+                                    stop_reason="not_modified",
+                                    fetch_seconds=(
+                                        time.monotonic()
+                                        - fetch_started_monotonic
+                                        if fetch_started_monotonic
+                                        is not None else None))
+                        _append_source(not_modified_entry)
+                        skip_source = True
+                        break
+                    try:
+                        if entry["kind"] == "alpaca-json":
+                            parsed = parse_alpaca_news(result.body)
+                        elif entry["kind"] == "atom":
+                            parsed = parse_atom(
+                                result.body, entry["family"])
+                        elif entry["kind"] == "rss":
+                            parsed = parse_rss(
+                                result.body, entry["family"])
+                        else:
+                            raise _RunFailed(
+                                "unknown_source_kind",
+                                "source %r has kind %r with no "
+                                "parser" % (entry["id"],
+                                            entry["kind"]))
+                    except _RunFailed as exc:
+                        if cadence_state is not None:
+                            _record_attempt(entry, now,
+                                            exc.reason)
+                            attempt_recorded = True
+                        raise
+                    except FeedParseError as exc:
+                        if cadence_state is not None:
+                            _record_attempt(entry, now,
+                                            "feed_parse_error")
+                            attempt_recorded = True
                         if entry["id"] in cadence_plan_by_source:
-                            _append_source({
+                            parse_entry = {
                                 "source": entry["id"],
                                 "family": entry["family"],
                                 "feed_url": url,
@@ -693,148 +1063,158 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 "records": 0,
                                 "duplicates": 0,
                                 "failures": [{
-                                    "reason": exc.reason,
+                                    "reason": "feed_parse_error",
                                     "detail": str(exc)}],
-                                "attempt_outcome": exc.reason,
+                                "attempt_outcome":
+                                    "feed_parse_error",
                                 "record_ids": [],
                                 "content_hashes": [],
-                            })
-                        raise
-                    # Throttled host, healthy pipeline: counted
-                    # non-failure, other sources continue. The
-                    # cadence attempt above still counts (429
-                    # backoff for slow sources); for the q15
-                    # source the next tick is the retry.
-                    last_fetch_at_by_host[entry["host"]] = time.monotonic()
-                    throttled_sources.append(entry["id"])
-                    _append_source({
-                        "source": entry["id"],
-                        "family": entry["family"],
-                        "feed_url": url,
-                        "fetched_at": fetched_at,
-                        "items_seen": 0,
-                        "records": 0,
-                        "duplicates": 0,
-                        "failures": [],
-                        "record_ids": [],
-                        "content_hashes": [],
-                        "throttled_skip": True,
-                        "throttle_reason": exc.reason,
-                        "attempt_outcome": exc.reason,
-                    })
-                    continue
-                last_fetch_at_by_host[entry["host"]] = time.monotonic()
-                update_conditional_state(conditional_state, url, result)
-                if result.not_modified:
-                    if cadence_state is not None:
-                        _record_attempt(entry, now,
-                                       "not_modified")
-                        attempt_recorded = True
-                    _append_source({
-                        "source": entry["id"],
-                        "family": entry["family"],
-                        "feed_url": url,
-                        "fetched_at": fetched_at,
-                        "items_seen": 0,
-                        "records": 0,
-                        "duplicates": 0,
-                        "failures": [],
-                        "record_ids": [],
-                        "content_hashes": [],
-                        "not_modified": True,
-                        "attempt_outcome": "not_modified",
-                    })
-                    continue
-                try:
-                    if entry["kind"] == "alpaca-json":
-                        parsed = parse_alpaca_news(result.body)
-                    elif entry["kind"] == "atom":
-                        parsed = parse_atom(result.body, entry["family"])
-                    elif entry["kind"] == "rss":
-                        parsed = parse_rss(result.body, entry["family"])
+                            }
+                            if tracker is not None:
+                                parse_entry["pagination"] = \
+                                    tracker.block(
+                                        stop_reason=
+                                        "feed_parse_error",
+                                        fetch_seconds=(
+                                            time.monotonic()
+                                            - fetch_started_monotonic
+                                            if fetch_started_monotonic
+                                            is not None else None))
+                            _append_source(parse_entry)
+                        raise _RunFailed("feed_parse_error",
+                                         str(exc))
+                    if tracker is None:
+                        next_page_token_present = \
+                            parsed.next_page_token_present
+                        break
+                    reached_boundary = tracker.add_page(
+                        parsed,
+                        payload_bytes=len(result.body or b""))
+                    next_page_token_present = \
+                        parsed.next_page_token_present
+                    token_issue = None
+                    if entry["family"] == "alpaca-news":
+                        if parsed.next_page_token_present \
+                                and not parsed.next_page_token:
+                            token_issue = "invalid_page_token"
+                            has_next_page = False
+                        elif parsed.next_page_token \
+                                and parsed.next_page_token \
+                                in seen_page_tokens:
+                            token_issue = "repeated_page_token"
+                            has_next_page = True
+                        else:
+                            has_next_page = bool(
+                                parsed.next_page_token)
+                            page_token = parsed.next_page_token
+                            if page_token:
+                                seen_page_tokens.add(page_token)
                     else:
-                        raise _RunFailed(
-                            "unknown_source_kind",
-                            "source %r has kind %r with no parser"
-                            % (entry["id"], entry["kind"]))
-                except _RunFailed as exc:
-                    if cadence_state is not None:
-                        _record_attempt(entry, now,
-                                       exc.reason)
-                        attempt_recorded = True
-                    raise
-                except FeedParseError as exc:
-                    if cadence_state is not None:
-                        _record_attempt(entry, now,
-                                       "feed_parse_error")
-                        attempt_recorded = True
-                    if entry["id"] in cadence_plan_by_source:
-                        _append_source({
-                            "source": entry["id"],
-                            "family": entry["family"],
-                            "feed_url": url,
-                            "fetched_at": fetched_at,
-                            "items_seen": 0,
-                            "records": 0,
-                            "duplicates": 0,
-                            "failures": [{
-                                "reason": "feed_parse_error",
-                                "detail": str(exc)}],
-                            "attempt_outcome": "feed_parse_error",
-                            "record_ids": [],
-                            "content_hashes": [],
-                        })
-                    raise _RunFailed("feed_parse_error", str(exc))
+                        page_items = (len(parsed.records)
+                                      + len(parsed.failures))
+                        has_next_page = page_items >= page_size \
+                            and page_items > 0
+                        start_offset += page_size
+                    if single_page_reason is not None:
+                        pagination_stop = single_page_reason
+                        pagination_truncated = bool(
+                            has_next_page or token_issue)
+                        break
+                    stop = decide_next_page(
+                        pages_fetched=tracker.pages_fetched,
+                        max_pages=tracker.max_pages,
+                        reached_boundary=reached_boundary,
+                        has_next_page=has_next_page,
+                        ordering_violations=
+                        tracker.ordering_violations,
+                        token_issue=token_issue)
+                    if stop is not None:
+                        pagination_stop = stop
+                        break
+                    # Otherwise fetch the next page; the budget
+                    # gate at the top of the loop decides
+                    # deadline/host_budget/cap_headroom first.
+                if skip_source:
+                    continue
+                fetch_seconds = (
+                    time.monotonic() - fetch_started_monotonic
+                    if fetch_started_monotonic is not None
+                    else None)
+                if tracker is not None:
+                    parsed_records = tracker.records
+                    parsed_failures = tracker.failures
+                    late_arrivals = (
+                        _late_arrival_count(
+                            parsed_records,
+                            family=entry["family"],
+                            boundary=boundary,
+                            prior_ids=prior_state["prior_ids"])
+                        if boundary is not None else None)
+                else:
+                    parsed_records = parsed.records
+                    parsed_failures = parsed.failures
+                    late_arrivals = None
                 # EDGAR first-fetch flood bound: drop filings
                 # older than the registry lookback, counted in
                 # the source report below (items_seen stays the
                 # pre-filter feed count so the report foots:
-                # items_seen = failures + dropped + kept parsed).
+                # items_seen = failures + dropped + kept parsed
+                # + duplicates_across_pages).
                 dropped_stale = 0
                 dropped_unparseable_date = 0
                 if entry["family"] == "edgar":
-                    (parsed.records, dropped_stale,
+                    (parsed_records, dropped_stale,
                      dropped_unparseable_date) = apply_lookback(
-                        parsed.records, now,
+                        parsed_records, now,
                         entry["lookback_minutes"])
-                stamp_outlet_provenance(parsed.records, entry)
+                stamp_outlet_provenance(parsed_records, entry)
                 records, duplicates, hints, link_failures = \
                     apply_observations(
-                        prior_by_id, parsed.records, source=entry["family"],
+                        prior_by_id, parsed_records,
+                        source=entry["family"],
                         feed_url=url, fetched_at=fetched_at,
                         registry_version=registry["version"],
                         source_id=entry["id"])
-                # Raw keeps every parsed observation verbatim (duplicates
-                # and malformed-link items included, the latter flagged
-                # malformed_link with record_id=None); normalized above
-                # excludes malformed links as terminal failures.
+                # Raw keeps every parsed observation verbatim
+                # (duplicates and malformed-link items included,
+                # the latter flagged malformed_link with
+                # record_id=None); normalized above excludes
+                # malformed links as terminal failures.
+                # Cross-page duplicates were dropped in the
+                # pagination merge, counted in the block and in
+                # duplicates below.
                 raw_obs = [
                     build_raw_observation(
                         obs, source=entry["family"], feed_url=url,
                         fetched_at=fetched_at, source_id=entry["id"])
-                    for obs in parsed.records]
+                    for obs in parsed_records]
                 all_raw.extend(raw_obs)
                 all_normalized.extend(records)
                 hints_all.extend(hints)
-                source_failures = parsed.failures + link_failures
+                source_failures = parsed_failures + link_failures
                 failures.extend(source_failures)
                 if cadence_state is not None:
                     _record_attempt(entry, now, "success")
                     attempt_recorded = True
-                _append_source({
+                cross_page_duplicates = (
+                    tracker.duplicates_across_pages
+                    if tracker is not None else 0)
+                source_entry = {
                     "source": entry["id"],
                     "family": entry["family"],
                     "feed_url": url,
                     "fetched_at": fetched_at,
-                    "items_seen": (len(parsed.records)
-                                   + len(parsed.failures)
+                    "items_seen": (len(parsed_records)
+                                   + len(parsed_failures)
                                    + dropped_stale
-                                   + dropped_unparseable_date),
+                                   + dropped_unparseable_date
+                                   + cross_page_duplicates),
                     "dropped_stale": dropped_stale,
                     "dropped_unparseable_date":
                         dropped_unparseable_date,
                     "records": len(records),
-                    "duplicates": duplicates,
+                    "duplicates": duplicates
+                    + cross_page_duplicates,
                     "failures": source_failures,
                     # Explicit attempt outcome stamped at the
                     # fetch site: a 2xx parseable fetch is
@@ -843,7 +1223,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     # malformed_link entries.
                     "attempt_outcome": "success",
                     "record_ids": [r["record_id"] for r in records],
-                    "content_hashes": [r["content_hash"] for r in records],
+                    "content_hashes": [r["content_hash"]
+                                       for r in records],
                     "published_at_raw": [
                         r["published_at_raw"] for r in records],
                     # Aligned hashes-only identity for the
@@ -856,8 +1237,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         headline_hash(r["title"])
                         for r in records],
                     "next_page_token_present":
-                        parsed.next_page_token_present,
-                })
+                        next_page_token_present,
+                }
+                if tracker is not None:
+                    source_entry["pagination"] = tracker.block(
+                        stop_reason=pagination_stop,
+                        fetch_seconds=fetch_seconds,
+                        late_arrivals=late_arrivals,
+                        truncated=pagination_truncated)
+                _append_source(source_entry)
             except BaseException:
                 if fetch_started and not attempt_recorded \
                         and cadence_state is not None:
@@ -961,8 +1349,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # diagnosis. Throttles never reach here (throttled_skip).
         outcome = "failed"
         reason = exc.reason
-        failures.append({"reason": exc.reason,
-                         "detail": str(exc)})
+        failures.append({
+            "reason": exc.reason,
+            "detail": _redact_token(
+                str(exc),
+                active_page_token[0] if active_page_token
+                else "")})
     except CapExceeded as exc:
         outcome = "failed"
         reason = "cap_exceeded"
