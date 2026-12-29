@@ -50,6 +50,11 @@ Definitions pinned here so every recompute agrees:
   are counted, excluded from every count, and make the
   summary inexact (entries_in_window becomes a lower bound),
   same fail-closed shape as apply_lookback in edgar.py.
+  Future-dated entries (clock skew) are likewise counted
+  separately, never counted fresh, and make the summary
+  inexact: a page whose stamps run ahead of fetched_at
+  cannot prove its window count is complete (Data #360
+  review nit 1, Dec 29 2026).
 - No invented counts: a censored summary reports
   fresh_per_window as a lower bound with exact=False; it
   never extrapolates a rate from the page span. Span is
@@ -132,7 +137,8 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
     page_full = entries >= page_size
     censored = bool(page_full and oldest is not None
                     and oldest > window_start)
-    exact = not censored and unparseable == 0
+    exact = (not censored and unparseable == 0
+             and future_dated == 0)
     return {
         "form_type": form_type,
         "fetched_at": fetched.isoformat(),
@@ -186,10 +192,14 @@ def pacing_seconds(page_counts,
     """Host-spacing cost of a tick's EDGAR pages, in seconds.
 
     All EDGAR forms share the one sec.gov host budget, so the
-    cost is total pages x spacing regardless of form split:
-    4 forms x 4 pages x 15s = 240s of spacing alone, before
-    fetch/parse time -- the arithmetic that makes per-form
-    depth a tick-budget decision, not a per-form one.
+    budget cost is total pages x spacing regardless of form
+    split: 4 forms x 4 pages x 15s = 240s. That is a budget
+    upper bound, NOT elapsed sleep: the first fetch does not
+    sleep and fetch time counts toward the interval (run.py),
+    so actual waiting is at most (total_pages - 1) x spacing
+    -- pacing_wait_seconds below (Data #360 review nit 3).
+    Either way per-form depth is a tick-budget decision, not
+    a per-form one.
     """
     if spacing_seconds < 0:
         raise ValueError("spacing_seconds must be non-negative")
@@ -197,6 +207,25 @@ def pacing_seconds(page_counts,
     if total_pages < 0:
         raise ValueError("page counts must be non-negative")
     return total_pages * spacing_seconds
+
+
+def pacing_wait_seconds(page_counts,
+                        spacing_seconds=DEFAULT_HOST_SPACING_SECONDS):
+    """Upper bound on sleep actually waited for a tick's pages.
+
+    Spacing is measured from the last fetch to the same host
+    (run.py): the first page never sleeps, and each later
+    page sleeps at most spacing minus the previous fetch's
+    elapsed time. So 16 pages at 15s spacing wait at most
+    15 x 15s = 225s, not the 240s budget pacing_seconds
+    reports. Fetch/parse time only reduces the wait.
+    """
+    if spacing_seconds < 0:
+        raise ValueError("spacing_seconds must be non-negative")
+    total_pages = sum(page_counts)
+    if total_pages < 0:
+        raise ValueError("page counts must be non-negative")
+    return max(0, total_pages - 1) * spacing_seconds
 
 
 def allocate_pages(needs, max_total_pages,
@@ -244,8 +273,16 @@ def allocate_pages(needs, max_total_pages,
     starved = [need["form_type"] for need in needs
                if allocation[need["form_type"]]
                < need["pages_needed"]]
+    # A form whose need is itself a lower bound (censored /
+    # inexact page) can look satisfied at its lower-bound
+    # need while truly needing more; name those forms so a
+    # satisfied-looking allocation is never read as proven
+    # depth (Data #360 review nit 2).
+    lower_bound_forms = [need["form_type"] for need in needs
+                         if need.get("is_lower_bound")]
     return {
         "allocation": allocation,
         "total_pages": sum(allocation.values()),
         "starved": starved,
+        "lower_bound_forms": lower_bound_forms,
     }

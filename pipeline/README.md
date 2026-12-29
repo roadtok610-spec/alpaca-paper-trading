@@ -190,12 +190,25 @@ terms reading).
   Unparseable/naive stamps and future-dated entries are counted
   separately and make the count inexact. It also prices depth
   against `max_pages=4` and the shared 4/minute host spacing
-  (4 forms x 4 pages x 15s = 240s of spacing alone) and
+  (4 forms x 4 pages x 15s = 240s budget upper bound; actual
+  sleep waits at most 225s, first fetch never sleeps) and
   allocates pages round-robin across forms so truncation cannot
-  starve the last form, naming any starved form. It fetches
-  nothing and registers/enables/polls nothing; the page-1 fetch
-  itself (incl. a post-close Form 4 sample) and
-  registration/enablement/storage remain gated as above.
+  starve the last form, naming any starved form and any form
+  whose need is only a lower bound. It fetches nothing itself.
+- `edgar_sizing_actions.py` + `.github/workflows/
+  pipeline-edgar-sizing.yml` — dispatch-only page-1 sizing
+  measurement (Dec 29, 2026, QA; Primary #prs
+  ts 1798564098.302349): manual dispatch only, pinned samples
+  (`daytime` = 8-K/6-K/4/SCHEDULE 13D, `post_close_form4` =
+  Form 4 after 14:00 MST), page 1 at count=100 with 15s host
+  spacing, declared contact from the `USER_AGENT_CONTACT`
+  Actions secret only (missing/blank fails closed pre-fetch,
+  value never in the report). The report carries the raw
+  entry timestamps per form (spill included) in the run log
+  and as an artifact for Data's independent recompute, plus
+  exact-form/spill counts and the `edgar_sizing` summary.
+  Measurement only: registry untouched, nothing registered/
+  enabled/polled/stored, `writes_attempted` 0.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
   Primary #pipeline ts 1798299938.826369 — Alpaca News q15 first,
