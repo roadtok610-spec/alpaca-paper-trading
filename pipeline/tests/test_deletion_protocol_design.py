@@ -116,12 +116,12 @@ class DeletionProtocolDesignNoteTestCase(unittest.TestCase):
                       self.readme)
 
     def test_nothing_implemented_or_enabled(self):
-        # The proposed operation, enable variable, and audit
-        # prefix exist only in the design note, README, and
-        # this test -- never in workflows or ingest code.
-        needles = ("biweekly-body-expiry",
-                   "DELETION_WRITES_ENABLED",
-                   "manifests/deletion")
+        # Slice 1 (pure core) is built dormant: the operation
+        # name and audit prefix may appear only in
+        # ingest/body_expiry.py, never in workflows or other
+        # ingest code. The enable variable exists nowhere in
+        # code until the Ben-gated wiring slice.
+        core_only = ("biweekly-body-expiry", "manifests/deletion")
         roots = [os.path.join(REPO_DIR, ".github", "workflows"),
                  os.path.join(PIPELINE_DIR, "ingest")]
         for root in roots:
@@ -130,12 +130,17 @@ class DeletionProtocolDesignNoteTestCase(unittest.TestCase):
                 if not os.path.isfile(path):
                     continue
                 text = _read(path)
-                for needle in needles:
+                self.assertNotIn(
+                    "DELETION_WRITES_ENABLED", text,
+                    "enable variable must not appear in %s "
+                    "before the Ben-gated wiring slice" % path)
+                if name == "body_expiry.py":
+                    continue
+                for needle in core_only:
                     self.assertNotIn(
                         needle, text,
-                        "%s must not appear in %s before the "
-                        "reviewed implementation slice"
-                        % (needle, path))
+                        "%s must not appear in %s outside the "
+                        "dormant pure core" % (needle, path))
 
 
 if __name__ == "__main__":

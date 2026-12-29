@@ -412,10 +412,16 @@ terms reading).
   kill switch, audit log under `manifests/deletion/`
   carrying `record_ids` written before the first delete,
   verified-absent re-listing, no resurrection through
-  dedupe/decision-index. Design only: the all-bodies
-  `weekend_purge` disposition is an open review question,
-  implementation and every enablement step stay Ben-gated,
-  and merging the note deletes and schedules nothing.
+  dedupe/decision-index. Slice 1 (pure classification core,
+  `ingest/body_expiry.py`) is built dormant: UTC calendar-date
+  age basis (date-diff >= 15 candidate, exactly 14 kept),
+  two-phase linkage, excluded > age_unestablished precedence,
+  named read-only dry-run credential gate, caps projection,
+  and pre-delete/completion audit builders with no outcomes
+  in the pre-delete record. The all-bodies `weekend_purge`
+  disposition stays Primary-final when biweekly wiring lands;
+  dispatch wiring and every enablement step stay Ben-gated,
+  and merging the core deletes and schedules nothing.
 - `docs/off-hours-protocol-design.md` — weekend/off-hours
   curation protocol design note (Ben rulings Dec 27, 2026 via
   Primary #pipeline ts 1798400743.559619 / 1798401230.995379 /

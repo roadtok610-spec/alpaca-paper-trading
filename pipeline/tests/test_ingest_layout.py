@@ -417,7 +417,7 @@ class AuditAndPurgeTest(unittest.TestCase):
             now=datetime(2026, 12, 25, tzinfo=timezone.utc))
         self.assertEqual(
             [a["reason"] for a in plan["actions"]],
-            ["weekend_purge_lifecycle"] * 2)
+            ["biweekly_body_expiry_lifecycle"] * 2)
         self.assertEqual(plan["summary"]["expire_candidates"], 0)
 
 
