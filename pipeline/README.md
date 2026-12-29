@@ -150,7 +150,24 @@ terms reading).
   at/before the boundary absent from the prior seen-set count
   as `late_arrivals`, computed on the post-lookback kept
   records so a `dropped_stale` item on a >72h-gap tick is not
-  double-counted there. `prior_missing` is single-page. Run dispatch is by registry `kind`
+  double-counted there. `prior_missing` is single-page. Exact-form
+  re-filter (Dec 29, 2026, QA Form 4/Schedule 13D parser slice,
+  dormant — no new source registered): the SEC `type=` filter
+  matches by prefix, so entries whose exact form is neither the
+  registry `form_type` nor its `/A` amendment (e.g. 424B2/425 on a
+  future `type=4` page, Schedule 13G on a 13D page) drop counted
+  as `filtered_form_mismatch` in the source report, the
+  `pagination` block, and the `items_seen` footing — never a
+  record, never a failure, never silent; filtered entries still
+  occupy page slots for pagination page-full detection. Registry
+  validation pins `form_type` to `EDGAR_FORM_TYPES`
+  (`8-K`/`6-K`/`4`/`SCHEDULE 13D`; legacy `SC 13D` titles
+  canonicalize to `SCHEDULE 13D` in the parser, amendments ride
+  the base form's feed, 13G is out of scope). Form 4/13D
+  registration still owes volume/fresh-per-15 measurement,
+  headline-triage treatment, and the named filing-body test
+  (`docs/tier1-body-verification.md`); enablement/storage stay
+  Ben-gated. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
