@@ -104,6 +104,17 @@ def validate_registry(data):
             if not entry.get("form_type"):
                 raise RegistryError(
                     "edgar source %r needs a form_type" % entry["id"])
+            # Page size for offset pagination: bounded so a
+            # config edit cannot turn one page into an unbounded
+            # dump; max_pages bounds the page count separately.
+            count = entry.get("count", 100)
+            if not isinstance(count, int) \
+                    or isinstance(count, bool) \
+                    or not 1 <= count <= 100:
+                raise RegistryError(
+                    "edgar source %r count must be 1..100 "
+                    "(Atom page size), got %r"
+                    % (entry["id"], count))
             # The contact VALUE must never be committed (public
             # repo): only the secret NAME lives in the registry,
             # mirroring alpaca-news. A literal user_agent_contact
@@ -174,6 +185,29 @@ def validate_registry(data):
                         "enabled edgar source %r needs a positive "
                         "lookback_minutes (first-fetch flood bound)"
                         % entry["id"])
+        # Bounded pagination (Primary ruling #pipeline
+        # ts 1798513727.664059): only EDGAR (start offset) and
+        # Alpaca News (next_page_token) have a page mechanism,
+        # so max_pages must not validate on any other family --
+        # a stray value there would imply coverage the fetch
+        # loop does not provide. The cap is bounded to the
+        # approved starting hypothesis (4); raising it is a
+        # reviewed ruling, not a config edit. Absent means
+        # single-page (the pre-pagination behaviour).
+        if "max_pages" in entry:
+            if entry["family"] not in ("edgar", "alpaca-news"):
+                raise RegistryError(
+                    "source %r max_pages is edgar/alpaca-news "
+                    "only, family %r may not carry it"
+                    % (entry["id"], entry["family"]))
+            max_pages = entry["max_pages"]
+            if not isinstance(max_pages, int) \
+                    or isinstance(max_pages, bool) \
+                    or not 1 <= max_pages <= 4:
+                raise RegistryError(
+                    "source %r max_pages must be 1..4 (approved "
+                    "bounded-pagination cap), got %r"
+                    % (entry["id"], max_pages))
         # Tick-phase cadence is outlet-only (cadence.py: sources
         # with no quota/auth backoff to protect). skip_reason
         # honors cadence_mode/phase_offset_minutes family-blind,
@@ -372,8 +406,16 @@ def enabled_sources(registry):
     return [s for s in registry["sources"] if s.get("enabled")]
 
 
-def feed_url(entry):
-    """Build the feed URL for a registry entry."""
+def feed_url(entry, *, page_token=None, start=None):
+    """Build the feed URL for a registry entry.
+
+    ``start`` (EDGAR offset) and ``page_token`` (Alpaca) build
+    bounded-pagination page URLs; page 1 passes neither, so its
+    URL -- and its conditional-request state -- is unchanged
+    from the single-page era. A page_token URL is fetch-only:
+    callers must never put it in a report, manifest, or log
+    (run.py redacts it from failure details).
+    """
     if entry["family"] == "edgar":
         params = {
             "action": "getcurrent",
@@ -382,6 +424,8 @@ def feed_url(entry):
             "count": entry.get("count", 100),
             "output": "atom",
         }
+        if start:
+            params["start"] = start
         return EDGAR_BASE + "?" + urllib.parse.urlencode(params)
     if entry["family"] == "alpaca-news":
         # include_content=true (Ben ruling Dec 27, 2026, via Data
@@ -393,6 +437,8 @@ def feed_url(entry):
         symbols = entry.get("symbols") or []
         if symbols:
             params["symbols"] = ",".join(symbols)
+        if page_token:
+            params["page_token"] = page_token
         return ALPACA_NEWS_BASE + "?" + urllib.parse.urlencode(params)
     if entry["family"] in OUTLET_FAMILIES:
         url = entry.get("feed_url") or ""

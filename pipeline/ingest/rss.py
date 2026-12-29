@@ -41,8 +41,15 @@ class ParseResult:
     records: list = field(default_factory=list)
     failures: list = field(default_factory=list)
     # A paginated API had more pages than this poll fetched. The
-    # truncation is surfaced, never silent; the token is not kept.
+    # truncation is surfaced, never silent.
     next_page_token_present: bool = False
+    # The token itself, retained in memory only so run.py can
+    # fetch the next bounded page within the same tick. It must
+    # never enter a report, manifest, or log; run.py redacts it
+    # from failure details. Empty when absent or unusable (a
+    # present-but-unusable token still sets
+    # next_page_token_present, so truncation stays visible).
+    next_page_token: str = ""
 
 
 def _localname(tag):

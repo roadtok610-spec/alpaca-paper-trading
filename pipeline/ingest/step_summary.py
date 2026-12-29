@@ -47,6 +47,14 @@ Contract, pinned by tests:
   --previous-report, named not computable otherwise -- the
   readout never invents the diff. Record IDs themselves never
   render, only counts.
+- Bounded pagination (pagination.py; Primary ruling #pipeline
+  ts 1798513727.664059) renders per paginated source
+  (pages_fetched/page_cap, stop_reason, truncated=true/false
+  with no invented missed count, late_arrivals, cross-page
+  duplicates, payload_bytes/fetch_seconds) plus one aggregate
+  pagination line (pages, cap hits, truncated sources,
+  stop_reason counts) so market-hours truncation is observable
+  against first_seen in the same readout.
 - The CLI never fails the job: a missing, unreadable, or malformed
   report renders a named fallback line, and the process exits 0.
   The summary is a readout, not a gate; the dispatch step's own
@@ -399,6 +407,12 @@ def _source_lines(report, previous):
               "not_modified": 0, "fresh": 0, "future": 0,
               "unparseable": 0, "new": 0, "new_sources": 0,
               "null_sources": 0}
+    pagination_totals = {"sources": 0, "pages_fetched": 0,
+                         "page_cap_hits": 0,
+                         "truncated_sources": 0,
+                         "late_arrivals": 0,
+                         "late_null_sources": 0,
+                         "stop_reasons": {}}
     per_source = []
     for entry in entries:
         counts = {}
@@ -480,6 +494,46 @@ def _source_lines(report, previous):
         elif entry.get("not_modified") is True:
             totals["not_modified"] += 1
             line += " not_modified"
+        pagination = entry.get("pagination")
+        if isinstance(pagination, dict):
+            pagination_totals["sources"] += 1
+            pages = pagination.get("pages_fetched")
+            cap = pagination.get("page_cap")
+            if _is_count(pages):
+                pagination_totals["pages_fetched"] += pages
+            if pagination.get("page_cap_hit") is True:
+                pagination_totals["page_cap_hits"] += 1
+            if pagination.get("truncated") is True:
+                pagination_totals["truncated_sources"] += 1
+            stop_reason = pagination.get("stop_reason")
+            if isinstance(stop_reason, str) and stop_reason:
+                reasons = pagination_totals["stop_reasons"]
+                reasons[stop_reason] = \
+                    reasons.get(stop_reason, 0) + 1
+            late = pagination.get("late_arrivals")
+            if _is_count(late):
+                pagination_totals["late_arrivals"] += late
+            else:
+                pagination_totals["late_null_sources"] += 1
+            line += " pagination: pages_fetched=%s/%s" % (
+                pages if _is_count(pages) else "null",
+                cap if _is_count(cap) else "null")
+            line += " stop_reason=%s truncated=%s" % (
+                _clean(stop_reason or "null", 40),
+                "true" if pagination.get("truncated") is True
+                else "false")
+            line += " late_arrivals=%s" % (
+                late if _is_count(late) else "null")
+            for key in ("duplicates_across_pages",
+                        "ordering_violations",
+                        "payload_bytes"):
+                value = pagination.get(key)
+                if _is_count(value):
+                    line += " %s=%d" % (key, value)
+            fetch_seconds = pagination.get("fetch_seconds")
+            if isinstance(fetch_seconds, (int, float)) \
+                    and not isinstance(fetch_seconds, bool):
+                line += " fetch_seconds=%.3f" % fetch_seconds
         failures = entry.get("failures")
         if isinstance(failures, list) and failures:
             reasons = {}
@@ -605,6 +659,28 @@ def _source_lines(report, previous):
                 _clean(seen_set.get("schema_version"), 40),
                 _clean(seen_set.get(
                     "hash_canonicalization_version"), 60)))
+    if pagination_totals["sources"]:
+        stop_counts = ", ".join(
+            "%s=%d" % (_clean(reason, 40),
+                       pagination_totals["stop_reasons"][reason])
+            for reason in sorted(
+                pagination_totals["stop_reasons"]))
+        pagination_line = (
+            "- pagination: sources=%d pages_fetched=%d "
+            "page_cap_hits=%d truncated_sources=%d "
+            "late_arrivals=%d" % (
+                pagination_totals["sources"],
+                pagination_totals["pages_fetched"],
+                pagination_totals["page_cap_hits"],
+                pagination_totals["truncated_sources"],
+                pagination_totals["late_arrivals"]))
+        if pagination_totals["late_null_sources"]:
+            pagination_line += (
+                " (partial: %d source(s) null)"
+                % pagination_totals["late_null_sources"])
+        if stop_counts:
+            pagination_line += " stop_reasons: " + stop_counts
+        lines.append(pagination_line)
     total_line = ("- total: items_seen=%d records=%d "
                   "dropped_stale=%d duplicates=%d throttled=%d "
                   "skipped=%d auth_failed=%d not_modified=%d "

@@ -135,7 +135,20 @@ terms reading).
   `dropped_unparseable_date`) in the source report, `items_seen`
   staying the pre-filter count so the report foots; an 8-K/A or
   6-K/A amendment carries its own accession, so it is a new item,
-  not a version of the original. Run dispatch is by registry `kind`
+  not a version of the original. Bounded pagination
+  (`pagination.py`, Dec 28, 2026, Primary ruling #pipeline
+  ts 1798513727.664059): start-offset pages up to registry
+  `max_pages=4` (≤400/form) until a page contains an item
+  at/before the prior tick's `last_successful_fetch_ts`
+  (validated seen-set state), proving coverage back to the last
+  tick; the shared 4/min host spacing (registry order 8-K before
+  6-K), tick deadline reserve, and write-cap headroom truncate
+  first, counted in the source report's `pagination` block
+  (`stop_reason` named, `truncated=true`, never an invented
+  missed count, never burst). Cross-page accession duplicates
+  (shifting window) drop counted before `first_seen`; items
+  at/before the boundary absent from the prior seen-set count
+  as `late_arrivals`. `prior_missing` is single-page. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
@@ -166,14 +179,26 @@ terms reading).
   is contained to this source — counted `auth_failed` entry,
   `auth_failed_sources` in report/manifest, other sources still
   fetch — but the run outcome stays failed and the tick exits
-  red; write mode still raises before any write. One 50-item page per q15 poll; a
-  returned `next_page_token` is surfaced as
-  `next_page_token_present` in the source report, never silent —
-  a token at q15 means the page window is overflowing and is the
-  shadow signal for a pagination decision. Shadow metrics are
-  fresh records per 15 min, `next_page_token_present` overflow,
-  and `throttled_skip`; no fresh rate is claimed before shadow
-  data. Body fix Dec 27, 2026 (Ben ruling via Data #pipeline
+  red; write mode still raises before any write. Bounded
+  pagination (`pagination.py`, Dec 28, 2026, Primary ruling
+  #pipeline ts 1798513727.664059): `next_page_token` is followed
+  within the tick up to registry `max_pages=4` (≤200 items at
+  limit 50) until a page contains an item at/before the prior
+  tick's `last_successful_fetch_ts`; host spacing, tick deadline
+  reserve, and write-cap headroom truncate counted
+  (`pagination` block: `stop_reason`, `truncated=true` with no
+  invented missed count, `late_arrivals`, cross-page duplicates
+  dropped before `first_seen`, `payload_bytes`/`fetch_seconds`
+  measuring the `include_content` cost at depth). The token is
+  in-memory only, redacted from failure details, and never in
+  the report/manifest; `next_page_token_present` still surfaces
+  on the final fetched page. Auth failure on any page keeps the
+  contained `auth_failed` semantics above; a mid-pagination
+  throttle is `throttled_skip` with partial pages discarded;
+  `prior_missing` is single-page. Shadow metrics are fresh
+  records per 15 min, pagination pages/stop-reasons/truncation
+  against `first_seen`, and `throttled_skip`; no fresh rate is
+  claimed before shadow data. Body fix Dec 27, 2026 (Ben ruling via Data #pipeline
   ts 1798392009.375179): the feed URL requests
   `include_content=true` because Alpaca canonical URLs resolve
   to wrong pages (cycle-6 survivors: profile/index/unrelated);
