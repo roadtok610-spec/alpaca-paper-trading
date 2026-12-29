@@ -183,7 +183,8 @@ class ScheduledCliTestCase(unittest.TestCase):
                               "ALPACA_NEWS_API_SECRET_KEY":
                                   "test-secret",
                               "USER_AGENT_CONTACT":
-                                  "Test test@example.invalid"}), \
+                                  "Test test@example.invalid",
+                              "FINNHUB_API_KEY": "test-key"}), \
                 mock.patch("time.sleep", lambda _s: None):
             code, report = self._run_cli([
                 "--event-name", "schedule",
@@ -211,7 +212,8 @@ class ScheduledCliTestCase(unittest.TestCase):
                 os.environ,
                 {"ALPACA_NEWS_API_KEY_ID": "test-key-id",
                  "ALPACA_NEWS_API_SECRET_KEY": "test-secret",
-                 "USER_AGENT_CONTACT": "Test test@example.invalid"}), \
+                 "USER_AGENT_CONTACT": "Test test@example.invalid",
+                 "FINNHUB_API_KEY": "test-key"}), \
                 mock.patch("time.sleep", lambda _s: None):
             code, report = self._run_cli(["--fixture", fixture])
         self.assertEqual(code, 0)

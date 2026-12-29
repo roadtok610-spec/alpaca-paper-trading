@@ -148,5 +148,15 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
                          ["edgar-6k", "edgar-8k"])
 
 
+    def test_finnhub_shadow_record(self):
+        # Dec 29, 2026 shadow slice: summary-depth payload,
+        # bodies via publisher, personal-use terms reading,
+        # storage still Ben's gate.
+        self.assertIn(
+            "Finnhub — SUMMARY YES, BODY VIA PUBLISHER", self.note)
+        self.assertIn("`finnhub-general`", self.note)
+        self.assertIn("body_source=finnhub-summary", self.note)
+
+
 if __name__ == "__main__":
     unittest.main()

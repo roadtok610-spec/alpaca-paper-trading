@@ -80,7 +80,8 @@ class EdgarRegistryTestCase(unittest.TestCase):
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
                           "nasdaq-stocks",
-                          "business-insider-all"])
+                          "business-insider-all",
+                          "finnhub-general"])
 
     def test_edgar_feed_url(self):
         # Exact URLs pinned (Data packet nit: pin the EDGAR URL
@@ -310,6 +311,9 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
                 if "data.alpaca.markets" in url:
                     return 200, {}, fixture_bytes(
                         "alpaca-news.json")
+                if "finnhub.io" in url:
+                    return 200, {}, fixture_bytes(
+                        "finnhub-news.json")
                 return 200, {}, fixture_bytes(
                     "google-news-basic.xml")
 
@@ -320,12 +324,14 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
             sleep=sleeps.append, now=NOW,
             environ={"USER_AGENT_CONTACT": CONTACT,
                      "ALPACA_NEWS_API_KEY_ID": "test-key-id",
-                     "ALPACA_NEWS_API_SECRET_KEY": "test-secret"})
+                     "ALPACA_NEWS_API_SECRET_KEY": "test-secret",
+                     "FINNHUB_API_KEY": "test-key"})
         self.assertEqual(report["outcome"], "success")
         # Google + EDGAR x2 + Alpaca News (q15 shadow) +
-        # CNBC/Benzinga (q30 tick-phase, NOW is in-window;
+        # CNBC/Benzinga (q30 tick-phase, NOW is in-window) +
+        # Finnhub general (q15 shadow Dec 29, 2026);
         # fixture RSS serves the outlets too).
-        self.assertEqual(len(transport.urls), 6)
+        self.assertEqual(len(transport.urls), 7)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 14)
         self.assertLessEqual(sleeps[0], 15)

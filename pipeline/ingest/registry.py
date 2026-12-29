@@ -28,6 +28,12 @@ EDGAR_BASE = "https://www.sec.gov/cgi-bin/browse-edgar"
 # listing a form here registers/enables nothing by itself.
 EDGAR_FORM_TYPES = ("8-K", "6-K", "4", "SCHEDULE 13D")
 ALPACA_NEWS_BASE = "https://data.alpaca.markets/v1beta1/news"
+FINNHUB_NEWS_BASE = "https://finnhub.io/api/v1/news"
+# Market-news categories the swagger documents; general is the
+# only registered one (Dec 29, 2026 shadow). A typo'd category
+# would poll the wrong window or 400 every tick, so validation
+# pins the set instead of trusting the config edit.
+FINNHUB_CATEGORIES = ("general", "forex", "crypto", "merger")
 # Secret NAMES are env-var shaped; a pasted credential value
 # (mixed case, punctuation) must never validate as a name.
 SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -419,6 +425,62 @@ def validate_registry(data):
                         "poll, got %r"
                         % (entry["id"], entry["terms_status"]))
 
+        if entry["family"] == "finnhub":
+            if entry["kind"] != "finnhub-json":
+                raise RegistryError(
+                    "finnhub source %r kind must be "
+                    "'finnhub-json', got %r"
+                    % (entry["id"], entry["kind"]))
+            if entry["host"] != "finnhub.io":
+                raise RegistryError(
+                    "finnhub source %r host must be finnhub.io, "
+                    "got %r" % (entry["id"], entry["host"]))
+            if entry.get("category") not in FINNHUB_CATEGORIES:
+                raise RegistryError(
+                    "finnhub source %r category must be one of "
+                    "%r, got %r" % (entry["id"],
+                                    FINNHUB_CATEGORIES,
+                                    entry.get("category")))
+            # Approved cadence is q15 (Primary shadow assignment
+            # Dec 29, 2026; free tier 60 calls/minute, one call
+            # per tick); a config edit cannot poll faster.
+            if entry["poll_interval_minutes"] < 15:
+                raise RegistryError(
+                    "finnhub source %r poll_interval_minutes %r "
+                    "is faster than the approved q15 cadence"
+                    % (entry["id"], entry["poll_interval_minutes"]))
+            # Literal credential values must never be committed
+            # (public repo), enabled or not. Auth is by
+            # repo-secret NAME only, fullmatch, mirroring
+            # alpaca-news; the value is Ben's Actions secret,
+            # read from the environment at run time and sent
+            # as a header, never in the recorded feed_url.
+            if entry.get("api_key"):
+                raise RegistryError(
+                    "finnhub source %r must not carry a literal "
+                    "api_key; use api_key_secret_name (the value "
+                    "is Ben's Actions secret, never committed)"
+                    % entry["id"])
+            name = entry.get("api_key_secret_name")
+            if name is not None and (not isinstance(name, str)
+                    or not SECRET_NAME_RE.fullmatch(name)):
+                raise RegistryError(
+                    "finnhub source %r api_key_secret_name must "
+                    "be an env-var-shaped secret name, got %r"
+                    % (entry["id"], name))
+            if entry["enabled"]:
+                if not name:
+                    raise RegistryError(
+                        "enabled finnhub source %r needs "
+                        "api_key_secret_name as an env-var-shaped "
+                        "secret name before it may poll"
+                        % entry["id"])
+                if entry["terms_status"] != "verified":
+                    raise RegistryError(
+                        "enabled finnhub source %r needs "
+                        "terms_status 'verified' before it may "
+                        "poll, got %r"
+                        % (entry["id"], entry["terms_status"]))
 
 def load_registry(path=None):
     """Load and validate the registry (default: registry.json here)."""
@@ -471,6 +533,18 @@ def feed_url(entry, *, page_token=None, start=None):
         if page_token:
             params["page_token"] = page_token
         return ALPACA_NEWS_BASE + "?" + urllib.parse.urlencode(params)
+    if entry["family"] == "finnhub":
+        # No token parameter, ever: auth rides the
+        # X-Finnhub-Token header (run.py), so this recorded
+        # URL is safe in reports/manifests/logs.
+        return FINNHUB_NEWS_BASE + "?" + urllib.parse.urlencode(
+            {"category": entry["category"]})
+    if entry["family"] == "finnhub":
+        # No token parameter, ever: auth rides the
+        # X-Finnhub-Token header (run.py), so this recorded
+        # URL is safe in reports/manifests/logs.
+        return FINNHUB_NEWS_BASE + "?" + urllib.parse.urlencode(
+            {"category": entry["category"]})
     if entry["family"] in OUTLET_FAMILIES:
         url = entry.get("feed_url") or ""
         if not url:

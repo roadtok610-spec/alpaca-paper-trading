@@ -122,17 +122,20 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         # 2026) and the Alpaca News key pair (Dec 26, 2026;
         # source still disabled until Ben sets the secrets and
         # the flip PR lands, unset maps empty). This pin keeps
-        # those three the ONLY exceptions.
+        # those four the ONLY exceptions (Finnhub read key
+        # joined Dec 29, 2026 shadow enablement).
         secret_lines = [line for line in text.splitlines()
                         if "secrets." in line]
-        self.assertEqual(len(secret_lines), 6)
+        self.assertEqual(len(secret_lines), 7)
         read_lines = [line for line in secret_lines
                       if "secrets.USER_AGENT_CONTACT" in line
-                      or "secrets.ALPACA_NEWS_" in line]
-        self.assertEqual(len(read_lines), 3)
+                      or "secrets.ALPACA_NEWS_" in line
+                      or "secrets.FINNHUB_API_KEY" in line]
+        self.assertEqual(len(read_lines), 4)
         for name in ("USER_AGENT_CONTACT",
                      "ALPACA_NEWS_API_KEY_ID",
-                     "ALPACA_NEWS_API_SECRET_KEY"):
+                     "ALPACA_NEWS_API_SECRET_KEY",
+                     "FINNHUB_API_KEY"):
             self.assertIn(
                 "%s: ${{ secrets.%s }}" % (name, name), text)
         for line in secret_lines:

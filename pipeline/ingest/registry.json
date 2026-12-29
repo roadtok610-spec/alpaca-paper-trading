@@ -291,6 +291,21 @@
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
       "terms_status": "verified"
+    },
+    {
+      "api_key_secret_name": "FINNHUB_API_KEY",
+      "category": "general",
+      "enabled": true,
+      "family": "finnhub",
+      "host": "finnhub.io",
+      "id": "finnhub-general",
+      "kind": "finnhub-json",
+      "max_concurrent": 1,
+      "notes": "Enabled Dec 29, 2026 shadow-first q15 (Ben added FINNHUB_API_KEY to Actions secrets 09:57 MST; Primary assignment #pipeline ts 1798563459.890349: terms/body check, dry-run counts, Data sole review). Terms as written: every self-serve plan is strictly personal use, no redistribution of data or derived results without written approval, all data deleted when the subscription ends; this personal paper project fits the personal-use reading, revisit before any real-money move. Body check Dec 29, 2026: payload is headline/summary/url class (swagger MarketNews read firsthand; unauthenticated probe 401), so bodies still land on publisher robots via the scraper and the summary is stamped body_source=finnhub-summary, never skipping scraping; finnhub.io robots allows the API path (only /terms-of-service and /faq disallowed). Auth rides the X-Finnhub-Token header so the key never enters the recorded feed_url/report/manifest; missing/blank env fails the run closed before any fetch, and a 401/403 is contained auth_failed like Alpaca News while the run still fails loud -- the first shadow tick is the live header-auth and count proof (fixture is synthetic in the swagger sample shape; the key is unreadable to agents). Free tier 60 calls/minute; one general-category call per q15 tick. minId incremental fetching is not wired (no cross-run state; shadow measures latest-window yield, fresh-per-15 and marginal yield after dedupe, no rate claimed before data). Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include Finnhub records until Ben explicitly accepts storing them (same explicit-acceptance shape as Google/Alpaca/outlet records). Statistical-only: a quiet window means volume looked normal, not that nothing was missed.",
+      "poll_interval_minutes": 15,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "statistical-only",
+      "terms_status": "verified"
     }
   ],
   "version": "registry/v1"
