@@ -222,7 +222,11 @@ def _late_arrival_count(observations, *, family, boundary,
     """Items at/before the boundary whose identity was not in
     the prior seen-set (Pipeline build note 1, #pipeline
     ts 1798514776.475819): late-indexed items the boundary stop
-    rule would otherwise miss silently. Identity is the
+    rule would otherwise miss silently. The caller passes the
+    post-lookback kept observations, so an EDGAR item dropped
+    as dropped_stale on a >72h-gap tick is counted there only,
+    never double-counted here (Data nit on #351, #prs
+    ts 1798519569.249399). Identity is the
     record_id the seen-set carries; a malformed link has no
     record_id and is already a counted terminal failure."""
     from .canonical import (
@@ -778,6 +782,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             pagination_stop = None
             pagination_truncated = None
             next_page_token_present = False
+            pending_conditional_result = None
             page_token = ""
             seen_page_tokens = set()
             start_offset = 0
@@ -982,8 +987,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         time.monotonic()
                     if tracker is None \
                             or tracker.pages_fetched == 0:
-                        update_conditional_state(
-                            conditional_state, url, result)
+                        # Defer applying page-1 conditional
+                        # state until the whole page sequence
+                        # succeeds (Data supplement on #351,
+                        # #prs ts 1798519731.554029): a later-page
+                        # auth/throttle/parse failure discards
+                        # partial pages, and a persisted ETag
+                        # could then 304-skip unrecorded page-1
+                        # items next tick once Phase 4 persists
+                        # conditional state.
+                        pending_conditional_result = result
                     if result.not_modified:
                         if tracker is not None \
                                 and tracker.pages_fetched >= 1:
@@ -1136,6 +1149,10 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     # deadline/host_budget/cap_headroom first.
                 if skip_source:
                     continue
+                if pending_conditional_result is not None:
+                    update_conditional_state(
+                        conditional_state, url,
+                        pending_conditional_result)
                 fetch_seconds = (
                     time.monotonic() - fetch_started_monotonic
                     if fetch_started_monotonic is not None
@@ -1143,17 +1160,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 if tracker is not None:
                     parsed_records = tracker.records
                     parsed_failures = tracker.failures
-                    late_arrivals = (
-                        _late_arrival_count(
-                            parsed_records,
-                            family=entry["family"],
-                            boundary=boundary,
-                            prior_ids=prior_state["prior_ids"])
-                        if boundary is not None else None)
                 else:
                     parsed_records = parsed.records
                     parsed_failures = parsed.failures
-                    late_arrivals = None
                 # EDGAR first-fetch flood bound: drop filings
                 # older than the registry lookback, counted in
                 # the source report below (items_seen stays the
@@ -1167,6 +1176,18 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                      dropped_unparseable_date) = apply_lookback(
                         parsed_records, now,
                         entry["lookback_minutes"])
+                # late_arrivals is computed on the post-lookback
+                # kept records only: a dropped_stale item is
+                # counted in dropped_stale, not double-counted
+                # as a late arrival (Data nit on #351).
+                late_arrivals = (
+                    _late_arrival_count(
+                        parsed_records,
+                        family=entry["family"],
+                        boundary=boundary,
+                        prior_ids=prior_state["prior_ids"])
+                    if tracker is not None
+                    and boundary is not None else None)
                 stamp_outlet_provenance(parsed_records, entry)
                 records, duplicates, hints, link_failures = \
                     apply_observations(
