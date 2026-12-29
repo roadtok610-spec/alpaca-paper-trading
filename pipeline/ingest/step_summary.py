@@ -334,6 +334,40 @@ def _parse_published(value):
     return parsed
 
 
+def _previous_ids(previous):
+    """(ids_by_source_or_None, prior_missing_reason_or_None).
+
+    ``previous`` is None (none supplied), a report dict, or the
+    ("__prior_missing__", reason) sentinel from _load_previous
+    for a supplied-but-unreadable file. A supplied report whose
+    sources are missing/malformed -- including any source entry
+    without a record_ids string list -- is prior_missing, never
+    a partial diff against an empty set (Data BLOCK on #348,
+    #prs ts 1798501710.427329).
+    """
+    if previous is None:
+        return None, None
+    if isinstance(previous, tuple) and len(previous) == 2 \
+            and previous[0] == "__prior_missing__":
+        return None, previous[1]
+    if not isinstance(previous, dict) \
+            or not isinstance(previous.get("sources"), list) \
+            or not previous["sources"]:
+        return None, "previous_report_malformed"
+    ids = {}
+    for entry in previous["sources"]:
+        if not isinstance(entry, dict) \
+                or not isinstance(entry.get("source"), str) \
+                or not isinstance(entry.get("record_ids"), list) \
+                or not all(isinstance(rid, str)
+                           for rid in entry["record_ids"]):
+            return None, "previous_source_ids_malformed:%s" % (
+                entry.get("source")
+                if isinstance(entry, dict) else "unknown")
+        ids[entry["source"]] = set(entry["record_ids"])
+    return ids, None
+
+
 def _source_lines(report, previous):
     """Per-source ingest readout lines, or [] for other reports."""
     sources = report.get("sources")
@@ -344,53 +378,86 @@ def _source_lines(report, previous):
     if not entries:
         return []
     started = _parse_published(report.get("started_at"))
-    previous_ids = None
-    if isinstance(previous, dict) \
-            and isinstance(previous.get("sources"), list):
-        previous_ids = {}
-        for entry in previous["sources"]:
-            if isinstance(entry, dict) \
-                    and isinstance(entry.get("source"), str) \
-                    and isinstance(entry.get("record_ids"), list):
-                previous_ids[entry["source"]] = {
-                    rid for rid in entry["record_ids"]
-                    if isinstance(rid, str)}
+    fresh_new = report.get("fresh_new")
+    if not isinstance(fresh_new, dict):
+        fresh_new = None
+    seen_set = report.get("seen_set")
+    if not isinstance(seen_set, dict):
+        seen_set = None
+    previous_ids, prior_missing_reason = (None, None) \
+        if fresh_new is not None else _previous_ids(previous)
     totals = {"items_seen": 0, "records": 0, "dropped_stale": 0,
-              "duplicates": 0, "throttled": 0, "skipped": 0,
-              "fresh": 0, "unparseable": 0, "new": 0}
+              "duplicates": 0, "dropped_unparseable_date": 0,
+              "throttled": 0, "skipped": 0, "auth_failed": 0,
+              "not_modified": 0, "fresh": 0, "future": 0,
+              "unparseable": 0, "new": 0, "new_sources": 0,
+              "null_sources": 0}
     per_source = []
     for entry in entries:
         counts = {}
         for key in ("items_seen", "records", "dropped_stale",
-                    "duplicates"):
+                    "duplicates", "dropped_unparseable_date"):
             value = entry.get(key)
             counts[key] = value if _is_count(value) else 0
             totals[key] += counts[key]
         fresh = 0
+        future = 0
         published = entry.get("published_at_raw")
         if started is not None and isinstance(published, list):
             for raw in published:
                 moment = _parse_published(raw)
                 if moment is None:
                     totals["unparseable"] += 1
+                elif moment > started:
+                    # Zero clock-skew allowance, named: a
+                    # future-dated record is not fresh supply.
+                    future += 1
                 elif moment >= started - FRESH_WINDOW:
                     fresh += 1
         totals["fresh"] += fresh
+        totals["future"] += future
         line = ("- %s: items_seen=%d records=%d dropped_stale=%d "
-                "duplicates=%d" % (
+                "duplicates=%d dropped_unparseable_date=%d" % (
                     _clean(entry["source"], 60),
                     counts["items_seen"], counts["records"],
-                    counts["dropped_stale"], counts["duplicates"]))
+                    counts["dropped_stale"], counts["duplicates"],
+                    counts["dropped_unparseable_date"]))
         if started is not None:
             line += " published_in_last_15m=%d" % fresh
-        if previous_ids is not None:
-            ids = entry.get("record_ids")
-            current = {rid for rid in ids if isinstance(rid, str)} \
-                if isinstance(ids, list) else set()
-            new = len(current
-                      - previous_ids.get(entry["source"], set()))
-            totals["new"] += new
-            line += " new_vs_previous=%d" % new
+            if future:
+                line += " published_future_dated=%d" % future
+        if fresh_new is not None:
+            info = (fresh_new.get("per_source") or {}).get(
+                entry["source"]) or {}
+            new = info.get("new_vs_previous")
+            first = info.get("first_seen")
+            if _is_count(new):
+                line += " new_vs_previous=%d" % new
+            if _is_count(first):
+                line += " first_seen=%d" % first
+            if not _is_count(new):
+                totals["null_sources"] += 1
+                if info.get("null_reason"):
+                    line += " new=null (%s)" % _clean(
+                        info["null_reason"], 80)
+            gap = info.get("gap_seconds")
+            if _is_count(gap) and gap > 900:
+                line += " gap_seconds=%d" % gap
+        elif previous_ids is not None:
+            if entry["source"] not in previous_ids:
+                totals["null_sources"] += 1
+                line += (" new=null "
+                         "(source_absent_in_prior)")
+            else:
+                ids = entry.get("record_ids")
+                current = {rid for rid in ids
+                           if isinstance(rid, str)} \
+                    if isinstance(ids, list) else set()
+                new = len(current
+                          - previous_ids[entry["source"]])
+                totals["new"] += new
+                totals["new_sources"] += 1
+                line += " new_vs_previous=%d" % new
         if entry.get("throttled_skip") is True:
             totals["throttled"] += 1
             line += " throttled=%s" % _clean(
@@ -400,9 +467,11 @@ def _source_lines(report, previous):
             line += " skipped=%s" % _clean(
                 entry.get("cadence_skip_reason"), 40)
         elif entry.get("auth_failed") is True:
+            totals["auth_failed"] += 1
             line += " auth_failed=%s" % _clean(
                 entry.get("auth_reason"), 40)
         elif entry.get("not_modified") is True:
+            totals["not_modified"] += 1
             line += " not_modified"
         failures = entry.get("failures")
         if isinstance(failures, list) and failures:
@@ -420,29 +489,86 @@ def _source_lines(report, previous):
     if started is not None:
         headline = ("- fresh/new: published_in_last_15m=%d"
                     % totals["fresh"])
+        if totals["future"]:
+            headline += (" published_future_dated=%d"
+                         % totals["future"])
         if totals["unparseable"]:
             headline += (" published_unparseable=%d"
                          % totals["unparseable"])
     else:
         headline = ("- fresh/new: published_in_last_15m not "
                     "computable (no parseable started_at)")
-    if previous_ids is not None:
+    if fresh_new is not None:
+        new_total = fresh_new.get("new_vs_previous_tick")
+        if _is_count(new_total):
+            headline += " new_vs_previous_tick=%d" % new_total
+            if totals["null_sources"]:
+                headline += " (partial: %d source(s) null)" % (
+                    totals["null_sources"])
+        else:
+            headline += (" new_vs_previous_tick=null "
+                         "(prior_missing: %s)" % _clean(
+                             fresh_new.get(
+                                 "prior_missing_reason")
+                             or "unknown", 80))
+        first_total = fresh_new.get("first_seen")
+        if _is_count(first_total):
+            headline += " first_seen=%d" % first_total
+        duplicates = fresh_new.get("duplicates_vs_seen")
+        if isinstance(duplicates, dict) and all(
+                _is_count(duplicates.get(key)) for key in (
+                    "denominator", "url_only", "headline_only",
+                    "union")):
+            headline += (
+                " duplicates_vs_seen: url_only=%d "
+                "headline_only=%d union=%d of %d"
+                % (duplicates["url_only"],
+                   duplicates["headline_only"],
+                   duplicates["union"],
+                   duplicates["denominator"]))
+    elif prior_missing_reason is not None:
+        headline += (" new_vs_previous_tick=null "
+                     "(prior_missing: %s)"
+                     % _clean(prior_missing_reason, 80))
+    elif previous_ids is not None:
         headline += " new_vs_previous_tick=%d" % totals["new"]
+        if totals["null_sources"]:
+            headline += " (partial: %d source(s) null)" % (
+                totals["null_sources"])
     else:
         headline += (" new_vs_previous_tick: not computable "
                      "(no previous tick report supplied to "
                      "this readout)")
+    lines = [headline]
+    if seen_set is not None and _is_count(seen_set.get("size")):
+        lines.append(
+            "- seen_set: size=%d window_hours=%s "
+            "window_truncated=%s seeded_at=%s "
+            "window=[%s, %s] schema=%s hash=%s" % (
+                seen_set["size"],
+                _clean(seen_set.get("window_hours"), 20),
+                "true" if seen_set.get("window_truncated")
+                else "false",
+                _clean(seen_set.get("seeded_at"), 40),
+                _clean(seen_set.get("window_start"), 40),
+                _clean(seen_set.get("window_end"), 40),
+                _clean(seen_set.get("schema_version"), 40),
+                _clean(seen_set.get(
+                    "hash_canonicalization_version"), 60)))
     total_line = ("- total: items_seen=%d records=%d "
                   "dropped_stale=%d duplicates=%d throttled=%d "
-                  "skipped=%d" % (
+                  "skipped=%d auth_failed=%d not_modified=%d "
+                  "dropped_unparseable_date=%d" % (
                       totals["items_seen"], totals["records"],
                       totals["dropped_stale"],
                       totals["duplicates"], totals["throttled"],
-                      totals["skipped"]))
+                      totals["skipped"], totals["auth_failed"],
+                      totals["not_modified"],
+                      totals["dropped_unparseable_date"]))
     if _is_count(report.get("records")) \
             and report["records"] != totals["records"]:
         total_line += " (EQUATION MISMATCH)"
-    return [headline] + per_source + [total_line]
+    return lines + per_source + [total_line]
 
 
 def _fit(lines, rows, total_rows):
@@ -539,15 +665,29 @@ def render_summary(report, title, previous=None):
 
 
 def _load_previous(path):
-    """Previous tick report dict, or None; never raises."""
+    """Previous tick report, None, or prior_missing sentinel.
+
+    None means no --previous-report was supplied. A supplied
+    but unreadable/malformed file is prior_missing with a named
+    reason, never misnamed as no report supplied (Data BLOCK
+    on #348). Never raises.
+    """
     if not path:
         return None
     try:
         with open(path, "r", encoding="utf-8") as handle:
             previous = json.load(handle)
-    except (OSError, ValueError):
-        return None
-    return previous if isinstance(previous, dict) else None
+    except FileNotFoundError:
+        return ("__prior_missing__",
+                "previous_report_unreadable:FileNotFoundError")
+    except (OSError, ValueError) as exc:
+        return ("__prior_missing__",
+                "previous_report_unreadable:%s"
+                % type(exc).__name__)
+    if not isinstance(previous, dict):
+        return ("__prior_missing__",
+                "previous_report_not_object")
+    return previous
 
 
 def render_report_file(path, title, previous=None):

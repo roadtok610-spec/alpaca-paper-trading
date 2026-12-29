@@ -59,6 +59,14 @@ name: Pipeline ingest (dormant, dry-run default)
 
 permissions:
   contents: read
+  # Deliberate widening (Primary locked bars Dec 28, 2026,
+  # #pipeline ts 1798499222.191639): read-only, same repo, so
+  # the ingest step can fetch the previous tick's
+  # pipeline-ingest-report artifact and carry the seen-set
+  # forward (pipeline/ingest/seen_set.py). No write scope, no
+  # cache fallback if this is ever refused -- the readout then
+  # reports prior_missing with null new counts.
+  actions: read
 
 concurrency:
   group: pipeline-ingest
@@ -79,6 +87,15 @@ jobs:
       - name: Ingest (dry-run default)
         env:
           INGEST_MODE: ${{ inputs.mode || 'dry-run' }}
+          # Seen-set prior-artifact fetch (actions: read above):
+          # token + run identity scoped to this step only. The
+          # embedded identity in each report is verified against
+          # the API run on the next tick; a rerun can never be
+          # its own prior.
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           INGEST_WINDOW_KEY: ${{ inputs.window_key }}
           INGEST_FORCE_WINDOW: ${{ inputs.force_window }}
           PIPELINE_WRITES_ENABLED: ${{ vars.PIPELINE_WRITES_ENABLED }}

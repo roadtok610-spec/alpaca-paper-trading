@@ -680,11 +680,23 @@ terms reading).
   ingest (items_seen / records / dropped_stale / duplicates,
   throttled and cadence-skipped sources with their reason, an
   equation-checked total, and the fresh/new headline:
-  published_in_last_15m computed in-run from published_at_raw,
-  new_vs_previous_tick diffed only when a previous tick report
-  is supplied via --previous-report and named not computable
-  otherwise, since a dry-run tick holds no previous tick
-  state; record IDs never render, only counts), exact-cover
+  published_in_last_15m computed in-run from published_at_raw
+  over [started_at - 15m, started_at] with future-dated
+  records counted separately, and new_vs_previous_tick /
+  first_seen computed against the previous tick's
+  ingest-report artifact seen-set -- `seen_set.py`, Primary
+  locked bars Dec 28, 2026: the ingest workflow deliberately
+  widens to `actions: read` (read-only, same repo, token in
+  the ingest step env only) to fetch that artifact, selection
+  is the newest completed main run before the current run
+  with no walk-back, embedded run_id/run_attempt/tick-ts
+  identity is verified against the API run, and any missing /
+  partial / failed / write-mode prior renders
+  new_vs_previous_tick=null with prior_missing and its named
+  reason, never all-new; the bounded seen-set (24 h window,
+  10,000 entries, hashes only, schema + hash-canonicalization
+  versioned) renders size/window/seeded/truncated so a reset
+  is visible; record IDs never render, only counts), exact-cover
   counts, per-survivor
   decode/scrape outcome with counted failure reasons, usage
   counters, and the R2 triage-report key for triage; no bodies,
