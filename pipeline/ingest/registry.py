@@ -45,7 +45,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # terms verification, below.
 OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
                    "nasdaq", "investing", "seeking-alpha",
-                   "business-insider")
+                   "business-insider", "yahoo-finance")
 # Pinned feed kind per outlet family: every outlet feed is RSS
 # 2.0 except Business Insider, whose custom/all feed is Atom
 # (probed live Dec 29, 2026). A kind flip would dispatch the
@@ -301,7 +301,15 @@ def validate_registry(data):
             min_interval = {"cnbc": 30, "benzinga": 30,
                             "marketwatch": 60,
                             "nasdaq": 30,
-                            "business-insider": 30}.get(
+                            "business-insider": 30,
+                            # Yahoo registered DISABLED Dec 29,
+                            # 2026 (recheck: feed-host robots
+                            # disallow-all, terms bar automated
+                            # collection, sampled bodies premium
+                            # teasers); q30 floor pinned now so a
+                            # future Ben ruling cannot enable it
+                            # faster than the other outlets.
+                            "yahoo-finance": 30}.get(
                                 entry["family"])
             if min_interval and \
                     entry["poll_interval_minutes"] < min_interval:

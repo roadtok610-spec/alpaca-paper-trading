@@ -7,7 +7,9 @@ source. Enablement and storage
 acceptance stay Ben's separate gates. Superseded in part
 Dec 29, 2026: Ben ruled on the Business Insider terms
 reading (below), and that source alone moved to shadow
-enablement; every other verdict stands.
+enablement; every other verdict stands. Yahoo recheck
+Dec 29, 2026 (below) registers that source DISABLED only;
+its NO verdict for enablement stands pending a Ben ruling.
 
 Assignment: Ben's instruction via Primary (#pipeline
 ts 1798481336.457059) — verify every Tier 1 source can actually
@@ -50,6 +52,33 @@ never the verdict.
   publishes a feed whose host robots allows automated readers,
   or grants written permission. Yahoo-syndicated stories still
   arrive via Google News and other enabled sources.
+- Recheck Dec 29, 2026 (Ben via Primary #pipeline
+  ts 1798563559.404739: get Yahoo in after a recheck; Pipeline
+  owns robots + bot-UA body extraction + terms). Primary's
+  same-day test fetched the per-ticker feed (summaries) and an
+  article (200 to a bot UA) citing `finance.yahoo.com` robots,
+  which does not govern the feed host. Firsthand recheck:
+  `feeds.finance.yahoo.com` robots.txt is unchanged, exactly
+  `User-agent: *` / `Disallow: /`, so no feed fetch was made
+  here. `finance.yahoo.com` robots `*` allows article paths
+  (disallows `/m/`, `/caas/`, screener and similar). Two
+  same-day articles fetched 200 with the bot UA, but both
+  were Yahoo Finance Plus premium (MT Newswires) and the
+  pipeline extractor yielded only ~640-char teasers ending
+  at the paywall — bodies are teaser-class in this sample,
+  not full text. Yahoo's Terms of Service bar accessing or
+  collecting data using automated means without express
+  prior permission (terms read via search index, not
+  firsthand). Ben's Dec 29 storage ruling
+  (ts 1798580652.779559, corrected ts 1798580677.299019)
+  covers storing Yahoo records once a shadow lands; it does
+  not waive the feed-host robots disallow or the terms bar.
+  Outcome: `yahoo-finance-headline` registered DISABLED,
+  terms_status pending-verification, q30 floor pinned;
+  enablement needs Ben's explicit ruling accepting the
+  robots/terms position knowing bodies sampled teaser-class,
+  or Yahoo drops out of the writes-flip prerequisites. Data
+  sole review of that PR is the verdict of record.
 
 ## GDELT DOC 2.0 API — NO as a body source (metadata only; API throttled)
 
