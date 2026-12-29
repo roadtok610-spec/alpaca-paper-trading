@@ -1283,3 +1283,81 @@ class EdgarSubmissionTestCase(unittest.TestCase):
             self.assertEqual(entry["reason"],
                              "edgar_no_primary_document", label)
             self.assertEqual(writer.would_be, [], label)
+
+    # --- #363 review nits (Data, Dec 29 2026) ---
+    # Bind before named filing-body test reliance/registration:
+    # (1) XML attributes dropped, footnote linkage lost at both
+    # ends; (2) XML walk recursion unbounded. Plus Pipeline's
+    # size question pinned: no per-body cap/truncation, so the
+    # rendered expansion ratio is the bound that matters
+    # against the 2MB fetch / 50MB-per-run writer caps.
+
+    def test_form4_footnote_linkage_survives_both_ends(self):
+        body = self.form4_submission().replace(
+            "<transactionShares><value>1000</value>"
+            "</transactionShares>",
+            "<transactionShares><value>1000</value>"
+            "<footnoteId id=\"F1\"/></transactionShares>")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        stored = list(writer.bodies.values())[0]
+        # Definition end and reference end (the reference is an
+        # empty element: attribute line is all it renders).
+        self.assertIn("footnotes/footnote@id: F1", stored)
+        self.assertIn("transactionShares/footnoteId@id: F1",
+                      stored)
+        self.assertIn("Open market purchase", stored)
+
+    def test_xml_attribute_namespaces_stripped(self):
+        from pipeline.ingest.scraper import _edgar_xml_text
+        rendered = _edgar_xml_text(
+            "<ownershipDocument xmlns:x=\"urn:example\">"
+            "<footnote x:id=\"F2\">note text</footnote>"
+            "<empty x:ref=\"F2\"/></ownershipDocument>")
+        self.assertIn("ownershipDocument/footnote@id: F2",
+                      rendered)
+        self.assertIn("ownershipDocument/empty@ref: F2", rendered)
+
+    def test_deeply_nested_xml_falls_back_not_raises(self):
+        # ElementTree parses arbitrary depth; the walk must not
+        # raise RecursionError out of the scrape. Past the depth
+        # bound the section takes the plain-text fallback whole,
+        # never a partial render.
+        depth = 5000
+        body = (
+            "<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+            "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+            "<ownershipDocument>" + "<nest>" * depth
+            + "deepvalue " + LONG
+            + "</nest>" * depth
+            + "</ownershipDocument>\n</XML>\n"
+            "</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        stored = list(writer.bodies.values())[0]
+        self.assertIn("deepvalue", stored)
+        self.assertNotIn("nest/nest", stored)
+
+    def test_large_xml_render_complete_bounded_expansion(self):
+        # No truncation marker exists to pin; pin completeness
+        # (every leaf, last included) and an expansion ceiling
+        # instead, so one large primary's charge against the
+        # writer bytes cap stays predictable from fetched size.
+        from pipeline.ingest.scraper import _edgar_xml_text
+        transaction = (
+            "<nonDerivativeTransaction><securityTitle>"
+            "<value>Common Stock</value></securityTitle>"
+            "<transactionAmounts><transactionShares>"
+            "<value>1000</value></transactionShares>"
+            "</transactionAmounts></nonDerivativeTransaction>")
+        payload = ("<ownershipDocument><nonDerivativeTable>"
+                   + transaction * 2000
+                   + "</nonDerivativeTable></ownershipDocument>")
+        rendered = _edgar_xml_text(payload)
+        lines = rendered.splitlines()
+        self.assertEqual(len(lines), 4000)
+        self.assertTrue(lines[-1].endswith(
+            "transactionShares/value: 1000"), lines[-1])
+        self.assertLess(len(rendered), 2 * len(payload))
