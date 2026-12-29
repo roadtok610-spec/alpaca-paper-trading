@@ -8,10 +8,12 @@ re-derives that date's index from the folders: per run the
 reject log (R), the manifest (D), and the persisted triage
 report (T) where one exists -- the report list comes from one
 Class A listing of ``curated-index/triage-reports/<date>/`` --
-plus one read attempt for any existing index. A full q15 date
-is at most R + D + T + 1 = 289 Class B reads inside the 500
-cap, reserved on this dispatch's own caps ledger; the
-projection (1 + 3 per listed folder, worst case) is checked
+plus one read attempt for any existing index and, in write
+mode, the kill-switch guard's one Class B read. A full q15
+date (96 folders) is at most guard + R + D + T + 1 = 290
+Class B reads inside the 500 cap, reserved on this
+dispatch's own caps ledger; the projection (guard + 1 + 3
+per listed folder, worst case) is checked
 before any object read and refused over cap, which is also
 what makes backfilling several dates in one dispatch
 impossible -- the dispatch takes exactly one date, named in
@@ -48,6 +50,20 @@ failure:
   same refusal covers a report folder past the pending bound
   that does not exact-cover: backfill never papers over an
   abandoned run, and the write is blocked entirely.
+- Pool-undecided folders (#341 nit 1, Primary ruling Dec 28,
+  2026: exclude-and-name, backfill does NOT attest): a folder
+  not already in the existing index whose exact cover leaves
+  ``pool_undecided > 0`` is excluded from the backfilled
+  index and named in ``pending_excluded_pool_undecided``,
+  staying pending for Data's close -- the explicit close
+  dispatch is the operator attestation that decisions are
+  complete, and backfill carries no such attestation, so
+  indexing undecided pool members as final would brick a
+  later same-folder completion (close/backfill repair would
+  fail loud on disagreement with the premature entry). A run
+  already in the existing index re-derives and must match
+  exactly, pool-undecided included: close already attested
+  it, so backfill neither re-attests nor excludes it.
 - Young pending folders (unindexed, within the 2h
   ``PENDING_AGE_BOUND``, age from the R2-adapter listing's
   ``last_modified`` -- the slice-1 provenance pin) are
@@ -77,10 +93,20 @@ failure:
   exact cover proves it); otherwise ``missing_reject_log``.
   A present log must agree with the report's reject_ids
   exactly, as close.
-- Own caps ledger (design nit d): three listing prefixes
-  (curated folders, triage reports, manifests) Class A per
-  page, reads Class B, one Put; cap projection for the Put
-  is checked before it.
+- Own caps ledger (design nit d; #341 nit 3 accounting):
+  three listing prefixes (curated folders, triage reports,
+  manifests) Class A per page (1000 keys/page), reads Class
+  B, one Put; cap projection for the Put is checked before
+  it. The report names ``listing_class_a_pages`` actually
+  spent and ``projected_class_b_reads`` including the
+  kill-switch guard read. Full-q15 expectation: 96 folders,
+  at most 25 curated objects per folder (ranked pool 24
+  decided + headline log) = 2,400 objects = 3 curated pages,
+  + 1 triage-report page (96 reports) + 1 manifest page
+  (96 manifests) = 5 listing pages, + 1 Put = 6 Class A of
+  the 100/run cap; listing pages are bounded by the cap
+  reserve per page, failing loud mid-listing before any
+  object read if a pathological date ever approached it.
 
 The listing/read/manifest helpers are close's
 (``close_actions``), imported so the two index writers cannot
@@ -309,7 +335,9 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
     return run_entry, report is None
 
 
-def _run_backfill(store, *, date_str, writer, dry_run, now, caps):
+def _run_backfill(store, *, date_str, writer, dry_run, now, caps,
+                  guard_class_b_reads=0):
+    listing_class_a_before = caps.class_a_attempts
     objects = _list_all_objects(
         store, CURATED_PREFIX + date_str + "/", caps)
     folders = {}
@@ -351,20 +379,31 @@ def _run_backfill(store, *, date_str, writer, dry_run, now, caps):
         store,
         MANIFESTS_PREFIX + date_str.replace("-", ""), caps)
     manifest_keys = {obj["key"] for obj in manifest_objects}
+    # #341 nit 3: listing pages are Class A outside the Class
+    # B projection; name what they actually cost (one reserve
+    # per page in _list_all_objects, so the delta is pages).
+    listing_class_a_pages = (caps.class_a_attempts
+                             - listing_class_a_before)
 
-    # Projection before any object read (design section 5):
-    # 1 existing-index attempt + R/D/T worst case per listed
-    # folder. A full q15 date projects 289 of 500; anything
-    # over cap is refused here, not discovered mid-read.
-    projected = 1 + 3 * len(folders)
-    if caps.class_b_attempts + projected > CLASS_B_PER_RUN:
+    # Projection before any object read (design section 5,
+    # #341 nit 3): kill-switch guard read (already spent on
+    # the ledger when this runs, so it is in caps and in the
+    # reported projection but not double-counted in the
+    # refusal check) + 1 existing-index attempt + R/D/T worst
+    # case per listed folder. A full q15 date projects
+    # 1 + 1 + 3*96 = 290 of 500; anything over cap is refused
+    # here, not discovered mid-read.
+    projected = guard_class_b_reads + 1 + 3 * len(folders)
+    if caps.class_b_attempts + 1 + 3 * len(folders) \
+            > CLASS_B_PER_RUN:
         raise BackfillActionsError(
             "decision_index_backfill_cap_projection",
             "backfill of %s lists %d run folders, projecting "
-            "%d Class B reads (1 index + R/D/T per folder) "
-            "against the %d/run cap with %d already spent; "
-            "backfill is one date per dispatch and this date "
-            "does not fit -- refusing before any object read"
+            "%d Class B reads (kill-switch guard + 1 index + "
+            "R/D/T per folder) against the %d/run cap with %d "
+            "already spent; backfill is one date per dispatch "
+            "and this date does not fit -- refusing before any "
+            "object read"
             % (date_str, len(folders), projected,
                CLASS_B_PER_RUN, caps.class_b_attempts))
 
@@ -397,6 +436,7 @@ def _run_backfill(store, *, date_str, writer, dry_run, now, caps):
     derived = {}
     pre_report_runs = []
     pending_young = []
+    pending_pool_undecided = []
     for run_id in sorted(folders):
         if run_id not in existing_runs:
             folder_objects = [obj for _e, obj in folders[run_id]]
@@ -426,6 +466,16 @@ def _run_backfill(store, *, date_str, writer, dry_run, now, caps):
                 "run %s re-derived from its folder disagrees "
                 "with its existing index entry; refusing to "
                 "overwrite indexed decisions" % run_id)
+        if run_id not in existing_runs and \
+                run_entry["pool_undecided_count"] > 0:
+            # #341 nit 1: exclude-and-name. Backfill carries
+            # no attestation that pool decisions are complete;
+            # only Data's explicit close attests that. The
+            # folder stays pending (dedupe counts it folder-
+            # by-folder) and a later close indexes it without
+            # disagreeing with a premature backfill entry.
+            pending_pool_undecided.append(run_id)
+            continue
         derived[run_id] = run_entry
 
     runs_backfilled = sorted(
@@ -475,6 +525,9 @@ def _run_backfill(store, *, date_str, writer, dry_run, now, caps):
         "runs_already_indexed": runs_already,
         "pre_report_runs": sorted(pre_report_runs),
         "pending_excluded_young": sorted(pending_young),
+        "pending_excluded_pool_undecided":
+            sorted(pending_pool_undecided),
+        "listing_class_a_pages": listing_class_a_pages,
         "entries": sum(len(run["entries"])
                        for run in derived.values()),
         "projected_class_b_reads": projected,
@@ -529,7 +582,11 @@ def run_backfill_dispatch(store, *, date_str, writer=None,
     try:
         return _run_backfill(
             store, date_str=date_str, writer=writer,
-            dry_run=dry_run, now=now, caps=writer.caps)
+            dry_run=dry_run, now=now, caps=writer.caps,
+            guard_class_b_reads=(
+                1 if getattr(kill_switch_guard,
+                             "is_real_r2_guard", False)
+                else 0))
     except CloseActionsError as exc:
         # Close's listing/read/manifest helpers, same reasons,
         # this dispatch's error type.
