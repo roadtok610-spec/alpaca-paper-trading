@@ -1361,3 +1361,80 @@ class EdgarSubmissionTestCase(unittest.TestCase):
         self.assertTrue(lines[-1].endswith(
             "transactionShares/value: 1000"), lines[-1])
         self.assertLess(len(rendered), 2 * len(payload))
+
+    # --- #365 review nits (Data, Dec 29 2026) ---
+    # Bind before registration/named-test reliance: (1) stamp/
+    # count XML-render fallback so the rate is measurable;
+    # (2) depth boundary off by one vs doc, no 64/65 test.
+
+    def nested_xml_submission(self, levels):
+        # ownershipDocument is level 1; nest elements fill the
+        # rest, leaf value at the deepest level.
+        inner = "<nest>" * (levels - 1) + "deepvalue " + LONG \
+            + "</nest>" * (levels - 1)
+        return ("<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+                "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+                "<ownershipDocument>" + inner
+                + "</ownershipDocument>\n</XML>\n"
+                "</TEXT>\n</DOCUMENT>\n")
+
+    def test_xml_depth_boundary_64_renders_65_falls_back(self):
+        # Exactly _EDGAR_XML_MAX_DEPTH rendered levels render;
+        # one more takes the stamped plain-text fallback whole.
+        transport, writer, report = self.scrape(
+            self.routes(self.nested_xml_submission(64)))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertNotIn("xml_fallback",
+                         entry["edgar_documents"][0])
+        self.assertNotIn("edgar_xml_fallbacks", entry)
+        stored = list(writer.bodies.values())[0]
+        self.assertIn("nest/nest", stored)
+        self.assertIn("deepvalue", stored)
+
+        transport, writer, report = self.scrape(
+            self.routes(self.nested_xml_submission(65)))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(
+            entry["edgar_documents"][0]["xml_fallback"],
+            "xml_depth_exceeded")
+        self.assertEqual(entry["edgar_xml_fallbacks"],
+                         {"xml_depth_exceeded": 1})
+        stored = list(writer.bodies.values())[0]
+        self.assertIn(
+            "edgar_documents: 4 form4.xml "
+            "(xml_fallback=xml_depth_exceeded)", stored)
+        self.assertIn("deepvalue", stored)
+        self.assertNotIn("nest/nest", stored)
+
+    def test_unparseable_xml_fallback_stamped_and_counted(self):
+        body = ("<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+                "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+                "<ownershipDocument><issuer><issuerName>ACME "
+                + LONG + "</issuerName></wrong>"
+                "</ownershipDocument>\n</XML>\n"
+                "</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(
+            self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(
+            entry["edgar_documents"][0]["xml_fallback"],
+            "xml_unparseable")
+        self.assertEqual(entry["edgar_xml_fallbacks"],
+                         {"xml_unparseable": 1})
+        stored = list(writer.bodies.values())[0]
+        self.assertIn("(xml_fallback=xml_unparseable)", stored)
+        self.assertIn("ACME", stored)
+
+    def test_clean_xml_render_carries_no_fallback_stamp(self):
+        transport, writer, report = self.scrape(
+            self.routes(self.form4_submission()))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertNotIn("xml_fallback",
+                         entry["edgar_documents"][0])
+        self.assertNotIn("edgar_xml_fallbacks", entry)
+        stored = list(writer.bodies.values())[0]
+        self.assertNotIn("xml_fallback", stored)

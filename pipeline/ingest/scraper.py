@@ -272,12 +272,19 @@ def edgar_submission_url(url):
 # bound exists so pathologically nested XML (which ElementTree
 # parses happily at any depth) cannot raise RecursionError out
 # of the walk or expand into unbounded path prefixes. Exceeding
-# it returns None, i.e. the same counted plain-text fallback as
+# it returns None, i.e. the same plain-text fallback as
 # unparseable XML -- never a partial render that looks complete.
+# The bound counts rendered element levels including the root:
+# exactly _EDGAR_XML_MAX_DEPTH levels render, one more falls
+# back. Every fallback is stamped with its reason on the
+# document (xml_fallback) and counted in the scrape result
+# (edgar_xml_fallbacks), so the fallback rate is measurable
+# downstream instead of indistinguishable from a clean render
+# except by content shape (Data #365 nit, Dec 29 2026).
 _EDGAR_XML_MAX_DEPTH = 64
 
 
-def _edgar_xml_text(text):
+def _edgar_xml_render(text):
     """Render a structured-XML primary (Form 4 ownershipDocument,
     Schedule 13D beneficial-ownership XML) as field lines.
 
@@ -291,7 +298,11 @@ def _edgar_xml_text(text):
     None when the payload is not parseable XML or nests past
     ``_EDGAR_XML_MAX_DEPTH``, so the caller falls back to the
     plain-text path rather than dropping the section or
-    storing a truncated render."""
+    storing a truncated render.
+
+    Returns (rendered_or_None, fallback_reason_or_None) where
+    the reason is ``xml_unparseable``, ``xml_depth_exceeded``
+    or ``xml_empty`` (parsed but rendered no field lines)."""
     import xml.etree.ElementTree as ET
     payload = text.strip()
     # Complete submissions wrap the XML in <XML>...</XML>.
@@ -301,15 +312,19 @@ def _edgar_xml_text(text):
             payload = payload[:-6]
     try:
         root = ET.fromstring(payload.strip())
-    except (ET.ParseError, RecursionError):
-        return None
+    except ET.ParseError:
+        return None, "xml_unparseable"
+    except RecursionError:
+        return None, "xml_depth_exceeded"
     lines = []
 
     def tag_name(tag):
         return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
     def walk(element, path):
-        if len(path) > _EDGAR_XML_MAX_DEPTH:
+        # path is the parent chain; this element renders at
+        # level len(path) + 1, so the bound trips past 64.
+        if len(path) >= _EDGAR_XML_MAX_DEPTH:
             raise RecursionError("edgar xml nesting past bound")
         name = tag_name(element.tag)
         here = path + [name] if name else path
@@ -336,40 +351,54 @@ def _edgar_xml_text(text):
     try:
         walk(root, [])
     except RecursionError:
-        return None
-    return "\n".join(lines) or None
+        return None, "xml_depth_exceeded"
+    rendered = "\n".join(lines)
+    if not rendered:
+        return None, "xml_empty"
+    return rendered, None
+
+
+def _edgar_xml_text(text):
+    """Rendered field lines or None (see _edgar_xml_render)."""
+    return _edgar_xml_render(text)[0]
 
 
 def _edgar_section_text(raw):
-    """Extracted text of one DOCUMENT section's <TEXT> payload:
-    structured XML (Form 4 / Schedule 13D primaries) as field
-    lines, HTML (incl. XBRL-wrapped) through the normal
-    extractor, plain text as-is with SGML tags dropped."""
+    """(extracted text, xml_fallback_reason_or_None) of one
+    DOCUMENT section's <TEXT> payload: structured XML (Form 4 /
+    Schedule 13D primaries) as field lines, HTML (incl.
+    XBRL-wrapped) through the normal extractor, plain text
+    as-is with SGML tags dropped. The reason is set only when
+    an XML-looking payload fell back to a non-XML path."""
     text = (raw or "").strip()
     lowered_head = text[:200].lower()
     if lowered_head.startswith("<xml>") \
             or lowered_head.startswith("<?xml") \
             or "<ownershipdocument" in lowered_head:
-        rendered = _edgar_xml_text(text)
+        rendered, fallback = _edgar_xml_render(text)
         if rendered:
-            return rendered
+            return rendered, None
+    else:
+        fallback = None
     lowered = text.lower()
     if "<html" in lowered or "<body" in lowered \
             or "<div" in lowered or "<p>" in lowered \
             or "<p " in lowered or "<table" in lowered:
         extracted, _method, _free = _extract(text)
-        return extracted
+        return extracted, fallback
     text = re.sub(r"</?[A-Za-z][^>]*>", " ", text)
     lines = [re.sub(r"\s+", " ", line).strip()
              for line in text.splitlines()]
-    return "\n\n".join(line for line in lines if line)
+    return "\n\n".join(line for line in lines if line), fallback
 
 
 def parse_edgar_submission(text):
     """Primary + EX-99.1/EX-99 sections of a complete submission.
 
-    Returns [{type, filename, text}] in filing order (primary
-    first as filed, exhibit after), extracted; sections whose
+    Returns [{type, filename, text, xml_fallback?}] in filing
+    order (primary first as filed, exhibit after), extracted;
+    ``xml_fallback`` carries the fallback reason only when an
+    XML-looking section took a non-XML path. Sections whose
     extraction is empty are dropped here and the caller counts
     the outcome. Other document types (XBRL EX-101.*, graphics,
     other exhibits) are never returned."""
@@ -380,12 +409,14 @@ def parse_edgar_submission(text):
                 and doc_type not in _EDGAR_EXHIBIT_TYPES:
             continue
         filename = (match.group(2) or "").strip()
-        extracted = _edgar_section_text(match.group(3))
+        extracted, fallback = _edgar_section_text(match.group(3))
         if not extracted:
             continue
-        documents.append({"type": doc_type,
-                          "filename": filename,
-                          "text": extracted})
+        document = {"type": doc_type, "filename": filename,
+                    "text": extracted}
+        if fallback:
+            document["xml_fallback"] = fallback
+        documents.append(document)
     return documents
 
 
@@ -1086,9 +1117,13 @@ class _Scraper:
             if not documents:
                 result["reason"] = "edgar_no_primary_document"
                 return result
-            edgar_documents = [
-                {"type": doc["type"], "filename": doc["filename"]}
-                for doc in documents]
+            edgar_documents = []
+            for doc in documents:
+                entry = {"type": doc["type"],
+                         "filename": doc["filename"]}
+                if doc.get("xml_fallback"):
+                    entry["xml_fallback"] = doc["xml_fallback"]
+                edgar_documents.append(entry)
             text = "\n\n".join(
                 "[%s %s]\n%s" % (doc["type"],
                                   doc["filename"] or "(unnamed)",
@@ -1113,7 +1148,10 @@ class _Scraper:
         edgar_line = ""
         if edgar_documents:
             edgar_line = "edgar_documents: %s\n" % "; ".join(
-                "%s %s" % (doc["type"], doc["filename"] or "(unnamed)")
+                "%s %s%s" % (
+                    doc["type"], doc["filename"] or "(unnamed)",
+                    " (xml_fallback=%s)" % doc["xml_fallback"]
+                    if doc.get("xml_fallback") else "")
                 for doc in edgar_documents)
         decoded_line = ""
         if result.get("decoded_url"):
@@ -1145,6 +1183,13 @@ class _Scraper:
                       extractor=EXTRACTOR_VERSION)
         if edgar_documents:
             result["edgar_documents"] = edgar_documents
+            fallbacks = {}
+            for doc in edgar_documents:
+                reason = doc.get("xml_fallback")
+                if reason:
+                    fallbacks[reason] = fallbacks.get(reason, 0) + 1
+            if fallbacks:
+                result["edgar_xml_fallbacks"] = fallbacks
         return result
 
 
