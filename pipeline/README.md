@@ -961,7 +961,12 @@ terms reading).
   4/Schedule 13D incl. legacy `SC 13D` labels, XML primaries
   rendered as field lines) plus EX-99.1/EX-99
   exhibit from its SGML `<DOCUMENT>` sections into one body
-  (provenance `edgar_documents:` line) — the index page itself is
+  (provenance `edgar_documents:` line; an XML primary that
+  falls back to plain text — unparseable, nested past 64
+  rendered levels, or empty render — is stamped
+  `xml_fallback=<reason>` there and counted in the scrape
+  result as `edgar_xml_fallbacks`, so the fallback rate is
+  measurable) — the index page itself is
   never stored (cycle-1 blocker, Dec 25, 2026); no primary/exhibit
   section is counted `edgar_no_primary_document`, and a missing
   `USER_AGENT_CONTACT` fails EDGAR survivors closed counted
