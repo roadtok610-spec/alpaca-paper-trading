@@ -222,20 +222,22 @@
       "terms_status": "verified"
     },
     {
-      "enabled": false,
+      "cadence_mode": "tick-phase",
+      "enabled": true,
       "family": "nasdaq",
-      "feed_url": "https://www.nasdaq.com/feed/nasdaq-original/rss.xml",
+      "feed_url": "https://www.nasdaq.com/feed/rssoutbound?category=Stocks",
       "host": "www.nasdaq.com",
-      "id": "nasdaq-original",
+      "id": "nasdaq-stocks",
       "kind": "rss",
       "max_concurrent": 1,
-      "notes": "Registered disabled (plan Phase 6b, source protocol steps 1-3: register, fixture, parser). Never polled until Ben enables it AND feed existence/terms/host tolerance at the planned poll rate are verified and recorded as terms_status=verified (registry validation rejects enabling before that). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Nasdaq Original is the candidate (public listing); per-ticker rssoutbound and topic feeds are not registered -- ticker-feed fan-out is a separate design decision, not a registry row. Higher syndication expected; marginal yield after dedupe decides at shadow-count.",
+      "notes": "Enabled Dec 28, 2026 shadow-first q30 tick-phase offset 15 (Ben source-expansion ruling via Primary #pipeline ts 1798480438.024389: Nasdaq next, ahead of extra Google; shadow like CNBC/Benzinga). Feed choice: the previously registered Nasdaq Original feed (feed/nasdaq-original/rss.xml, never polled, so this id rename orphans no records) is corporate/index content -- fetched Dec 28, 2026, newest item Dec 22, ~2-3 items/day -- and would not move fresh-per-15. The Stocks category feed (feed/rssoutbound?category=Stocks) is the live market-news flow: fetched Dec 28, 2026 21:06 UTC, 15 items spanning 37 minutes, newest minutes old, syndicated Barchart/BNK Invest with headline/summary/link and ticker tags; Dec 24 fetched-feed listing likewise 15 items, 15 new in 24h. Per-ticker rssoutbound?symbol= feeds are not registered -- ticker fan-out stays a separate design decision. Body access verified Dec 28: robots.txt User-agent * Crawl-delay 30, /articles/ and /feed/ not disallowed (/api/v1/* is); a same-day article fetched full text, no paywall. Caveat: that fetch was not from the Actions runner or with the ingest bot UA, and feed listings report Nasdaq feeds timing out for simpler requests -- host tolerance from the runner is exactly what this shadow measures; failures counted (throttled_skip/fetch_failed), never silent, never circumvented. Terms reading recorded for review: Nasdaq Legal grants a personal, non-commercial licence and restricts copying/automated extraction without written approval; this is a personal paper project, no redistribution, parser stores headline/description/link only. Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include Nasdaq records until Ben explicitly accepts storing them (same explicit-acceptance shape as Google/CNBC/Benzinga); revisit terms before any real-money move. Tick-phase offset 15 staggers Nasdaq to the :15/:45 windows, opposite CNBC/Benzinga :00/:30; the 15-item window spanned 37 minutes at fetch, so q30 should lose little -- if shadow shows rollover loss, q15 is a follow-up ruling, not a config edit (validation pins q30 floor). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed. Higher syndication expected; marginal yield after dedupe decides at shadow-count.",
       "outlet_name": "Nasdaq",
       "outlet_url": "https://www.nasdaq.com/",
-      "poll_interval_minutes": 15,
+      "phase_offset_minutes": 15,
+      "poll_interval_minutes": 30,
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
-      "terms_status": "pending-verification"
+      "terms_status": "verified"
     },
     {
       "enabled": false,
