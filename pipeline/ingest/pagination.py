@@ -139,6 +139,11 @@ class PaginationTracker:
         self.pages_fetched = 0
         self.payload_bytes = 0
         self.duplicates_across_pages = 0
+        # EDGAR prefix-match spill filtered by the parser
+        # (edgar.py form pinning): counted here so items_seen
+        # footing and failure item_index offsets stay exact
+        # across pages. Zero for Alpaca News.
+        self.filtered_form_mismatch = 0
         self.ordering_violations = 0
         self.unparseable_item_ts = 0
         self.items_beyond_boundary = 0
@@ -153,6 +158,12 @@ class PaginationTracker:
         and contains an item at or before the boundary)."""
         self.pages_fetched += 1
         self.payload_bytes += payload_bytes
+        filtered = getattr(parsed, "filtered_form_mismatch", 0)
+        if isinstance(filtered, int) \
+                and not isinstance(filtered, bool) and filtered > 0:
+            self.filtered_form_mismatch += filtered
+        else:
+            filtered = 0
         page_ts = []
         page_unparseable = 0
         for observation in parsed.records:
@@ -200,7 +211,7 @@ class PaginationTracker:
                 adjusted["item_index"] += self._items_before_page
             self.failures.append(adjusted)
         self._items_before_page += (
-            len(parsed.records) + len(parsed.failures))
+            len(parsed.records) + len(parsed.failures) + filtered)
         if self.boundary is None or not monotonic:
             return False
         return any(stamp is not None and stamp <= self.boundary
@@ -226,6 +237,8 @@ class PaginationTracker:
             "late_arrivals": late_arrivals,
             "duplicates_across_pages":
                 self.duplicates_across_pages,
+            "filtered_form_mismatch":
+                self.filtered_form_mismatch,
             "ordering_violations": self.ordering_violations,
             "unparseable_item_ts": self.unparseable_item_ts,
             "payload_bytes": self.payload_bytes,
