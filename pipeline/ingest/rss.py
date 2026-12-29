@@ -40,6 +40,12 @@ class RawObservation:
 class ParseResult:
     records: list = field(default_factory=list)
     failures: list = field(default_factory=list)
+    # Entries the parser deliberately filtered out before record
+    # creation (EDGAR prefix-match spill: the SEC type= filter
+    # matches by prefix, so a type=4 page can carry 424B2/425
+    # entries). Counted, never silent, so items_seen footing and
+    # pagination page-full detection stay exact. Zero for RSS.
+    filtered_form_mismatch: int = 0
     # The last fetched page of a paginated API returned a
     # next-page token. Final-page semantics only: routinely true
     # on a reached_boundary stop, so never cite it as a
