@@ -468,7 +468,12 @@ one Class A listing of `curated-index/triage-reports/<date>/`
 must preserve: backfill never writes an index with fewer runs
 than the existing one, and a disagreement with existing entries
 fails loud. One full q15 date is therefore at most
-R + D + T + 1 = 289 Class B reads, inside the 500 cap, reserved
+guard + R + D + T + 1 = 290 Class B reads (#341 nit 3: the
+kill-switch guard read is inside the projection, and listing
+Class A pages are named in the report -- full-q15 expectation
+3 curated pages (<=2,400 objects at 1,000/page) + 1 report
+page + 1 manifest page = 5, + 1 Put = 6 of the 100 Class A
+cap), inside the 500 cap, reserved
 on the backfill dispatch's own caps ledger; backfilling all 4
 window dates in one dispatch would exceed the cap and is refused
 by the same projection check the wiring already runs — backfill is one date per dispatch, named in the report. Backfill writes
@@ -486,7 +491,14 @@ otherwise backfill refuses that date loud
 (`decision_index_backfill_incomplete`, naming the run) rather than
 indexing an incomplete folder as decided. Young pending folders
 (§4) are excluded from the backfilled index and named in the
-report, staying pending; a folder past the pending bound that
+report, staying pending; a not-yet-indexed folder whose cover
+leaves `pool_undecided > 0` is likewise excluded and named
+(`pending_excluded_pool_undecided`, #341 nit 1 Primary ruling:
+backfill does not attest pool decisions complete -- only
+Data's explicit close attests that -- so indexing undecided
+members as final, bricking later same-folder completion, is
+refused by exclusion; already-indexed runs re-derive and must
+match exactly, undecided included); a folder past the pending bound that
 does not exact-cover blocks the write entirely until repaired —
 backfill never papers over an abandoned run.
 

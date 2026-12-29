@@ -513,16 +513,24 @@ terms reading).
   dispatch (dispatch-only, shares close's per-date concurrency
   group, since both read-modify-write the same index object)
   re-derives `curated-index/<date>.json` from the run folders
-  (R + D + T per run + 1 existing-index read, projection
-  1 + 3/folder refused over the 500 Class B cap before any
-  object read; 289 at full q15), own caps ledger, one Put
+  (R + D + T per run + 1 existing-index read + kill-switch
+  guard read, projection guard + 1 + 3/folder refused over
+  the 500 Class B cap before any object read; 290 at full
+  q15; listing pages named as `listing_class_a_pages`,
+  full-q15 expectation 5 pages + 1 Put = 6 of 100 Class A),
+  own caps ledger, one Put
   inside the existing curation gate. Every indexed folder
   passes the section-3 exact cover; a pre-report folder
   indexes only when headline + brief + body-reject exact-cover
   its manifest (already_curated proven zero), else the date
   refuses `decision_index_backfill_incomplete` naming the
   run. Young pending folders are excluded and named, staying
-  pending for Data's close; the existing index is never
+  pending for Data's close; a not-yet-indexed folder with
+  `pool_undecided > 0` is likewise excluded and named
+  (`pending_excluded_pool_undecided`, #341: backfill does
+  not attest decisions complete, only Data's close does;
+  already-indexed runs re-derive and must match); the
+  existing index is never
   shrunk (indexed runs re-derived and compared, disagreement
   or a missing folder fails loud), a matching re-run is a
   no-op, and a date with nothing to derive writes nothing.

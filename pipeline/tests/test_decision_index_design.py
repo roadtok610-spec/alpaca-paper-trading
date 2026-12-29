@@ -85,7 +85,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertNotIn("39 Class B", self.note)
         self.assertNotIn("(39 with", self.note)
         # Backfill is one date per dispatch, never the whole window.
-        self.assertIn("R + D + T + 1 = 289 Class B reads", self.note)
+        self.assertIn("guard + R + D + T + 1 = 290 Class B reads",
+                      self.note)
         self.assertIn("backfill is one date per dispatch", self.note)
         # The per-run-summary alternative's margin is stated, not
         # hidden.
@@ -273,6 +274,16 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
         self.assertIn("53 sampled worst", readme)
         self.assertIn("56 combined worst", readme)
         self.assertNotIn("fresh-run_id-" + "barred", readme)
+        # Folded #341 nit: the triage module docstring carries
+        # the same ruling; pin phrase-absence there too, not
+        # only in the note/README.
+        with open(os.path.join(PIPELINE_DIR, "ingest",
+                               "triage_actions.py"),
+                  encoding="utf-8") as fh:
+            triage = fh.read()
+        self.assertIn("There is no fresh-run_id-barring rule",
+                      triage)
+        self.assertNotIn("fresh-run_id-" + "barred", triage)
         self.assertNotIn("39 Class B", readme)
         self.assertNotIn("(39 with", readme)
 
