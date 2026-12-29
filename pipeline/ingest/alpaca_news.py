@@ -33,11 +33,17 @@ body_source="alpaca-summary" (scraping not skipped on summary
 alone). Fixture remains synthetic; the first dry-run tick after
 merge is the live check on snippet lengths/body_source counts.
 
-Pagination: one page per poll (limit 50). If the API returns a
-next_page_token, that truncation is surfaced as
-next_page_token_present on the parse result and in the run report —
-never silently recorded as a complete fetch (the old pipeline's
-#252 lesson). The token itself is not retained.
+Pagination: bounded to the last tick (pagination.py; Primary
+ruling #pipeline ts 1798513727.664059). The parser retains a
+usable next_page_token on the parse result, in memory only, so
+run.py can follow it within the same tick up to the registry
+max_pages cap; the token never enters a report, manifest, or
+log. next_page_token_present still surfaces truncation whenever
+a token was returned but not followed to the boundary — never
+silently recorded as a complete fetch (the old pipeline's #252
+lesson). A present-but-unusable token (non-string/blank) sets
+present without a followable token, so run.py counts it as
+invalid_page_token truncation instead of guessing.
 """
 import html
 import json
@@ -107,8 +113,12 @@ def parse_alpaca_news(body_bytes):
         raise FeedParseError(
             "response has no 'news' list (keys: %s)"
             % (sorted(data) if isinstance(data, dict) else type(data)))
+    raw_token = data.get("next_page_token")
     result = ParseResult(
-        next_page_token_present=bool(data.get("next_page_token")))
+        next_page_token_present=bool(raw_token),
+        next_page_token=(raw_token.strip()
+                         if isinstance(raw_token, str)
+                         and raw_token.strip() else ""))
     for index, article in enumerate(data["news"]):
         if not isinstance(article, dict):
             result.failures.append({
