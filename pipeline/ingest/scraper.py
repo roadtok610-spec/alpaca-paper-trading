@@ -268,15 +268,30 @@ def edgar_submission_url(url):
          "%s/%s.txt" % (directory, accession), "", "", ""))
 
 
+# Real Form 4 / Schedule 13D schemas nest well under this; the
+# bound exists so pathologically nested XML (which ElementTree
+# parses happily at any depth) cannot raise RecursionError out
+# of the walk or expand into unbounded path prefixes. Exceeding
+# it returns None, i.e. the same counted plain-text fallback as
+# unparseable XML -- never a partial render that looks complete.
+_EDGAR_XML_MAX_DEPTH = 64
+
+
 def _edgar_xml_text(text):
     """Render a structured-XML primary (Form 4 ownershipDocument,
     Schedule 13D beneficial-ownership XML) as field lines.
 
     Leaf elements become ``path/to/leaf: value`` in document
     order, repeats kept (each transaction/footnote is its own
-    line set), namespaces stripped. Returns None when the
-    payload is not parseable XML, so the caller falls back to
-    the plain-text path rather than dropping the section."""
+    line set), namespaces stripped. Attributes render as
+    ``path/to/leaf@attr: value`` lines ahead of the element's
+    own value, so footnote linkage survives at both ends
+    (``footnote@id: F1`` and the empty ``footnoteId@id: F1``
+    reference, which has no text value of its own). Returns
+    None when the payload is not parseable XML or nests past
+    ``_EDGAR_XML_MAX_DEPTH``, so the caller falls back to the
+    plain-text path rather than dropping the section or
+    storing a truncated render."""
     import xml.etree.ElementTree as ET
     payload = text.strip()
     # Complete submissions wrap the XML in <XML>...</XML>.
@@ -286,7 +301,7 @@ def _edgar_xml_text(text):
             payload = payload[:-6]
     try:
         root = ET.fromstring(payload.strip())
-    except ET.ParseError:
+    except (ET.ParseError, RecursionError):
         return None
     lines = []
 
@@ -294,23 +309,34 @@ def _edgar_xml_text(text):
         return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
     def walk(element, path):
+        if len(path) > _EDGAR_XML_MAX_DEPTH:
+            raise RecursionError("edgar xml nesting past bound")
         name = tag_name(element.tag)
         here = path + [name] if name else path
+        prefix = "/".join(here)
+        for attr, attr_value in element.attrib.items():
+            attr_name = tag_name(attr)
+            value = " ".join((attr_value or "").split())
+            if attr_name and value:
+                lines.append("%s@%s: %s" % (prefix, attr_name, value))
         children = list(element)
         value = " ".join((element.text or "").split())
         if not children:
             if value:
-                lines.append("%s: %s" % ("/".join(here), value))
+                lines.append("%s: %s" % (prefix, value))
             return
         if value:
-            lines.append("%s: %s" % ("/".join(here), value))
+            lines.append("%s: %s" % (prefix, value))
         for child in children:
             walk(child, here)
             tail = " ".join((child.tail or "").split())
             if tail:
-                lines.append("%s: %s" % ("/".join(here), tail))
+                lines.append("%s: %s" % (prefix, tail))
 
-    walk(root, [])
+    try:
+        walk(root, [])
+    except RecursionError:
+        return None
     return "\n".join(lines) or None
 
 
