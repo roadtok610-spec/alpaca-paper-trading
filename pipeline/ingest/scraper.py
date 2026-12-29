@@ -125,8 +125,22 @@ survivor URL matching the filing-index shape
 therefore fetches the complete-submission ``.txt`` for the same
 accession instead (one robots-checked fetch, same redirect
 rules; sec.gov robots allows ``/Archives/edgar/data``) and
-extracts the primary document (8-K/8-K/A/6-K/6-K/A) plus the
-EX-99.1/EX-99 exhibit from its SGML ``<DOCUMENT>`` sections,
+extracts the primary document (8-K/8-K/A/6-K/6-K/A, plus --
+Dec 29, 2026, QA, dormant ahead of any Form 4/13D registration
+-- Form 4/4/A and Schedule 13D/13D/A under both the current
+``SCHEDULE 13D`` label and the pre-Dec-2024 ``SC 13D`` label;
+Schedule 13G stays out of scope, matching the registry
+``EDGAR_FORM_TYPES`` pin) plus the EX-99.1/EX-99 exhibit from
+its SGML ``<DOCUMENT>`` sections. Form 4 and current Schedule
+13D primaries are structured XML (``ownershipDocument`` /
+beneficial-ownership XML), not HTML prose: an XML section is
+rendered as ``path/to/leaf: value`` lines so field names
+survive into the stored body -- tag-stripping would leave bare
+values Data cannot attribute (which number is shares, which is
+price). EX-24 powers of attorney and other exhibits are never
+extracted. Nothing here registers/enables/polls a Form 4/13D
+source; the named filing-body test and registration remain
+gated as recorded in the README.
 concatenated under per-document headers in one stored body.
 XBRL/graphic/other exhibit sections are never extracted. A
 submission with no primary/exhibit section is a counted
@@ -212,7 +226,13 @@ def body_key(date_str, article_id):
 _EDGAR_INDEX_RE = re.compile(
     r"^/Archives/edgar/data/\d+/\d+/"
     r"(\d{10}-\d{2}-\d{6})-index\.html?$")
-_EDGAR_PRIMARY_TYPES = frozenset({"8-K", "8-K/A", "6-K", "6-K/A"})
+_EDGAR_PRIMARY_TYPES = frozenset({
+    "8-K", "8-K/A", "6-K", "6-K/A",
+    # Dormant ahead of Form 4/13D registration (Dec 29, 2026):
+    # current SCHEDULE 13D label + legacy SC 13D label, never 13G.
+    "4", "4/A",
+    "SCHEDULE 13D", "SCHEDULE 13D/A", "SC 13D", "SC 13D/A",
+})
 _EDGAR_EXHIBIT_TYPES = frozenset({"EX-99.1", "EX-99"})
 _EDGAR_DOCUMENT_RE = re.compile(
     r"<DOCUMENT>\s*"
@@ -247,11 +267,65 @@ def edgar_submission_url(url):
          "%s/%s.txt" % (directory, accession), "", "", ""))
 
 
+def _edgar_xml_text(text):
+    """Render a structured-XML primary (Form 4 ownershipDocument,
+    Schedule 13D beneficial-ownership XML) as field lines.
+
+    Leaf elements become ``path/to/leaf: value`` in document
+    order, repeats kept (each transaction/footnote is its own
+    line set), namespaces stripped. Returns None when the
+    payload is not parseable XML, so the caller falls back to
+    the plain-text path rather than dropping the section."""
+    import xml.etree.ElementTree as ET
+    payload = text.strip()
+    # Complete submissions wrap the XML in <XML>...</XML>.
+    if payload[:5].upper() == "<XML>":
+        payload = payload[5:]
+        if payload[-6:].upper() == "</XML>":
+            payload = payload[:-6]
+    try:
+        root = ET.fromstring(payload.strip())
+    except ET.ParseError:
+        return None
+    lines = []
+
+    def tag_name(tag):
+        return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+    def walk(element, path):
+        name = tag_name(element.tag)
+        here = path + [name] if name else path
+        children = list(element)
+        value = " ".join((element.text or "").split())
+        if not children:
+            if value:
+                lines.append("%s: %s" % ("/".join(here), value))
+            return
+        if value:
+            lines.append("%s: %s" % ("/".join(here), value))
+        for child in children:
+            walk(child, here)
+            tail = " ".join((child.tail or "").split())
+            if tail:
+                lines.append("%s: %s" % ("/".join(here), tail))
+
+    walk(root, [])
+    return "\n".join(lines) or None
+
+
 def _edgar_section_text(raw):
     """Extracted text of one DOCUMENT section's <TEXT> payload:
-    HTML (incl. XBRL-wrapped) through the normal extractor,
-    plain text as-is with SGML tags dropped."""
+    structured XML (Form 4 / Schedule 13D primaries) as field
+    lines, HTML (incl. XBRL-wrapped) through the normal
+    extractor, plain text as-is with SGML tags dropped."""
     text = (raw or "").strip()
+    lowered_head = text[:200].lower()
+    if lowered_head.startswith("<xml>") \
+            or lowered_head.startswith("<?xml") \
+            or "<ownershipdocument" in lowered_head:
+        rendered = _edgar_xml_text(text)
+        if rendered:
+            return rendered
     lowered = text.lower()
     if "<html" in lowered or "<body" in lowered \
             or "<div" in lowered or "<p>" in lowered \

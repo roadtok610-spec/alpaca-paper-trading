@@ -1178,3 +1178,108 @@ class EdgarSubmissionTestCase(unittest.TestCase):
             "000072312526000042/0000723125-26-000042-index.htm"))
         self.assertEqual(edgar_submission_url(self.INDEX_URL),
                          self.TXT_URL)
+
+    # --- Form 4 / Schedule 13D primaries (Dec 29, 2026, QA) ---
+    # Dormant ahead of registration: the named filing-body test
+    # cannot pass for these forms while the scraper only
+    # recognises 8-K/6-K primaries. Fixture shapes are from
+    # search-index evidence of real complete submissions
+    # (labelled, no live SEC fetch from the QA seat): Form 4
+    # TYPE 4 with an <XML> ownershipDocument primary plus an
+    # EX-24 power-of-attorney section; Schedule 13D TYPE
+    # SCHEDULE 13D (current) / SC 13D (legacy) primaries.
+
+    def form4_submission(self, primary_type="4"):
+        return ((
+            "<SEC-DOCUMENT>0000723125-26-000042.txt : 20261217\n"
+            "<DOCUMENT>\n<TYPE>%s\n<SEQUENCE>1\n"
+            "<FILENAME>form4.xml\n<DESCRIPTION>PRIMARY DOCUMENT\n"
+            "<TEXT>\n<XML>\n<?xml version=\"1.0\"?>\n"
+            "<ownershipDocument>"
+            "<documentType>4</documentType>"
+            "<periodOfReport>2026-12-16</periodOfReport>"
+            "<issuer><issuerName>ACME CORP</issuerName>"
+            "<issuerTradingSymbol>ACME</issuerTradingSymbol></issuer>"
+            "<reportingOwner><reportingOwnerId>"
+            "<rptOwnerName>Doe Jane</rptOwnerName>"
+            "</reportingOwnerId></reportingOwner>"
+            "<nonDerivativeTable><nonDerivativeTransaction>"
+            "<securityTitle><value>Common Stock</value>"
+            "</securityTitle>"
+            "<transactionDate><value>2026-12-16</value>"
+            "</transactionDate>"
+            "<transactionAmounts>"
+            "<transactionShares><value>1000</value>"
+            "</transactionShares>"
+            "<transactionPricePerShare><value>42.50</value>"
+            "</transactionPricePerShare>"
+            "<transactionAcquiredDisposedCode><value>P</value>"
+            "</transactionAcquiredDisposedCode>"
+            "</transactionAmounts>"
+            "</nonDerivativeTransaction></nonDerivativeTable>"
+            "<footnotes><footnote id=\"F1\">Open market purchase "
+            "under a pre-arranged trading plan adopted earlier."
+            "</footnote></footnotes>"
+            "</ownershipDocument>\n</XML>\n</TEXT>\n</DOCUMENT>\n"
+            "<DOCUMENT>\n<TYPE>EX-24\n<SEQUENCE>2\n"
+            "<FILENAME>poa.txt\n<TEXT>\nPOWER OF ATTORNEY "
+            + " ".join(["poajunk"] * 40)
+            + "\n</TEXT>\n</DOCUMENT>\n") % primary_type)
+
+    def test_form4_xml_primary_renders_field_lines(self):
+        transport, writer, report = self.scrape(
+            self.routes(self.form4_submission()))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(
+            [(d["type"], d["filename"])
+             for d in entry["edgar_documents"]],
+            [("4", "form4.xml")])
+        stored = list(writer.bodies.values())[0]
+        # Field names survive: values are attributable, not bare.
+        self.assertIn("issuer/issuerName: ACME CORP", stored)
+        self.assertIn("rptOwnerName: Doe Jane", stored)
+        self.assertIn("transactionShares/value: 1000", stored)
+        self.assertIn(
+            "transactionPricePerShare/value: 42.50", stored)
+        self.assertIn("Open market purchase", stored)
+        # EX-24 power of attorney is never extracted.
+        self.assertNotIn("poajunk", stored)
+        self.assertNotIn("POWER OF ATTORNEY", stored)
+
+    def test_form4_amendment_primary(self):
+        transport, writer, report = self.scrape(
+            self.routes(self.form4_submission("4/A")))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual([d["type"] for d in entry["edgar_documents"]],
+                         ["4/A"])
+
+    def test_schedule_13d_current_and_legacy_labels(self):
+        for label in ("SCHEDULE 13D", "SCHEDULE 13D/A",
+                      "SC 13D", "SC 13D/A"):
+            transport, writer, report = self.scrape(self.routes(
+                self.submission(primary_type=label)))
+            entry = report["results"][0]
+            self.assertEqual(entry["status"], "scraped",
+                             (label, entry))
+            self.assertEqual(
+                [d["type"] for d in entry["edgar_documents"]],
+                [label, "EX-99.1"], label)
+
+    def test_schedule_13g_stays_out_of_scope(self):
+        # 13G is filtered out at ingest (#358 scope pin); a 13G
+        # primary must not become a stored body through the
+        # scraper either.
+        for label in ("SCHEDULE 13G", "SC 13G"):
+            body = ("<DOCUMENT>\n<TYPE>%s\n<SEQUENCE>1\n"
+                    "<FILENAME>primary.htm\n<TEXT><html><body><p>"
+                    % label + LONG
+                    + "</p></body></html></TEXT>\n</DOCUMENT>\n")
+            transport, writer, report = self.scrape(
+                self.routes(body))
+            entry = report["results"][0]
+            self.assertEqual(entry["status"], "failed", (label, entry))
+            self.assertEqual(entry["reason"],
+                             "edgar_no_primary_document", label)
+            self.assertEqual(writer.would_be, [], label)
