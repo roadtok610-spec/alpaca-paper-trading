@@ -42,13 +42,13 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from pipeline.ingest import edgar_sizing, registry
 from pipeline.ingest.edgar import FeedParseError, parse_atom
+from pipeline.ingest.fetcher import (FetchError, UrllibTransport,
+                                     fetch_feed)
 
 SAMPLES = {
     "daytime": ("8-K", "6-K", "4", "SCHEDULE 13D"),
@@ -110,21 +110,24 @@ def _sorted_stamps(stamps):
 
 
 def default_fetch(url, headers):
-    """Bounded GET; returns (status, body bytes)."""
-    request = urllib.request.Request(url, headers=headers)
+    """Single-attempt GET via fetcher.py; (status, body).
+
+    Network access lives only in fetcher.py (dormancy guard),
+    so this reuses fetch_feed/UrllibTransport. One attempt:
+    a retry would move fetched_at and break the spacing the
+    sample is priced against, so a failure is recorded named
+    and the sample can be re-dispatched whole.
+    """
     try:
-        with urllib.request.urlopen(
-                request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-            body = response.read(MAX_FEED_BYTES + 1)
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        raise MeasurementError("http_%s" % exc.code)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise MeasurementError("fetch_failed: %s" % exc)
-    if len(body) > MAX_FEED_BYTES:
+        result = fetch_feed(url, UrllibTransport(),
+                            timeout=FETCH_TIMEOUT_SECONDS,
+                            max_attempts=1, extra_headers=headers)
+    except FetchError as exc:
+        raise MeasurementError(exc.reason)
+    if len(result.body) > MAX_FEED_BYTES:
         raise MeasurementError(
             "feed_too_large: over %d bytes" % MAX_FEED_BYTES)
-    return status, body
+    return result.status, result.body
 
 
 def measure(sample, *, environ=None, fetch=None, sleep=None,
