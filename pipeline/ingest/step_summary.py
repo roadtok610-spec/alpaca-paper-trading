@@ -403,6 +403,7 @@ def _source_lines(report, previous):
         if fresh_new is not None else _previous_ids(previous)
     totals = {"items_seen": 0, "records": 0, "dropped_stale": 0,
               "duplicates": 0, "dropped_unparseable_date": 0,
+              "filtered_form_mismatch": 0,
               "throttled": 0, "skipped": 0, "auth_failed": 0,
               "not_modified": 0, "fresh": 0, "future": 0,
               "unparseable": 0, "new": 0, "new_sources": 0,
@@ -417,7 +418,8 @@ def _source_lines(report, previous):
     for entry in entries:
         counts = {}
         for key in ("items_seen", "records", "dropped_stale",
-                    "duplicates", "dropped_unparseable_date"):
+                    "duplicates", "dropped_unparseable_date",
+                    "filtered_form_mismatch"):
             value = entry.get(key)
             counts[key] = value if _is_count(value) else 0
             totals[key] += counts[key]
@@ -443,6 +445,12 @@ def _source_lines(report, previous):
                     counts["items_seen"], counts["records"],
                     counts["dropped_stale"], counts["duplicates"],
                     counts["dropped_unparseable_date"]))
+        # EDGAR prefix-match spill, rendered only when present
+        # so zero-spill readouts keep their exact prior shape;
+        # when present it is part of the items_seen footing.
+        if counts["filtered_form_mismatch"]:
+            line += (" filtered_form_mismatch=%d"
+                     % counts["filtered_form_mismatch"])
         if started is not None:
             line += " published_in_last_15m=%d" % fresh
             if future:
@@ -691,6 +699,9 @@ def _source_lines(report, previous):
                       totals["skipped"], totals["auth_failed"],
                       totals["not_modified"],
                       totals["dropped_unparseable_date"]))
+    if totals["filtered_form_mismatch"]:
+        total_line += (" filtered_form_mismatch=%d"
+                       % totals["filtered_form_mismatch"])
     if _is_count(report.get("records")) \
             and report["records"] != totals["records"]:
         total_line += " (EQUATION MISMATCH)"
