@@ -38,10 +38,13 @@ ruling #pipeline ts 1798513727.664059). The parser retains a
 usable next_page_token on the parse result, in memory only, so
 run.py can follow it within the same tick up to the registry
 max_pages cap; the token never enters a report, manifest, or
-log. next_page_token_present still surfaces truncation whenever
-a token was returned but not followed to the boundary — never
-silently recorded as a complete fetch (the old pipeline's #252
-lesson). A present-but-unusable token (non-string/blank) sets
+log. next_page_token_present is final-page semantics only: it
+records whether the last fetched page returned a token, which
+is routinely true on a reached_boundary stop (an older page
+exists beyond the overlap item), so it is NOT a truncation /
+overflow signal — cite pagination.truncated / stop_reason for
+truncation (Data nit on #351, #prs ts 1798519569.249399).
+A present-but-unusable token (non-string/blank) sets
 present without a followable token, so run.py counts it as
 invalid_page_token truncation instead of guessing.
 """
