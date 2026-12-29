@@ -11,8 +11,10 @@ with its evidence, and (b) none of the three has leaked into
 the registry: a future registration must supersede the record
 explicitly, with new evidence, not drift in.
 
-QA's slice (Dec 29, 2026): Business Insider feed full-text YES
-(terms + shadow measurement still owed), EDGAR Form 4/13D
+QA's slice (Dec 29, 2026): Business Insider body YES but
+terms NO as written (section 9 bars robot monitoring and AI
+use; no shadow measurement without a Ben ruling or written
+permission), EDGAR Form 4/13D
 conditional YES via the existing contact-bearing route, Fool
 body yes / discovery no, Zacks/IBD/CNN/Forbes no, company IR
 per-issuer conditional only. Same pinning: none registered,
@@ -36,7 +38,7 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
             cls.note = fh.read()
 
     def test_record_states_no_registration(self):
-        self.assertIn("Nothing here\nregisters, enables, or polls",
+        self.assertIn("Nothing here registers, enables, or polls any",
                       self.note)
         self.assertIn("storage\nacceptance stay Ben's", self.note)
 
@@ -57,13 +59,22 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
         self.assertIn("personal-use licence only", self.note)
         self.assertIn("no article body", self.note)
 
+    @staticmethod
+    def _haystack(source):
+        # Every string value in the entry, not just id/family/
+        # host/feed_url (Data's noted-only guard-haystack nit
+        # on #352/#355, folded in here): a banned source named
+        # in notes/outlet fields is still a leak to supersede
+        # the record for, not drift past the guard.
+        return " ".join(
+            value for value in source.values()
+            if isinstance(value, str))
+
     def test_none_of_the_three_in_registry(self):
         with open(REGISTRY_PATH, encoding="utf-8") as fh:
             registry = json.load(fh)
         for source in registry["sources"]:
-            haystack = " ".join(
-                str(source.get(field, ""))
-                for field in ("id", "family", "host", "feed_url"))
+            haystack = self._haystack(source)
             for banned in ("yahoo", "gdelt", "financialjuice"):
                 self.assertNotIn(
                     banned, haystack.lower(),
@@ -76,12 +87,20 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
             readme = fh.read()
         self.assertIn("docs/tier1-body-verification.md", readme)
 
-    def test_qa_slice_business_insider_feed_full_text(self):
-        self.assertIn("Business Insider — YES, feed full-text",
-                      self.note)
+    def test_qa_slice_business_insider_body_yes_terms_no(self):
+        self.assertIn(
+            "Business Insider — BODY YES, TERMS NO", self.note)
         self.assertIn("`feeds.businessinsider.com/custom/all`",
                       self.note)
-        self.assertIn("terms verification", self.note)
+        # The terms bar, not just the body verdict, is pinned:
+        # section 9 robot monitoring + AI use, and no shadow
+        # measurement (itself automated monitoring) without a
+        # Ben ruling or written permission.
+        self.assertIn("monitor, scrape, index, or otherwise copy",
+                      self.note)
+        self.assertIn("retrieval-augmented generation", self.note)
+        self.assertIn("Ben explicitly rules", self.note)
+        self.assertIn("written\n  permission", self.note)
 
     def test_qa_slice_edgar_4_13d_conditional_on_existing_route(self):
         self.assertIn("EDGAR Form 4 / 13D — YES, conditional",
@@ -102,9 +121,7 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
             registry = json.load(fh)
         edgar_ids = []
         for source in registry["sources"]:
-            haystack = " ".join(
-                str(source.get(field, ""))
-                for field in ("id", "family", "host", "feed_url"))
+            haystack = self._haystack(source)
             for banned in ("fool", "zacks", "investors.com", "cnn",
                            "businessinsider", "forbes"):
                 self.assertNotIn(
