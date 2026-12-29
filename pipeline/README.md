@@ -244,10 +244,14 @@ terms reading).
   ingest — that is an enablement-review decision. MarketWatch
   MarketPulse/real-time-headlines are reported stale since mid-2025
   and are deliberately not registered. Yahoo Finance and Zacks
-  (also plan 6b) are not registered either: Yahoo's feed is
-  per-ticker and reported retired (404, Nov 2026), and no clear
-  public Zacks feed URL was found -- both wait for verified feed
-  evidence rather than a guessed URL. Seeking Alpha's feed notice
+  (also plan 6b) are not registered either: Yahoo's per-ticker
+  feed exists, but its feed host's robots.txt disallows all
+  automated readers (verified firsthand Dec 28, 2026), and no
+  clear public Zacks feed URL was found. Tier 1 body-verification
+  verdicts for Pipeline's slice (Yahoo, GDELT, FinancialJuice —
+  all no, with evidence and revisit conditions) are recorded in
+  `docs/tier1-body-verification.md`; none of the three is
+  registered, and a guard test pins that absence. Seeking Alpha's feed notice
   limits use to personal, non-commercial use; verification may
   honestly end in skipping it.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
