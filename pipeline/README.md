@@ -148,7 +148,9 @@ terms reading).
   missed count, never burst). Cross-page accession duplicates
   (shifting window) drop counted before `first_seen`; items
   at/before the boundary absent from the prior seen-set count
-  as `late_arrivals`. `prior_missing` is single-page. Run dispatch is by registry `kind`
+  as `late_arrivals`, computed on the post-lookback kept
+  records so a `dropped_stale` item on a >72h-gap tick is not
+  double-counted there. `prior_missing` is single-page. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
@@ -191,8 +193,10 @@ terms reading).
   dropped before `first_seen`, `payload_bytes`/`fetch_seconds`
   measuring the `include_content` cost at depth). The token is
   in-memory only, redacted from failure details, and never in
-  the report/manifest; `next_page_token_present` still surfaces
-  on the final fetched page. Auth failure on any page keeps the
+  the report/manifest; `next_page_token_present` records only
+  whether the final fetched page returned a token (routinely
+  true on `reached_boundary`), so it is not a truncation
+  signal — cite `pagination.truncated` / `stop_reason`. Auth failure on any page keeps the
   contained `auth_failed` semantics above; a mid-pagination
   throttle is `throttled_skip` with partial pages discarded;
   `prior_missing` is single-page. Shadow metrics are fresh

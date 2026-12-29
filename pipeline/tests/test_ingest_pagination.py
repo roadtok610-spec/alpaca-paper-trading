@@ -21,6 +21,7 @@ import sys
 import unittest
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -584,6 +585,50 @@ class AlpacaPaginationTests(unittest.TestCase):
         self.assertGreater(block["payload_bytes"], 120000)
         self.assertIsNotNone(block["fetch_seconds"])
 
+    def test_conditional_state_applied_only_after_sequence(self):
+        # Data supplement on #351 (#prs ts 1798519731.554029):
+        # page-1 ETag must not land in conditional_state when a
+        # later page fails/throttles and partials are discarded,
+        # or a persisted state could 304-skip unrecorded items.
+        prior = _prior_report("alpaca-news", [])
+
+        class _EtagTransport:
+            def __init__(self, pages):
+                self.pages = pages
+                self.calls = []
+
+            def get(self, url, headers, timeout):
+                self.calls.append(url)
+                query = urllib.parse.parse_qs(
+                    urllib.parse.urlparse(url).query)
+                token = query.get("page_token", [""])[0]
+                status, body = self.pages[token]
+                return status, {"ETag": '"v1"'}, body
+
+        page1 = (200, _alpaca_page([
+            _article(3, "2026-12-28T18:10:00Z"),
+            _article(2, "2026-12-28T18:09:00Z")], token="t1"))
+        for status, body in ((401, b"unauthorized"),
+                             (429, b"slow down")):
+            state = {}
+            report = _run_alpaca(
+                _EtagTransport({"": page1,
+                                "t1": (status, body)}),
+                prior=prior, conditional_state=state)
+            self.assertEqual(state, {})
+            self.assertEqual(
+                report["sources"][0]["records"], 0)
+        # Success path: state lands once the sequence completes.
+        state = {}
+        report = _run_alpaca(
+            _EtagTransport({
+                "": page1,
+                "t1": (200, _alpaca_page([
+                    _article(1, "2026-12-28T17:59:00Z")]))}),
+            prior=prior, conditional_state=state)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(list(state.values()), [('"v1"', None)])
+
 
 class EdgarPaginationTests(unittest.TestCase):
     def test_offset_shifting_window_reached_boundary(self):
@@ -681,6 +726,79 @@ class EdgarPaginationTests(unittest.TestCase):
             self.assertEqual(block["pages_fetched"], 1)
             self.assertEqual(block["stop_reason"], "host_budget")
             self.assertTrue(block["truncated"])
+
+    def test_late_arrivals_excludes_dropped_stale(self):
+        # Data nit on #351 (#prs ts 1798519569.249399):
+        # late_arrivals is post-lookback. Item 1 is at/before
+        # the boundary and absent from the prior seen-set, but
+        # older than the 72h lookback, so it counts in
+        # dropped_stale only; item 2 is the one late arrival.
+        prior = _prior_report("edgar-8k", [])
+        transport = _edgar_transport({
+            ("8-K", 0): (200, _edgar_page([
+                (3, "2026-12-28T18:10:00Z"),
+                (2, "2026-12-28T17:59:00Z"),
+                (1, "2026-12-24T18:10:00Z")])),
+        })
+        report = _run_edgar(
+            transport, prior=prior,
+            registry=_registry_only({"edgar-8k"}, count=3))
+        source = report["sources"][0]
+        block = source["pagination"]
+        self.assertEqual(block["stop_reason"], "reached_boundary")
+        self.assertEqual(source["dropped_stale"], 1)
+        self.assertEqual(block["late_arrivals"], 1)
+        self.assertEqual(source["records"], 2)
+        self.assertEqual(source["items_seen"], 3)
+
+    def test_asymmetric_8k_deep_6k_host_budget(self):
+        # Data supplement on #351 (#prs ts 1798519731.554029):
+        # the asymmetric allocation case -- 8-K pages deep to
+        # the boundary while 6-K truncates host_budget after
+        # page 1 under the shared spacing + reserve. Fake
+        # monotonic clock advanced only by the sleep fake:
+        # 8-K fetches at t=0/15/30 (reached_boundary page 3),
+        # 6-K page 1 at t=45, then its page-2 spacing (15s)
+        # no longer fits the 85s guard minus the 30s reserve.
+        prior = _prior_report(["edgar-8k", "edgar-6k"], [])
+        pages = {
+            ("8-K", 0): (200, _edgar_page([
+                (6, "2026-12-28T18:13:00Z"),
+                (5, "2026-12-28T18:12:00Z")])),
+            ("8-K", 2): (200, _edgar_page([
+                (4, "2026-12-28T18:11:00Z"),
+                (3, "2026-12-28T18:10:00Z")])),
+            ("8-K", 4): (200, _edgar_page([
+                (2, "2026-12-28T18:09:00Z"),
+                (1, "2026-12-28T17:59:00Z")])),
+            ("6-K", 0): (200, _edgar_page([
+                (2, "2026-12-28T18:10:00Z"),
+                (1, "2026-12-28T18:09:00Z")])),
+        }
+        fake_now = [1000.0]
+
+        def fake_sleep(seconds):
+            fake_now[0] += seconds
+
+        with mock.patch("time.monotonic",
+                        lambda: fake_now[0]):
+            report = _run_edgar(
+                _edgar_transport(pages), prior=prior,
+                registry=_registry_only(
+                    {"edgar-8k", "edgar-6k"}, count=2),
+                deadline_seconds=85, sleep=fake_sleep)
+        self.assertEqual(
+            [s["source"] for s in report["sources"]],
+            ["edgar-8k", "edgar-6k"])
+        block_8k = report["sources"][0]["pagination"]
+        block_6k = report["sources"][1]["pagination"]
+        self.assertEqual(block_8k["pages_fetched"], 3)
+        self.assertEqual(
+            block_8k["stop_reason"], "reached_boundary")
+        self.assertFalse(block_8k["truncated"])
+        self.assertEqual(block_6k["pages_fetched"], 1)
+        self.assertEqual(block_6k["stop_reason"], "host_budget")
+        self.assertTrue(block_6k["truncated"])
 
 
 class ReadoutPaginationTests(unittest.TestCase):

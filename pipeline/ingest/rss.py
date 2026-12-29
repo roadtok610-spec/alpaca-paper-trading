@@ -40,8 +40,11 @@ class RawObservation:
 class ParseResult:
     records: list = field(default_factory=list)
     failures: list = field(default_factory=list)
-    # A paginated API had more pages than this poll fetched. The
-    # truncation is surfaced, never silent.
+    # The last fetched page of a paginated API returned a
+    # next-page token. Final-page semantics only: routinely true
+    # on a reached_boundary stop, so never cite it as a
+    # truncation/overflow signal — pagination.truncated /
+    # stop_reason carry truncation (Data nit on #351).
     next_page_token_present: bool = False
     # The token itself, retained in memory only so run.py can
     # fetch the next bounded page within the same tick. It must
