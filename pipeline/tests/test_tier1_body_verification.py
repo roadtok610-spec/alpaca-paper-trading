@@ -13,12 +13,14 @@ explicitly, with new evidence, not drift in.
 
 QA's slice (Dec 29, 2026): Business Insider body YES but
 terms NO as written (section 9 bars robot monitoring and AI
-use; no shadow measurement without a Ben ruling or written
-permission), EDGAR Form 4/13D
+use), superseded the same day by Ben's recorded ruling
+(paper/non-commercial use not barred; shadow enablement,
+storage acceptance still his gate), EDGAR Form 4/13D
 conditional YES via the existing contact-bearing route, Fool
 body yes / discovery no, Zacks/IBD/CNN/Forbes no, company IR
-per-issuer conditional only. Same pinning: none registered,
-EDGAR registers only edgar-8k/edgar-6k.
+per-issuer conditional only. Same pinning: none registered
+apart from Business Insider under Ben's ruling, EDGAR
+registers only edgar-8k/edgar-6k.
 """
 import json
 import os
@@ -101,6 +103,14 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
         self.assertIn("retrieval-augmented generation", self.note)
         self.assertIn("Ben explicitly rules", self.note)
         self.assertIn("written\n  permission", self.note)
+        # Superseded Dec 29, 2026 by Ben's recorded ruling:
+        # shadow enablement only, storage still his gate.
+        self.assertIn("Ben ruling (Dec 29, 2026", self.note)
+        self.assertIn("ts 1798563188.005529", self.note)
+        self.assertIn("`business-insider-all`", self.note)
+        self.assertIn("storage\n  acceptance for any write "
+                      "dispatch remains Ben's separate",
+                      self.note)
 
     def test_qa_slice_edgar_4_13d_conditional_on_existing_route(self):
         self.assertIn("EDGAR Form 4 / 13D — YES, conditional",
@@ -117,13 +127,16 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
         self.assertIn("lastBuildDate` Aug 22, 2024", self.note)
 
     def test_qa_slice_none_registered_edgar_forms_pinned(self):
+        # Business Insider is the one superseded verdict: Ben's
+        # Dec 29 ruling is recorded in the note and the source
+        # is registered shadow; the rest stay banned.
         with open(REGISTRY_PATH, encoding="utf-8") as fh:
             registry = json.load(fh)
         edgar_ids = []
         for source in registry["sources"]:
             haystack = self._haystack(source)
             for banned in ("fool", "zacks", "investors.com", "cnn",
-                           "businessinsider", "forbes"):
+                           "forbes"):
                 self.assertNotIn(
                     banned, haystack.lower(),
                     "%s leaked into registry source %s; supersede "

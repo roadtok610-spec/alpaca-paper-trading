@@ -79,7 +79,8 @@ class EdgarRegistryTestCase(unittest.TestCase):
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
-                          "nasdaq-stocks"])
+                          "nasdaq-stocks",
+                          "business-insider-all"])
 
     def test_edgar_feed_url(self):
         # Exact URLs pinned (Data packet nit: pin the EDGAR URL

@@ -275,7 +275,19 @@ terms reading).
   analyst-action coverage.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
-  Dec 28, 2026 shadow-first at q30 tick-phase offset 15**
+  Dec 28, 2026 shadow-first at q30 tick-phase offset 15**,
+  Business Insider All Content **enabled Dec 29, 2026
+  shadow-first at q30 tick-phase offset 15** (Atom feed, not
+  RSS: `feeds.businessinsider.com/custom/all` carries full
+  article text in `<content>`, premium excluded; Ben ruled
+  Dec 29 the terms don't bar this paper/non-commercial use,
+  reading recorded in the registry, revisit before any
+  real-money move; extracted content is stamped
+  `body_source=business-insider-atom-full-text` and triage
+  materializes a `bodies/` entry from the record, the
+  Benzinga feed-body mechanism; all-sections feed, so
+  headline triage carries the load and marginal yield after
+  dedupe is what the shadow measures)
   (Ben source-expansion ruling
   via Primary; scheduled ticks dry-run, writes Ben-gated, no write
   dispatch may include outlet records until storing them is
@@ -312,14 +324,14 @@ terms reading).
   verdicts are recorded in `docs/tier1-body-verification.md`:
   Pipeline's slice (Yahoo, GDELT, FinancialJuice — all no) and
   QA's slice (Dec 29, 2026: Business Insider feed full-text
-  body yes but terms no as written — §9 bars robot
-  monitoring and AI use, so no shadow measurement without a
-  Ben ruling or written permission — EDGAR Form 4/13D
-  conditional on the existing contact-bearing route, Fool body
-  yes/discovery no, Zacks/IBD/CNN/Forbes no, company IR
-  per-issuer conditional only), each with evidence and revisit
-  conditions; none is registered, and guard tests pin that
-  absence. Seeking Alpha's feed notice
+  body yes, terms no as written — §9 bars robot monitoring
+  and AI use — until Ben's Dec 29 ruling recorded above
+  moved it to shadow; EDGAR Form 4/13D conditional on the
+  existing contact-bearing route, Fool body yes/discovery
+  no, Zacks/IBD/CNN/Forbes no, company IR per-issuer
+  conditional only), each with evidence and revisit
+  conditions; apart from Business Insider none is
+  registered, and guard tests pin that absence. Seeking Alpha's feed notice
   limits use to personal, non-commercial use; verification may
   honestly end in skipping it.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,

@@ -126,7 +126,7 @@ from .seen_set import (
     url_hash,
     validate_prior_report,
 )
-from .rss import FeedParseError, parse_rss
+from .rss import FeedParseError, parse_outlet_atom, parse_rss
 from .duplicate_guard import (
     DuplicateGuardError,
     check_and_claim,
@@ -1043,6 +1043,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     try:
                         if entry["kind"] == "alpaca-json":
                             parsed = parse_alpaca_news(result.body)
+                        elif entry["kind"] == "atom" and \
+                                entry["family"] != "edgar":
+                            # Outlet Atom (Business Insider,
+                            # Dec 29, 2026): full-text content
+                            # in the feed, stamped for triage
+                            # materialization; not the SEC
+                            # accession parser below.
+                            parsed = parse_outlet_atom(
+                                result.body, entry["family"])
                         elif entry["kind"] == "atom":
                             # Exact-form re-filter: the SEC type=
                             # filter is a prefix match, so spill
