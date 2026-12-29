@@ -1,6 +1,7 @@
-# Tier 1 body verification — Pipeline slice (Yahoo / GDELT / FinancialJuice)
+# Tier 1 body verification — Pipeline + QA slices
 
-Status: verdict record, Dec 28, 2026 (evening MST). Nothing here
+Status: verdict record, Dec 28, 2026 (Pipeline slice) and
+Dec 29, 2026 (QA slice). Nothing here
 registers, enables, or polls any source. Enablement and storage
 acceptance stay Ben's separate gates.
 
@@ -101,3 +102,188 @@ Finnhub (Ben key) remain Data's slice. No registry change is
 made by this record: none of the three is registered, and the
 guard test pins that absence so a future registration has to
 supersede these verdicts explicitly, with new evidence.
+
+## QA slice — Dec 29, 2026 (Fool/Zacks/IBD, CNN/BI/Forbes, IR, EDGAR 4/13D)
+
+Same assignment and method as above; QA's slice per the accepted
+split (#pipeline ts 1798484921.231999), Phase-4 backlog item 3.
+One robots.txt read per host first, then at most one feed/sitemap
+fetch and one article fetch per source, bot-identified UA as
+above, no fetch where robots disallows. Terms reads are via
+search index and labelled as such; they are never the sole
+verdict where a firsthand fetch result exists. Text-char counts
+are tag-stripped page text, a reachability measure, not a body
+extraction claim.
+
+### Motley Fool — BODY YES, DISCOVERY NO (do not register yet)
+
+- Robots (`www.fool.com`, firsthand): the `*` group allows
+  article paths, carries `Content-Signal: ai-train=no,
+  search=yes, ai-input=yes`, explicitly allows `/a/feeds/`, and
+  disallows `/feeds` (and `/a/` outside the feed allowance).
+  Named AI-training crawlers (GPTBot, ClaudeBot, CCBot,
+  Bytespider) are disallowed all; our agent is not named.
+- Article test (firsthand): one Dec 22, 2026 investing article
+  fetched 200 with the bot UA, ~13,400 chars of page text, no
+  paywall or sign-in markers. Free-article bodies are reachable.
+- Discovery is the blocker: the public feed path
+  (`/feeds/index.aspx`, third-party listings) sits under the
+  robots-disallowed `/feeds`, so a robots-compliant pipeline
+  cannot poll it; the robots-allowed `/a/feeds/` partner feeds
+  are API-key gated (search-index evidence; no key was used).
+  Sitemap polling would be a new discovery mechanism, not a
+  feed registration, and needs its own design.
+- Verdict: do not register. Revisit if Fool publishes a
+  robots-allowed public feed, grants a partner key, or a
+  sitemap-discovery slice is separately designed and reviewed.
+  Fool stories already arrive via Google News/Nasdaq syndication.
+
+### Zacks — NO (bot wall; no public feed; personal-use terms)
+
+- Robots (`www.zacks.com`, firsthand): no readable robots.txt —
+  the request returned a 302 bot-wall "Loading" page (122 bytes)
+  to the bot UA. The same wall answered one Dec 22, 2026 article
+  fetch (302, 122 bytes, no article text). Bodies are not
+  reachable by a bot-identified client from this egress.
+- No clear public Zacks feed URL exists (already recorded in
+  the README; nothing in this sweep found one).
+- Terms (search index): use is licensed for personal,
+  noncommercial use; analysis/data may not be recirculated or
+  redistributed without prior written consent.
+- Verdict: do not register or poll. Revisit only with written
+  permission or a published feed whose host tolerates the bot UA.
+
+### Investor's Business Daily — NO (robots disallow-all)
+
+- Robots (`www.investors.com`, firsthand): `User-agent: *` /
+  `Disallow: /`. Named search/social crawlers have their own
+  groups; a generic bot is disallowed everything. No article
+  fetch was made — the disallow is the verdict, same shape as
+  MarketWatch/Dow Jones.
+- Verdict: do not register or poll. Revisit only if the `*`
+  group opens or Dow Jones grants written permission.
+
+### CNN — NO as a source (frozen RSS; terms bar automated use)
+
+- Feed (firsthand): `rss.cnn.com` has no robots.txt (404 over
+  http; https closed the connection), and the legacy
+  `cnn_topstories.rss` still answers 200 but is frozen —
+  `lastBuildDate` Aug 22, 2024, newest item Apr 19, 2023.
+  There is no live CNN-published feed to poll.
+- Article test (firsthand): `www.cnn.com` robots `*` group
+  allows article paths (named AI crawlers disallowed all), the
+  news sitemap lists current stories, and one Dec 28, 2026
+  business article fetched 200 (~9,600 chars of page text).
+  Bodies are technically reachable; discovery would have to be
+  sitemap polling or a Google News `site:cnn.com` query, which
+  is Data's extra-Google slice, not a CNN source.
+- Terms (search index, Dec 5, 2026 capture): non-commercial
+  personal use only; data mining, robots, automated scraping/
+  extraction, database entry, and AI-input use are expressly
+  barred.
+- Verdict: do not register or poll CNN directly. Any CNN
+  coverage arrives via Google News discovery under that
+  source's own terms/robots posture.
+
+### Business Insider — YES, feed full-text (strongest QA-slice candidate)
+
+- Feed (firsthand): `feeds.businessinsider.com/custom/all`
+  ("All Content from Business Insider", excluding premium)
+  answered 200 Atom with the bot UA; that host has no
+  robots.txt (404 = no restrictions). 20 entries, newest
+  Dec 29, 2026 05:41 UTC; every entry carries full article
+  `<content>` (min ~900, median ~4,700, max ~9,500 chars),
+  not a summary. Bodies arrive in the feed itself, the same
+  feed-body mechanism as Benzinga/Alpaca `include_content`.
+- Article test (firsthand): `www.businessinsider.com` robots
+  `*` group allows article paths (it disallows `/*/rss` on
+  the www host, which is why the feeds host is the route);
+  one feed-linked article fetched 200, ~5,900 chars of page
+  text, no sign-in wall. Premium content is excluded from the
+  feed by design, so no paywall bypass is involved.
+- Caveats before any registration: the feed is all-sections
+  (markets is a minority; headline triage carries the load),
+  volume/fresh-per-15 is unmeasured, and terms verification
+  for automated feed consumption/storage is still owed —
+  this sweep's search-index terms read did not surface an
+  explicit scraping bar, which is not the same as permission.
+- Verdict: body access YES. Registration is a separate slice:
+  terms verification, shadow fresh-per-15 measurement, then
+  Ben's enablement/storage gates. Nothing is registered here.
+
+### Forbes — NO (bot wall on articles; terms bar scraping)
+
+- Robots (`www.forbes.com`, firsthand): the `*` group allows
+  article paths (named AI crawlers disallowed all), and the
+  news sitemap answered 200 with current stories.
+- Article test (firsthand): one Dec 29, 2026 sitemap article
+  fetched 403 with a captcha/bot-mitigation page (770 bytes,
+  no article text) to the bot UA. Robots permission does not
+  translate into reachable bodies from this egress; Actions
+  runners present the same shared-egress condition.
+- Terms (search index): data mining, robots, scraping,
+  indexing, extraction, archiving/caching into a database are
+  barred without prior written permission; personal
+  non-commercial use only.
+- Verdict: do not register or poll. Author/section feeds do
+  not change this — the bodies behind them are unreachable
+  and the terms bar the use regardless.
+
+### Company IR feeds — CONDITIONAL, per-issuer only
+
+- Representative test (firsthand): `investor.nvidia.com`
+  robots is permissive (`User-agent: *`, `Allow: /`,
+  `Crawl-delay: 10`), yet one Dec 1, 2026 press-release fetch
+  with the bot UA returned a Cloudflare 403 challenge page
+  (a first attempt closed the connection). Permissive robots
+  on an IR host does not imply a bot can read it.
+- IR is not one source: hosts, vendors (Q4/GlobeNewswire/
+  Business Wire embeds), robots, crawl-delays, and bot walls
+  differ per issuer, and press releases duplicate EDGAR 8-K
+  exhibits and wire syndication already in the funnel.
+- Verdict: no generic IR registration. A curated-issuer slice
+  is viable only issuer by issuer — own robots read + bot-UA
+  fetch test per host, crawl-delay honoured, dedupe against
+  EDGAR/wire copies — and only for issuers whose releases add
+  yield the existing sources miss.
+
+### EDGAR Form 4 / 13D — YES, conditional on the existing EDGAR route
+
+- This is an extension of a working source, not a new outlet:
+  `edgar-8k`/`edgar-6k` already poll the SEC latest-filings
+  Atom route at 4/minute per-host spacing (far under SEC fair
+  access), with the declared-contact User-Agent threaded from
+  the environment and fail-closed when missing
+  (`pipeline/ingest/edgar.py`).
+- Firsthand check this sweep: `www.sec.gov/robots.txt` with a
+  contact-less bot UA returned the SEC 403 fair-access page.
+  The declared contact is load-bearing — Form 4/13D must ride
+  the existing contact-bearing route, never a bare bot UA.
+  No filing fetch was made from the QA seat, which does not
+  hold the contact; the body-reachability claim rests on the
+  same Archives/index infrastructure the 8-K/6-K sources and
+  the #318 extraction already use, and a named filing-body
+  test remains owed before reliance (the #318 caveat).
+- Slice work before registration: form-type parsing/identity
+  (Form 4 is high-volume insider XML; 13D vs 13D/A and 13G
+  scope must be pinned), volume/fresh-per-15 measurement
+  against the caps, and headline-triage treatment. Enablement
+  and storage stay Ben's gates.
+- Verdict: body access YES via the existing route, conditional
+  on the contact, a parser slice, and the named body test.
+
+## Net effect on the backlog (QA slice)
+
+Backlog item 3's QA slice is closed: Business Insider is the
+one new body-verified candidate (feed full-text; terms +
+shadow measurement still owed), EDGAR Form 4/13D is a
+conditional extension of the existing EDGAR route, Fool bodies
+are reachable but discovery is not robots-compliant, and
+Zacks, IBD, CNN, and Forbes are no on firsthand evidence. IR
+is per-issuer conditional only. No registry change is made by
+this record: none of Fool/Zacks/IBD/CNN/Business
+Insider/Forbes is registered, EDGAR registers only
+`edgar-8k`/`edgar-6k`, and the guard tests pin that absence so
+a future registration has to supersede these verdicts
+explicitly, with new evidence. Data's slice (extra Google,
+TradingEconomics, Fed/BLS/BEA, Finnhub terms) remains open.
