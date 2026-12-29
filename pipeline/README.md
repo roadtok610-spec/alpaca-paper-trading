@@ -252,10 +252,15 @@ terms reading).
   feed exists, but its feed host's robots.txt disallows all
   automated readers (verified firsthand Dec 28, 2026), and no
   clear public Zacks feed URL was found. Tier 1 body-verification
-  verdicts for Pipeline's slice (Yahoo, GDELT, FinancialJuice —
-  all no, with evidence and revisit conditions) are recorded in
-  `docs/tier1-body-verification.md`; none of the three is
-  registered, and a guard test pins that absence. Seeking Alpha's feed notice
+  verdicts are recorded in `docs/tier1-body-verification.md`:
+  Pipeline's slice (Yahoo, GDELT, FinancialJuice — all no) and
+  QA's slice (Dec 29, 2026: Business Insider feed full-text yes
+  with terms/shadow measurement still owed, EDGAR Form 4/13D
+  conditional on the existing contact-bearing route, Fool body
+  yes/discovery no, Zacks/IBD/CNN/Forbes no, company IR
+  per-issuer conditional only), each with evidence and revisit
+  conditions; none is registered, and guard tests pin that
+  absence. Seeking Alpha's feed notice
   limits use to personal, non-commercial use; verification may
   honestly end in skipping it.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
