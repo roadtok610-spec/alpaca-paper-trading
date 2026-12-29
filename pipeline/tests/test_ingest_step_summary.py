@@ -276,5 +276,278 @@ class ReportFileAndCliTests(unittest.TestCase):
                 self.assertIn("was not written", fh.read())
 
 
+def _ingest_report():
+    return {
+        "outcome": "success",
+        "mode": "dry-run",
+        "run_id": "20261228T181500Z-abc12345",
+        "started_at": "2026-12-28T18:15:00Z",
+        "records": 5,
+        "writes_attempted": 0,
+        "throttled_sources": ["google-news-earnings"],
+        "sources": [
+            {
+                "source": "alpaca-news",
+                "family": "alpaca-news",
+                "items_seen": 4,
+                "records": 3,
+                "dropped_stale": 0,
+                "duplicates": 1,
+                "failures": [],
+                "attempt_outcome": "success",
+                "record_ids": ["secret-id-a1", "secret-id-a2",
+                               "secret-id-a3"],
+                "published_at_raw": [
+                    "2026-12-28T18:10:00Z",
+                    "2026-12-28T18:14:30Z",
+                    "2026-12-28T17:00:00Z",
+                ],
+            },
+            {
+                "source": "edgar-8k",
+                "family": "edgar",
+                "items_seen": 10,
+                "records": 2,
+                "dropped_stale": 7,
+                "duplicates": 0,
+                "failures": [{"reason": "malformed_link",
+                              "detail": "secret-detail"}],
+                "attempt_outcome": "success",
+                "record_ids": ["secret-id-e1", "secret-id-e2"],
+                "published_at_raw": [
+                    "Mon, 28 Dec 2026 18:05:00 GMT",
+                    "not a date",
+                ],
+            },
+            {
+                "source": "google-news-earnings",
+                "family": "google-news",
+                "items_seen": 0,
+                "records": 0,
+                "duplicates": 0,
+                "failures": [],
+                "throttled_skip": True,
+                "throttle_reason": "http_429",
+                "attempt_outcome": "http_429",
+                "record_ids": [],
+                "published_at_raw": [],
+            },
+            {
+                "source": "cnbc-finance",
+                "family": "cnbc",
+                "items_seen": 0,
+                "records": 0,
+                "duplicates": 0,
+                "failures": [],
+                "skipped_cadence": True,
+                "cadence_skip_reason": "tick_phase_off",
+                "attempt_outcome": "tick_phase_off",
+                "record_ids": [],
+                "published_at_raw": [],
+            },
+        ],
+    }
+
+
+class IngestReadoutTests(unittest.TestCase):
+    def test_per_source_and_total_counts(self):
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertIn(
+            "- alpaca-news: items_seen=4 records=3 "
+            "dropped_stale=0 duplicates=1", text)
+        self.assertIn(
+            "- edgar-8k: items_seen=10 records=2 "
+            "dropped_stale=7 duplicates=0", text)
+        self.assertIn(
+            "- total: items_seen=14 records=5 dropped_stale=7 "
+            "duplicates=1 throttled=1 skipped=1", text)
+
+    def test_throttled_and_skipped_carry_reasons(self):
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertIn("google-news-earnings:", text)
+        self.assertIn("throttled=http_429", text)
+        self.assertIn("cnbc-finance:", text)
+        self.assertIn("skipped=tick_phase_off", text)
+
+    def test_fresh_published_in_last_15m_first_class(self):
+        # Alpaca 2 of 3 within 15m of started_at, EDGAR 1 of 2
+        # (one unparseable, counted not guessed).
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertIn("published_in_last_15m=3", text)
+        self.assertIn("alpaca-news: items_seen=4 records=3 "
+                      "dropped_stale=0 duplicates=1 "
+                      "dropped_unparseable_date=0 "
+                      "published_in_last_15m=2", text)
+        self.assertIn("published_unparseable=1", text)
+
+    def test_new_vs_previous_not_computable_named(self):
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertIn("new_vs_previous_tick: not computable",
+                      text)
+
+    def test_new_vs_previous_computed_from_previous_report(self):
+        previous = _ingest_report()
+        previous["sources"][0]["record_ids"] = [
+            "secret-id-a1", "secret-id-old"]
+        previous["sources"][1]["record_ids"] = [
+            "secret-id-e1", "secret-id-e2"]
+        text = render_summary(_ingest_report(), "Pipeline ingest",
+                              previous=previous)
+        # Alpaca a2+a3 new, EDGAR none new.
+        self.assertIn("new_vs_previous_tick=2", text)
+        self.assertIn("new_vs_previous=2", text)
+
+    def test_record_ids_and_detail_never_render(self):
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertNotIn("secret-id", text)
+        self.assertNotIn("secret-detail", text)
+        self.assertIn("malformed_link", text)
+
+    def test_total_records_mismatch_flagged(self):
+        report = _ingest_report()
+        report["records"] = 99
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("EQUATION MISMATCH", text)
+
+    def test_cli_previous_report_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            previous_path = os.path.join(tmp, "previous.json")
+            summary_path = os.path.join(tmp, "summary.md")
+            with open(report_path, "w", encoding="utf-8") as fh:
+                json.dump(_ingest_report(), fh)
+            previous = _ingest_report()
+            previous["sources"][0]["record_ids"] = ["secret-id-a1"]
+            with open(previous_path, "w", encoding="utf-8") as fh:
+                json.dump(previous, fh)
+            with mock.patch.dict(
+                    os.environ,
+                    {"GITHUB_STEP_SUMMARY": summary_path}):
+                code = main(["--report", report_path,
+                             "--previous-report", previous_path,
+                             "--title", "Pipeline ingest"])
+            self.assertEqual(code, 0)
+            with open(summary_path, encoding="utf-8") as fh:
+                content = fh.read()
+        self.assertIn("new_vs_previous_tick=2", content)
+
+
+    def test_future_dated_not_fresh_counted_separately(self):
+        report = _ingest_report()
+        report["sources"][0]["published_at_raw"][0] = \
+            "2026-12-28T19:10:00Z"
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("published_future_dated=1", text)
+        # Alpaca fresh drops 2 -> 1; headline 3 -> 2.
+        self.assertIn("published_in_last_15m=2", text)
+
+    def test_malformed_previous_is_prior_missing_not_all_new(self):
+        previous = _ingest_report()
+        del previous["sources"][0]["record_ids"]
+        text = render_summary(_ingest_report(), "Pipeline ingest",
+                              previous=previous)
+        self.assertIn("new_vs_previous_tick=null", text)
+        self.assertIn("prior_missing", text)
+        self.assertNotIn("new_vs_previous_tick=5", text)
+
+    def test_unreadable_previous_file_named_prior_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = os.path.join(tmp, "report.json")
+            summary_path = os.path.join(tmp, "summary.md")
+            with open(report_path, "w", encoding="utf-8") as fh:
+                json.dump(_ingest_report(), fh)
+            with mock.patch.dict(
+                    os.environ,
+                    {"GITHUB_STEP_SUMMARY": summary_path}):
+                code = main([
+                    "--report", report_path,
+                    "--previous-report",
+                    os.path.join(tmp, "absent.json"),
+                    "--title", "Pipeline ingest"])
+            self.assertEqual(code, 0)
+            with open(summary_path, encoding="utf-8") as fh:
+                content = fh.read()
+        self.assertIn("new_vs_previous_tick=null", content)
+        self.assertIn("previous_report_unreadable", content)
+        self.assertNotIn("no previous tick report supplied",
+                         content)
+
+    def test_dropped_unparseable_and_auth_totals_render(self):
+        report = _ingest_report()
+        report["sources"][1]["dropped_unparseable_date"] = 2
+        report["sources"][1]["items_seen"] = 12
+        report["sources"].append({
+            "source": "alpaca-news-2", "items_seen": 0,
+            "records": 0, "dropped_stale": 0, "duplicates": 0,
+            "auth_failed": True, "auth_reason": "http_401",
+            "record_ids": [], "published_at_raw": [],
+            "failures": []})
+        report["sources"].append({
+            "source": "edgar-6k", "items_seen": 0, "records": 0,
+            "dropped_stale": 0, "duplicates": 0,
+            "not_modified": True, "record_ids": [],
+            "published_at_raw": [], "failures": []})
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("dropped_unparseable_date=2", text)
+        self.assertIn("auth_failed=1", text)
+        self.assertIn("not_modified=1", text)
+
+    def test_embedded_fresh_new_and_seen_set_render(self):
+        report = _ingest_report()
+        report["fresh_new"] = {
+            "prior_status": "ok",
+            "prior_missing_reason": None,
+            "new_vs_previous_tick": 2,
+            "first_seen": 3,
+            "duplicates_vs_seen": {
+                "denominator": 5, "url_only": 1,
+                "headline_only": 0, "union": 1},
+            "per_source": {
+                "alpaca-news": {"new_vs_previous": 2,
+                                "first_seen": 2,
+                                "null_reason": None,
+                                "gap_seconds": 900},
+                "google-news-earnings": {
+                    "new_vs_previous": None,
+                    "first_seen": None,
+                    "null_reason": "throttled:http_429",
+                    "gap_seconds": 1800},
+            },
+        }
+        report["seen_set"] = {
+            "size": 42, "window_hours": 24,
+            "window_truncated": True,
+            "seeded_at": "2026-12-28T18:00:00Z",
+            "window_start": "2026-12-27T18:15:00Z",
+            "window_end": "2026-12-28T18:15:00Z",
+            "schema_version": "seen-set/v1",
+            "hash_canonicalization_version":
+                "seen-hash/v1+canonicalizer/v1",
+            "entries": [{"record_id": "secret-seen"}],
+        }
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("new_vs_previous_tick=2", text)
+        self.assertIn("first_seen=3", text)
+        self.assertIn("url_only=1", text)
+        self.assertIn("seen_set: size=42", text)
+        self.assertIn("window_truncated=true", text)
+        self.assertIn("gap_seconds=1800", text)
+        self.assertNotIn("secret-seen", text)
+
+    def test_embedded_prior_missing_renders_null_reason(self):
+        report = _ingest_report()
+        report["fresh_new"] = {
+            "prior_status": "prior_missing",
+            "prior_missing_reason": "prior_artifact_expired",
+            "new_vs_previous_tick": None,
+            "first_seen": None,
+            "duplicates_vs_seen": None,
+            "per_source": {},
+        }
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("new_vs_previous_tick=null", text)
+        self.assertIn("prior_artifact_expired", text)
+
+
 if __name__ == "__main__":
     unittest.main()

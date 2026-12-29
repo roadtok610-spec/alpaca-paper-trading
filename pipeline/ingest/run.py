@@ -94,6 +94,7 @@ from .normalize import (
     require_source_id,
 )
 from .registry import RegistryError, enabled_sources, feed_url
+from .seen_set import build_tick_state, headline_hash, url_hash
 from .rss import FeedParseError, parse_rss
 from .duplicate_guard import (
     DuplicateGuardError,
@@ -249,7 +250,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                environ=None, cadence_state=None, r2_transport=None,
                r2_clock=None, window_key=None, force_window=False,
                claim_store=None, cadence_config=None,
-               cadence_safety_state=None):
+               cadence_safety_state=None, prior_report=None,
+               prior_missing_reason=None, github_run_id=None,
+               github_run_attempt=None):
     """Run one ingest tick; return the run report dict.
 
     `now` pins the run start (tests, replay); `clock` supplies the
@@ -272,6 +275,13 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     ``cadence_safety_state`` is the caller-held per-feed
     safety-stop state, updated in place and carried back in the
     report labelled non-authoritative-across-runs.
+    ``prior_report`` is the previous tick's report fetched from
+    its Actions artifact (seen_set.py; Primary locked bars
+    Dec 28, 2026): the report embeds identity
+    (github_run_id/github_run_attempt/tick_ts), the bounded
+    seen-set carried forward, and fresh_new counts (null with a
+    named reason when the prior is missing/partial -- never
+    all-new). Report-only: the manifest/R2 surface is unchanged.
     """
     raw_clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -368,6 +378,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # plus the cadence annotation when this tick is part
         # of a pinned comparison.
         source_report.setdefault("published_at_raw", [])
+        source_report.setdefault("canonical_url_hashes", [])
+        source_report.setdefault("headline_hashes", [])
         annotation = cadence_plan_by_source.get(
             source_report.get("source"))
         if annotation is not None:
@@ -834,6 +846,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "content_hashes": [r["content_hash"] for r in records],
                     "published_at_raw": [
                         r["published_at_raw"] for r in records],
+                    # Aligned hashes-only identity for the
+                    # seen-set / duplicate evidence (seen_set.py):
+                    # no raw URLs or titles in the report.
+                    "canonical_url_hashes": [
+                        url_hash(r["canonical_url"])
+                        for r in records],
+                    "headline_hashes": [
+                        headline_hash(r["title"])
+                        for r in records],
                     "next_page_token_present":
                         parsed.next_page_token_present,
                 })
@@ -966,7 +987,18 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         failures.append({"reason": exc.reason,
                          "detail": str(exc)})
 
+    seen_set, fresh_new = build_tick_state(
+        sources_report, tick_ts=started_at,
+        prior_report=prior_report,
+        prior_missing_reason=prior_missing_reason)
     return {
+        "identity": {
+            "github_run_id": github_run_id,
+            "github_run_attempt": github_run_attempt,
+            "tick_ts": started_at,
+        },
+        "seen_set": seen_set,
+        "fresh_new": fresh_new,
         "run_id": run_id,
         "started_at": started_at,
         "finished_at": (manifest["finished_at"] if manifest

@@ -52,6 +52,7 @@ from .registry import (
     load_registry,
 )
 from .run import run_ingest
+from .seen_set import fetch_prior_report
 from .shadow import evaluate_shadow_guard
 
 
@@ -203,6 +204,24 @@ def main(argv=None):
                         seed_entry(seeded_at)
     transport = (_FixtureTransport(args.fixture) if args.fixture
                  else UrllibTransport())
+    # Previous-tick seen-set state (Primary locked bars Dec 28,
+    # 2026): fetch the prior run's ingest-report artifact via
+    # the Actions API (workflow grants actions: read, read-only
+    # same repo; token scoped to this step's env). Any failure
+    # is prior_missing with a named reason -- never a cache
+    # fallback, never a tick failure. Local/fixture runs have no
+    # Actions identity and seed fresh, stated in the report.
+    def _env_int(name):
+        try:
+            return int(os.environ.get(name) or "")
+        except ValueError:
+            return None
+    github_run_id = _env_int("GITHUB_RUN_ID")
+    github_run_attempt = _env_int("GITHUB_RUN_ATTEMPT")
+    prior_report, prior_missing_reason = fetch_prior_report(
+        repo=os.environ.get("GITHUB_REPOSITORY"),
+        token=os.environ.get("GITHUB_TOKEN"),
+        current_run_id=github_run_id)
     # A scheduled shadow tick can never write, whatever --mode or
     # the repo variable say (Ben's Phase 2 gate: null writer only).
     scheduled = args.event_name == "schedule"
@@ -217,7 +236,11 @@ def main(argv=None):
             force_window=args.force_window,
             # Explicit so tests can patch time.sleep instead of
             # waiting out the per-host spacing interval.
-            sleep=time.sleep)
+            sleep=time.sleep,
+            prior_report=prior_report,
+            prior_missing_reason=prior_missing_reason,
+            github_run_id=github_run_id,
+            github_run_attempt=github_run_attempt)
     finally:
         if args.cadence_state and cadence_state is not None:
             # Written back in a finally, even when the run raised:
