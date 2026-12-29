@@ -171,10 +171,13 @@ def _classify(obj, *, plan_date, holds):
     if key.startswith(("bodies/", "bodies-rejected/")):
         # Scraped bodies (passed in bodies/, rejected in
         # bodies-rejected/, layout ruling Dec 25, 2026) are
-        # short-lived under the weekend purge, not this
-        # planner: known prefix, kept here, never an expire
-        # candidate and never unknown-prefix noise.
-        action["reason"] = "weekend_purge_lifecycle"
+        # short-lived under the biweekly body-expiry protocol
+        # (docs/deletion-protocol-design.md, pure core in
+        # ingest/body_expiry.py), not this planner: known
+        # prefix, kept here, never an expire candidate and
+        # never unknown-prefix noise. No raw/ coupling: each
+        # protocol reports its own candidates.
+        action["reason"] = "biweekly_body_expiry_lifecycle"
         return action
     if not key.startswith("raw/"):
         action["reason"] = "unknown_prefix"
