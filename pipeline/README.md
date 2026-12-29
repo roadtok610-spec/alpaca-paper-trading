@@ -172,7 +172,11 @@ terms reading).
   and Schedule 13D/13D/A primaries (current `SCHEDULE 13D` and
   legacy `SC 13D` labels; 13G still excluded) and renders
   structured-XML primaries as `path/to/leaf: value` field
-  lines so values stay attributable; EX-24 is never extracted.
+  lines so values stay attributable (attributes as
+  `path@attr: value`, so footnote id/`footnoteId` linkage
+  survives both ends; nesting past depth 64 takes the
+  plain-text fallback whole, never a partial render or a
+  `RecursionError`); EX-24 is never extracted.
   That changes no registry entry and polls nothing -- it only
   stops a future Form 4/13D survivor body from failing counted
   `edgar_no_primary_document` (or storing bare XML values). Run dispatch is by registry `kind`
