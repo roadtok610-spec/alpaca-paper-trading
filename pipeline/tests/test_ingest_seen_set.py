@@ -137,6 +137,31 @@ class ValidatePriorTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("prior_source_ids_malformed", reason)
 
+    def test_malformed_last_success_rejected_no_raise(self):
+        # Data/QA #348 nit 3: non-dict last_successful_fetch_ts
+        # must be prior_missing, never a raise in build_tick_state.
+        self.report["seen_set"]["last_successful_fetch_ts"] = \
+            "not-a-dict"
+        ok, reason = validate_prior_report(self.report)
+        self.assertFalse(ok)
+        self.assertEqual(
+            reason, "prior_seen_set_last_success_malformed")
+        _, fresh = build_tick_state(
+            [_source("alpaca-news", ["a1", "a2"])], tick_ts=TICK,
+            prior_report=self.report)
+        self.assertEqual(fresh["prior_status"], "prior_missing")
+        self.assertEqual(fresh["prior_missing_reason"],
+                         "prior_seen_set_last_success_malformed")
+        self.assertIsNone(fresh["new_vs_previous_tick"])
+        self.assertIsNone(fresh["first_seen"])
+        self.report = _report([_source("alpaca-news", ["a1"])])
+        self.report["seen_set"]["last_successful_fetch_ts"] = {
+            "alpaca-news": "not-a-timestamp"}
+        ok, reason = validate_prior_report(self.report)
+        self.assertFalse(ok)
+        self.assertEqual(
+            reason, "prior_seen_set_last_success_malformed")
+
     def test_schema_and_hash_version_mismatch(self):
         self.report["seen_set"]["schema_version"] = "seen-set/v0"
         ok, reason = validate_prior_report(self.report)
@@ -215,6 +240,45 @@ class BuildTickStateTests(unittest.TestCase):
         self.assertIn("prior_source_not_fetched",
                       info["null_reason"])
         self.assertEqual(info["first_seen"], 1)
+
+    def test_zero_computable_prior_ok_nulls_not_zero(self):
+        # Data/QA #348 nit 1: all-throttled tick against a valid
+        # prior is prior-ok with zero computable sources; both
+        # headline counts are null, never a false 0.
+        prior = _report([
+            _source("alpaca-news", ["a1"]),
+            _source("google-news-earnings", ["g1"])])
+        current = [
+            _source("alpaca-news", [], outcome="http_429",
+                    throttled_skip=True,
+                    throttle_reason="http_429"),
+            _source("google-news-earnings", [],
+                    outcome="http_429", throttled_skip=True,
+                    throttle_reason="http_429")]
+        _, fresh = build_tick_state(
+            current, tick_ts=TICK, prior_report=prior)
+        self.assertEqual(fresh["prior_status"], "ok")
+        self.assertIsNone(fresh["new_vs_previous_tick"])
+        self.assertIsNone(fresh["first_seen"])
+        self.assertEqual(fresh["computable_sources"], 0)
+        self.assertEqual(fresh["first_seen_computable_sources"], 0)
+        self.assertEqual(fresh["first_seen_null_sources"], 2)
+
+    def test_partial_first_seen_counts(self):
+        # Data/QA #348 nit 2 (counts behind the headline
+        # qualifier): one computable, one throttled-excluded.
+        prior = _report([
+            _source("alpaca-news", ["a1"]),
+            _source("google-news-earnings", ["g1"])])
+        _, fresh = build_tick_state(
+            [_source("alpaca-news", ["a1", "a2"]),
+             _source("google-news-earnings", [],
+                     outcome="http_429", throttled_skip=True,
+                     throttle_reason="http_429")],
+            tick_ts=TICK, prior_report=prior)
+        self.assertEqual(fresh["first_seen"], 1)
+        self.assertEqual(fresh["first_seen_computable_sources"], 1)
+        self.assertEqual(fresh["first_seen_null_sources"], 1)
 
     def test_source_absent_in_prior_null_and_seeded(self):
         prior = _report([_source("alpaca-news", ["a1"])])

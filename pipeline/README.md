@@ -695,7 +695,11 @@ terms reading).
   identity is verified against the API run, and any missing /
   partial / failed / write-mode prior renders
   new_vs_previous_tick=null with prior_missing and its named
-  reason, never all-new; the bounded seen-set (24 h window,
+  reason, never all-new; a prior-ok tick with zero computable
+  sources (e.g. all throttled) renders both counts null named
+  no-computable-sources, never a false 0, and partial
+  new/first_seen totals carry a partial qualifier; the
+  bounded seen-set (24 h window,
   10,000 entries, hashes only, schema + hash-canonicalization
   versioned) renders size/window/seeded/truncated so a reset
   is visible; record IDs never render, only counts), exact-cover

@@ -240,6 +240,16 @@ def validate_prior_report(report, *, expected_run_id=None,
                                        "headline_hash")) \
                 or parse_ts(item.get("first_seen_at")) is None:
             return False, "prior_seen_set_entry_malformed"
+    # Data/QA #348 nit 3: a malformed (non-dict, or bad-value)
+    # last_successful_fetch_ts is prior_missing here, so
+    # build_tick_state's dict(...) can never raise on it --
+    # the readout never fails the tick.
+    last_success = seen.get("last_successful_fetch_ts")
+    if not isinstance(last_success, dict) or any(
+            not isinstance(name, str)
+            or parse_ts(value) is None
+            for name, value in last_success.items()):
+        return False, "prior_seen_set_last_success_malformed"
     return True, None
 
 
@@ -412,7 +422,9 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
 
     per_source = {}
     totals = {"new_vs_previous_tick": 0, "first_seen": 0,
-              "computable_sources": 0, "null_sources": 0}
+              "computable_sources": 0, "null_sources": 0,
+              "first_seen_computable_sources": 0,
+              "first_seen_null_sources": 0}
     duplicates = {"denominator": 0, "url_only": 0,
                   "headline_only": 0, "union": 0}
     for entry in sources:
@@ -469,6 +481,9 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
             totals["null_sources"] += 1
         if info["first_seen"] is not None:
             totals["first_seen"] += info["first_seen"]
+            totals["first_seen_computable_sources"] += 1
+        else:
+            totals["first_seen_null_sources"] += 1
         if source_fetched_ok(entry) and aligned:
             last_success[name] = tick_ts
             info["last_successful_fetch_ts"] = tick_ts
@@ -540,10 +555,21 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
         "new_vs_previous_tick": (
             totals["new_vs_previous_tick"]
             if totals["computable_sources"] else None),
+        # Data/QA #348 nit 1: prior-ok with zero first-seen-
+        # computable sources (e.g. all throttled) is null,
+        # never a false 0. Nit 2: the computable/null split
+        # rides along so the headline can qualify a partial
+        # first_seen the same way it qualifies new.
         "first_seen": (totals["first_seen"]
-                       if prior_ok else None),
+                       if totals[
+                           "first_seen_computable_sources"]
+                       else None),
         "computable_sources": totals["computable_sources"],
         "null_sources": totals["null_sources"],
+        "first_seen_computable_sources":
+            totals["first_seen_computable_sources"],
+        "first_seen_null_sources":
+            totals["first_seen_null_sources"],
         "duplicates_vs_seen": duplicates if prior_ok else None,
         "per_source": per_source,
     }
