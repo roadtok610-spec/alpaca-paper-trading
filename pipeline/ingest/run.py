@@ -1044,8 +1044,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         if entry["kind"] == "alpaca-json":
                             parsed = parse_alpaca_news(result.body)
                         elif entry["kind"] == "atom":
+                            # Exact-form re-filter: the SEC type=
+                            # filter is a prefix match, so spill
+                            # (e.g. 424B2 on a type=4 page) is
+                            # counted filtered_form_mismatch by
+                            # the parser, never a record/failure.
                             parsed = parse_atom(
-                                result.body, entry["family"])
+                                result.body, entry["family"],
+                                expected_form_type=entry.get(
+                                    "form_type"))
                         elif entry["kind"] == "rss":
                             parsed = parse_rss(
                                 result.body, entry["family"])
@@ -1123,8 +1130,14 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             if page_token:
                                 seen_page_tokens.add(page_token)
                     else:
-                        page_items = (len(parsed.records)
-                                      + len(parsed.failures))
+                        # Filtered spill still occupied page
+                        # slots: a full page of spill + records
+                        # must read as full, or pagination stops
+                        # early and under-covers the window.
+                        page_items = (
+                            len(parsed.records)
+                            + len(parsed.failures)
+                            + parsed.filtered_form_mismatch)
                         has_next_page = page_items >= page_size \
                             and page_items > 0
                         start_offset += page_size
@@ -1168,7 +1181,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 # the source report below (items_seen stays the
                 # pre-filter feed count so the report foots:
                 # items_seen = failures + dropped + kept parsed
-                # + duplicates_across_pages).
+                # + duplicates_across_pages
+                # + filtered_form_mismatch).
                 dropped_stale = 0
                 dropped_unparseable_date = 0
                 if entry["family"] == "edgar":
@@ -1220,6 +1234,10 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 cross_page_duplicates = (
                     tracker.duplicates_across_pages
                     if tracker is not None else 0)
+                filtered_form_mismatch = (
+                    tracker.filtered_form_mismatch
+                    if tracker is not None
+                    else parsed.filtered_form_mismatch)
                 source_entry = {
                     "source": entry["id"],
                     "family": entry["family"],
@@ -1229,7 +1247,10 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                    + len(parsed_failures)
                                    + dropped_stale
                                    + dropped_unparseable_date
-                                   + cross_page_duplicates),
+                                   + cross_page_duplicates
+                                   + filtered_form_mismatch),
+                    "filtered_form_mismatch":
+                        filtered_form_mismatch,
                     "dropped_stale": dropped_stale,
                     "dropped_unparseable_date":
                         dropped_unparseable_date,

@@ -293,6 +293,29 @@ extraction claim.
   scope must be pinned), volume/fresh-per-15 measurement
   against the caps, and headline-triage treatment. Enablement
   and storage stay Ben's gates.
+- Parser slice landed Dec 29, 2026 (QA, dormant — no source
+  registered): exact-form re-filter in `edgar.py` because the
+  SEC `type=` filter matches by prefix (search-index evidence:
+  `type=4` can carry 424B2/425; current SEC index pages label
+  the schedule `SCHEDULE 13D[/A]`, legacy `SC 13D` canonicalizes
+  to the same). Scope pinned: `4`/`4/A` and
+  `SCHEDULE 13D`/`SCHEDULE 13D/A` pass, Schedule 13G filters
+  out counted (`filtered_form_mismatch`, in the items_seen
+  footing and pagination block), and the registry validates
+  `form_type` against the pinned `EDGAR_FORM_TYPES` allowlist
+  so a legacy/typo label cannot register. Multi-word forms and
+  non-(Filer) roles ((Reporting), (Subject)) parse for the
+  source name; accession identity is unchanged, so per-role
+  duplicate entries still collapse on accession in the
+  pagination merge (first entry wins — role-merge/headline
+  treatment is part of the triage work below, not claimed
+  here). Still owed before registration: volume/fresh-per-15
+  measurement against the caps (host arithmetic: 4 EDGAR forms
+  × up to 4 pages at 15 s same-host spacing is up to ~240 s of
+  spacing alone, over the tick budget, so count/max_pages/
+  registry order need a measured ruling, not a copy of the
+  8-K/6-K values), headline-triage treatment, and the named
+  filing-body test. Enablement and storage stay Ben's gates.
 - Verdict: body access YES via the existing route, conditional
   on the contact, a parser slice, and the named body test.
 
