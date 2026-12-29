@@ -169,6 +169,25 @@ terms reading).
   (`docs/tier1-body-verification.md`); enablement/storage stay
   Ben-gated. Run dispatch is by registry `kind`
   (`rss` / `atom` / `alpaca-json`); unknown kinds fail the run closed.
+- `edgar_sizing.py` — offline per-form sizing analysis (Dec 29,
+  2026, QA; dormant, pure functions, no I/O, not wired into
+  `run.py`): the recompute half of the owed Form 4/13D
+  volume/fresh-per-15 measurement. Given recorded page-1 fields
+  (fetched_at + entry timestamps, prefix spill included — it
+  occupies page slots), it pins entries-in-window
+  `(fetched_at-15m, fetched_at]`, oldest/newest/span, and the
+  censored flag (full page whose oldest entry is still inside
+  the window: fresh-per-15 is a lower bound, never an
+  extrapolated rate; page 2 before pinning depth).
+  Unparseable/naive stamps and future-dated entries are counted
+  separately and make the count inexact. It also prices depth
+  against `max_pages=4` and the shared 4/minute host spacing
+  (4 forms x 4 pages x 15s = 240s of spacing alone) and
+  allocates pages round-robin across forms so truncation cannot
+  starve the last form, naming any starved form. It fetches
+  nothing and registers/enables/polls nothing; the page-1 fetch
+  itself (incl. a post-close Form 4 sample) and
+  registration/enablement/storage remain gated as above.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
   credential wiring Dec 26, 2026, Ben source-expansion ruling via
   Primary #pipeline ts 1798299938.826369 — Alpaca News q15 first,
