@@ -1,0 +1,66 @@
+name: Pipeline EDGAR sizing measurement (manual dispatch, read-only)
+# Page-1 volume/fresh-per-15 measurement for the four pinned
+# EDGAR forms (Primary ruling #prs ts 1798564098.302349,
+# Dec 29 2026): QA dispatches the daytime sample (8-K/6-K/4/
+# SCHEDULE 13D) and the post-close Form 4 sample (after
+# 14:00 MST) today; Data recomputes independently from the
+# raw entry timestamps in the report, Pipeline prices
+# pacing/depth. Measurement only: no registration,
+# enablement, cadence, or storage change; registry.json is
+# untouched and writes_attempted is 0 by construction.
+#
+# The declared SEC contact lives only in the
+# USER_AGENT_CONTACT Actions secret, mapped into this job's
+# measurement step only; missing/blank fails closed before
+# any fetch. Manual workflow_dispatch is the only trigger.
+# The report is catted into the run log and uploaded as an
+# artifact so the raw stamps are readable for recompute,
+# not aggregates alone. Inputs reach the CLI through env,
+# never interpolated into the shell script.
+"on":
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: "Pinned sample: daytime (4 forms) or post_close_form4 (Form 4 after 14:00 MST)."
+        required: true
+        type: choice
+        options:
+          - daytime
+          - post_close_form4
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-edgar-sizing
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    name: EDGAR sizing measurement dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: EDGAR page-1 sizing measurement (read-only)
+        env:
+          SIZING_SAMPLE: ${{ inputs.sample }}
+          SIZING_DISPATCH_ID: ${{ github.run_id }}
+          USER_AGENT_CONTACT: ${{ secrets.USER_AGENT_CONTACT }}
+        run: |
+          python3 -m pipeline.ingest.edgar_sizing_actions \
+            --sample "$SIZING_SAMPLE" \
+            --dispatch-id "$SIZING_DISPATCH_ID" \
+            --report pipeline-edgar-sizing-report.json
+      - name: Upload sizing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-edgar-sizing-report
+          path: pipeline-edgar-sizing-report.json
+          retention-days: 30
