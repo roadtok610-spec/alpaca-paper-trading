@@ -254,8 +254,10 @@ terms reading).
   clear public Zacks feed URL was found. Tier 1 body-verification
   verdicts are recorded in `docs/tier1-body-verification.md`:
   Pipeline's slice (Yahoo, GDELT, FinancialJuice — all no) and
-  QA's slice (Dec 29, 2026: Business Insider feed full-text yes
-  with terms/shadow measurement still owed, EDGAR Form 4/13D
+  QA's slice (Dec 29, 2026: Business Insider feed full-text
+  body yes but terms no as written — §9 bars robot
+  monitoring and AI use, so no shadow measurement without a
+  Ben ruling or written permission — EDGAR Form 4/13D
   conditional on the existing contact-bearing route, Fool body
   yes/discovery no, Zacks/IBD/CNN/Forbes no, company IR
   per-issuer conditional only), each with evidence and revisit

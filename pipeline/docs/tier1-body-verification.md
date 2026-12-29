@@ -1,8 +1,9 @@
 # Tier 1 body verification — Pipeline + QA slices
 
 Status: verdict record, Dec 28, 2026 (Pipeline slice) and
-Dec 29, 2026 (QA slice). Nothing here
-registers, enables, or polls any source. Enablement and storage
+Dec 29, 2026 (QA slice; Business Insider terms addendum
+same day). Nothing here registers, enables, or polls any
+source. Enablement and storage
 acceptance stay Ben's separate gates.
 
 Assignment: Ben's instruction via Primary (#pipeline
@@ -185,7 +186,7 @@ extraction claim.
   coverage arrives via Google News discovery under that
   source's own terms/robots posture.
 
-### Business Insider — YES, feed full-text (strongest QA-slice candidate)
+### Business Insider — BODY YES, TERMS NO pending a Ben ruling
 
 - Feed (firsthand): `feeds.businessinsider.com/custom/all`
   ("All Content from Business Insider", excluding premium)
@@ -202,14 +203,37 @@ extraction claim.
   text, no sign-in wall. Premium content is excluded from the
   feed by design, so no paywall bypass is involved.
 - Caveats before any registration: the feed is all-sections
-  (markets is a minority; headline triage carries the load),
-  volume/fresh-per-15 is unmeasured, and terms verification
-  for automated feed consumption/storage is still owed —
-  this sweep's search-index terms read did not surface an
-  explicit scraping bar, which is not the same as permission.
-- Verdict: body access YES. Registration is a separate slice:
-  terms verification, shadow fresh-per-15 measurement, then
-  Ben's enablement/storage gates. Nothing is registered here.
+  (markets is a minority; headline triage carries the load)
+  and volume/fresh-per-15 is unmeasured.
+- Terms addendum (QA, Dec 29, 2026): the owed terms
+  verification is now done, and it bars the planned use as
+  written. Business Insider's Terms of Service (last updated
+  Aug 14, 2026; read via the TOSTracker live capture of
+  businessinsider.com/terms, captured Sep 20, 2026 — a
+  third-party capture, not a firsthand fetch) grant a
+  personal, non-commercial licence only (§6), bar
+  downloading or storing site material except as incidental
+  to normal web browsing (§6), and prohibit using the sites
+  "to monitor, scrape, index, or otherwise copy" material
+  "by means of any robot, spider, or other automatic device,
+  process, or means" (§9). Section 9 separately bars using
+  site content in connection with developing or operating an
+  AI system, including retrieval-augmented generation. The
+  terms do invite readers to "sign up to receive newsletters
+  and RSS feeds", but that invitation does not name
+  automated monitoring, storage, or AI use, so it does not
+  override the specific §9 prohibition on this reading.
+- Verdict: body access YES, terms NO as written. Do not
+  register, poll, or shadow-measure Business Insider — a
+  shadow fresh-per-15 run would itself be the automated
+  monitoring §9 bars — unless Ben explicitly rules on the
+  terms reading (the MarketWatch §9.4 pattern: a recorded
+  non-commercial/paper ruling, revisited before any
+  real-money move) or Business Insider grants written
+  permission. If Ben rules to proceed, the shadow
+  measurement, registration, enablement, and storage
+  acceptance remain separate slices behind his gates.
+  Nothing is registered here.
 
 ### Forbes — NO (bot wall on articles; terms bar scraping)
 
@@ -274,9 +298,11 @@ extraction claim.
 
 ## Net effect on the backlog (QA slice)
 
-Backlog item 3's QA slice is closed: Business Insider is the
-one new body-verified candidate (feed full-text; terms +
-shadow measurement still owed), EDGAR Form 4/13D is a
+Backlog item 3's QA slice is closed: Business Insider is
+body-verified (feed full-text) but terms-blocked as written
+(§9 robot-monitoring and AI-use bars; a Ben ruling or
+written permission must precede any shadow measurement),
+EDGAR Form 4/13D is a
 conditional extension of the existing EDGAR route, Fool bodies
 are reachable but discovery is not robots-compliant, and
 Zacks, IBD, CNN, and Forbes are no on firsthand evidence. IR
