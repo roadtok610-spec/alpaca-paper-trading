@@ -5,9 +5,11 @@ item is a terminal failure with a reason, recorded in the result —
 never silently dropped. The raw published-at string is kept verbatim;
 its precision (date-only vs timestamped) is preserved, never upgraded.
 """
+import html
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 
 DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -153,4 +155,150 @@ def parse_rss(feed_bytes, source_id):
             if _localname(child.tag) == "source":
                 result.records[-1].source_url = \
                     child.get("url", "") or ""
+    return result
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Article HTML -> plain text, block structure as newlines.
+
+    Figure/script/style subtrees are skipped whole: a caption is
+    not article body, and script/style text is never prose.
+    """
+
+    _SKIP = ("script", "style", "figure", "noscript")
+    _BLOCK = ("p", "div", "li", "blockquote", "tr", "h1", "h2",
+              "h3", "h4", "h5", "h6", "br")
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._SKIP:
+            self._skip_depth += 1
+        elif not self._skip_depth and tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self._SKIP and self._skip_depth:
+            self._skip_depth -= 1
+        elif not self._skip_depth and tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip_depth:
+            self.parts.append(data)
+
+
+def html_to_text(markup):
+    """Extract readable text from article HTML (entities decoded)."""
+    parser = _HtmlTextExtractor()
+    parser.feed(markup or "")
+    parser.close()
+    lines = []
+    for line in "".join(parser.parts).splitlines():
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return "\n\n".join(lines)
+
+
+def _entry_link(item):
+    """Atom link href: rel=alternate or no rel, never self/next."""
+    fallback = ""
+    for child in item:
+        if _localname(child.tag) != "link":
+            continue
+        href = (child.get("href") or "").strip()
+        if not href:
+            continue
+        rel = (child.get("rel") or "").strip()
+        if rel in ("", "alternate"):
+            return href
+        if not fallback and rel not in ("self", "next", "previous"):
+            fallback = href
+    return fallback
+
+
+def parse_outlet_atom(feed_bytes, source_id):
+    """Parse an outlet Atom feed (Business Insider) to observations.
+
+    Shape probed live Dec 29, 2026 (bot UA, one fetch): Atom
+    <feed> of 20 <entry> items, each with title, id (article URL),
+    link href, published/updated, summary type=text, and content
+    type=html carrying the full article (premium excluded by the
+    feed itself). The extracted content text is the record
+    description, stamped body_source=<family>-atom-full-text for
+    Business Insider so triage materializes a bodies/ entry from
+    the record instead of fetching the article (the Benzinga
+    feed-body mechanism). An entry with no usable content falls
+    back to its summary and stamps nothing: no body in the
+    record, no claim. Malformed entries are terminal failures
+    with a reason, same contract as parse_rss.
+    """
+    try:
+        root = ET.fromstring(feed_bytes)
+    except ET.ParseError as exc:
+        raise FeedParseError("feed is not well-formed XML: %s" % exc)
+    if _localname(root.tag) != "feed":
+        raise FeedParseError("feed root is %r, expected <feed>"
+                             % _localname(root.tag))
+    result = ParseResult()
+    entries = [c for c in root if _localname(c.tag) == "entry"]
+    for index, item in enumerate(entries):
+        title = _child_text(item, "title")
+        link = _entry_link(item)
+        if not title:
+            result.failures.append({
+                "item_index": index,
+                "reason": "missing_required_field",
+                "field": "title",
+                "terminal": True,
+            })
+            continue
+        if not link:
+            result.failures.append({
+                "item_index": index,
+                "reason": "missing_required_field",
+                "field": "link",
+                "terminal": True,
+            })
+            continue
+        content_text = ""
+        for child in item:
+            if _localname(child.tag) != "content":
+                continue
+            ctype = (child.get("type") or "text").strip().lower()
+            if ctype == "html":
+                content_text = html_to_text(child.text or "")
+            elif ctype == "xhtml":
+                content_text = html_to_text(
+                    ET.tostring(child, encoding="unicode"))
+            else:
+                content_text = html.unescape(
+                    (child.text or "").strip())
+            break
+        summary = _child_text(item, "summary")
+        if content_text.strip():
+            description = content_text
+            body_source = ("business-insider-atom-full-text"
+                           if source_id == "business-insider"
+                           else "")
+        else:
+            description = summary
+            body_source = ""
+        entry_id = _child_text(item, "id")
+        result.records.append(RawObservation(
+            source_native_id=entry_id or link,
+            title=title,
+            link=link,
+            description=description,
+            body_source=body_source,
+            pub_date_raw=(_child_text(item, "published")
+                          or _child_text(item, "updated")),
+            guid=entry_id,
+            source_name="",
+            source_url="",
+        ))
     return result

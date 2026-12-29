@@ -30,7 +30,11 @@ from pipeline.ingest.registry import (  # noqa: E402
     load_registry,
     validate_registry,
 )
-from pipeline.ingest.rss import parse_rss  # noqa: E402
+from pipeline.ingest.rss import (  # noqa: E402
+    FeedParseError,
+    parse_outlet_atom,
+    parse_rss,
+)
 from pipeline.ingest.run import (  # noqa: E402
     run_ingest,
     stamp_outlet_provenance,
@@ -58,6 +62,9 @@ EXPECTED = {
     "seeking-alpha-market-currents": (
         "seeking-alpha", "seekingalpha.com",
         "https://seekingalpha.com/market_currents.xml"),
+    "business-insider-all": (
+        "business-insider", "feeds.businessinsider.com",
+        "https://feeds.businessinsider.com/custom/all"),
 }
 
 
@@ -79,14 +86,20 @@ class OutletRegistryTestCase(unittest.TestCase):
             family, host, url = EXPECTED[source["id"]]
             live = source["id"] in ("cnbc-finance",
                                     "benzinga-top-stories",
-                                    "nasdaq-stocks")
+                                    "nasdaq-stocks",
+                                    "business-insider-all")
             self.assertEqual(source["enabled"], live, source["id"])
             if live:
                 self.assertEqual(source["poll_interval_minutes"], 30)
                 self.assertEqual(source["cadence_mode"],
                                  "tick-phase")
             self.assertEqual(source["family"], family)
-            self.assertEqual(source["kind"], "rss")
+            # Business Insider's feed is Atom; every other
+            # outlet is RSS 2.0. Kind is pinned per family.
+            self.assertEqual(
+                source["kind"],
+                "atom" if source["id"] == "business-insider-all"
+                else "rss")
             self.assertEqual(source["host"], host)
             self.assertEqual(source["feed_url"], url)
             self.assertEqual(feed_url(source), url)
@@ -98,14 +111,15 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
-        # EDGAR Dec 25 + CNBC/Benzinga Dec 26 + Nasdaq Dec 28,
-        # shadow-first.
+        # EDGAR Dec 25 + CNBC/Benzinga Dec 26 + Nasdaq Dec 28
+        # + Business Insider Dec 29, shadow-first.
         self.assertEqual([s["id"] for s in enabled],
                          ["google-news-earnings-guidance",
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
-                          "nasdaq-stocks"])
+                          "nasdaq-stocks",
+                          "business-insider-all"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -175,12 +189,23 @@ class OutletRegistryTestCase(unittest.TestCase):
         with self.assertRaises(RegistryError):
             validate_registry(bad)
 
+    def test_business_insider_kind_must_be_atom(self):
+        # The custom/all feed is Atom; an rss flip would
+        # dispatch the RSS parser and fail every tick.
+        bad = copy.deepcopy(self.registry)
+        for source in bad["sources"]:
+            if source["id"] == "business-insider-all":
+                source["kind"] = "rss"
+        with self.assertRaises(RegistryError):
+            validate_registry(bad)
+
 
     def test_faster_than_approved_cadence_rejected(self):
         for outlet_id, interval in (("cnbc-finance", 15),
                                     ("benzinga-top-stories", 15),
                                     ("marketwatch-top-stories", 30),
-                                    ("nasdaq-stocks", 15)):
+                                    ("nasdaq-stocks", 15),
+                                    ("business-insider-all", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
@@ -298,6 +323,95 @@ class OutletRunDispatchTestCase(unittest.TestCase):
         parsed.records[1].source_name = ""
         stamp_outlet_provenance(parsed.records, google)
         self.assertEqual(parsed.records[1].source_name, "")
+
+
+# Synthetic Atom in the live-probed Business Insider shape
+# (Dec 29, 2026: entry title/id/link href/published/summary
+# type=text/content type=html; content invented, never captured).
+BI_ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>All Content from Business Insider</title>
+<id>https://www.businessinsider.com</id>
+<entry>
+<title>Acme beats &amp; raises</title>
+<updated>2026-12-29T17:04:18Z</updated>
+<id>https://www.businessinsider.com/acme-beats-2026-12</id>
+<content type="html">&lt;figure&gt;&lt;img src="x"&gt;
+&lt;figcaption&gt;caption not body&lt;/figcaption&gt;&lt;/figure&gt;
+&lt;p&gt;First &amp;amp; foremost.&lt;/p&gt;&lt;p&gt;Second para.&lt;/p&gt;
+&lt;script&gt;var x=1;&lt;/script&gt;</content>
+<published>2026-12-29T17:04:18Z</published>
+<summary type="text">One-line summary.</summary>
+<link rel="self" href="https://feeds.businessinsider.com/self"/>
+<link href="https://www.businessinsider.com/acme-beats-2026-12"/>
+</entry>
+<entry>
+<title>Summary only</title>
+<id>https://www.businessinsider.com/summary-only-2026-12</id>
+<published>2026-12-29T16:00:00Z</published>
+<summary type="text">Just the summary.</summary>
+<link href="https://www.businessinsider.com/summary-only-2026-12"/>
+</entry>
+<entry>
+<title>No link entry</title>
+<id>https://www.businessinsider.com/no-link</id>
+</entry>
+</feed>"""
+
+
+class BusinessInsiderAtomParseTestCase(unittest.TestCase):
+    def test_full_text_content_extracted_and_stamped(self):
+        result = parse_outlet_atom(BI_ATOM, "business-insider")
+        self.assertEqual(len(result.records), 2)
+        first = result.records[0]
+        self.assertEqual(first.title, "Acme beats & raises")
+        self.assertEqual(
+            first.link,
+            "https://www.businessinsider.com/acme-beats-2026-12")
+        self.assertEqual(first.source_native_id, first.link)
+        self.assertEqual(first.pub_date_raw,
+                         "2026-12-29T17:04:18Z")
+        # Figure caption and script are not body; entities decode.
+        self.assertEqual(first.description,
+                         "First & foremost.\n\nSecond para.")
+        self.assertEqual(first.body_source,
+                         "business-insider-atom-full-text")
+        # No content: summary fallback stamps nothing.
+        second = result.records[1]
+        self.assertEqual(second.description, "Just the summary.")
+        self.assertEqual(second.body_source, "")
+        # Missing link is a counted terminal failure, not a drop.
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.failures[0]["field"], "link")
+        self.assertTrue(result.failures[0]["terminal"])
+
+    def test_rss_root_rejected(self):
+        with self.assertRaises(FeedParseError):
+            parse_outlet_atom(b"<rss><channel/></rss>",
+                              "business-insider")
+
+    def test_run_dispatches_business_insider_atom_dry_run(self):
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = \
+                source["id"] == "business-insider-all"
+        validate_registry(registry)
+        transport = _FixtureTransport(BI_ATOM)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            now=datetime(2026, 12, 29, 19, 15,
+                         tzinfo=timezone.utc),
+            sleep=lambda _s: None)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["sources"][0]["source"],
+                         "business-insider-all")
+        self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(transport.urls,
+                         [EXPECTED["business-insider-all"][2]])
+        self.assertEqual(
+            report["manifest"]["sources"][0]["family"],
+            "business-insider")
 
 
 if __name__ == "__main__":

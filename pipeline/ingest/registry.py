@@ -38,7 +38,14 @@ SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # (no builder to guess from), and enabling one requires recorded
 # terms verification, below.
 OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
-                   "nasdaq", "investing", "seeking-alpha")
+                   "nasdaq", "investing", "seeking-alpha",
+                   "business-insider")
+# Pinned feed kind per outlet family: every outlet feed is RSS
+# 2.0 except Business Insider, whose custom/all feed is Atom
+# (probed live Dec 29, 2026). A kind flip would dispatch the
+# wrong parser and fail every tick as a feed parse error, so
+# validation pins it instead of trusting the config edit.
+OUTLET_KINDS = {"business-insider": "atom"}
 
 RECONCILIATION_CLASSES = (
     "deterministic",
@@ -240,10 +247,12 @@ def validate_registry(data):
                 "outlet-only tick-phase fields, family %r may "
                 "not carry them" % (entry["id"], entry["family"]))
         if entry["family"] in OUTLET_FAMILIES:
-            if entry["kind"] != "rss":
+            expected_kind = OUTLET_KINDS.get(entry["family"],
+                                             "rss")
+            if entry["kind"] != expected_kind:
                 raise RegistryError(
-                    "outlet source %r kind must be 'rss', got %r"
-                    % (entry["id"], entry["kind"]))
+                    "outlet source %r kind must be %r, got %r"
+                    % (entry["id"], expected_kind, entry["kind"]))
             for field in ("feed_url", "outlet_name", "outlet_url"):
                 if not (entry.get(field) or "").strip():
                     raise RegistryError(
@@ -278,12 +287,16 @@ def validate_registry(data):
             # Approved outlet cadences (Ben via Primary Dec 26,
             # 2026): CNBC/Benzinga q30, MarketWatch q60 (its feed
             # ttl=60 per Data's packet); Nasdaq q30 Dec 28, 2026
-            # (shadow like CNBC/Benzinga, offset 15). A config
-            # edit cannot silently poll an outlet faster than
-            # approved.
+            # (shadow like CNBC/Benzinga, offset 15); Business
+            # Insider q30 Dec 29, 2026 (shadow, offset 15; its
+            # 20-entry all-sections window spanned ~6.5h at
+            # probe, so q30 loses nothing). A config edit cannot
+            # silently poll an outlet faster than approved.
             min_interval = {"cnbc": 30, "benzinga": 30,
                             "marketwatch": 60,
-                            "nasdaq": 30}.get(entry["family"])
+                            "nasdaq": 30,
+                            "business-insider": 30}.get(
+                                entry["family"])
             if min_interval and \
                     entry["poll_interval_minutes"] < min_interval:
                 raise RegistryError(

@@ -4,7 +4,10 @@ Status: verdict record, Dec 28, 2026 (Pipeline slice) and
 Dec 29, 2026 (QA slice; Business Insider terms addendum
 same day). Nothing here registers, enables, or polls any
 source. Enablement and storage
-acceptance stay Ben's separate gates.
+acceptance stay Ben's separate gates. Superseded in part
+Dec 29, 2026: Ben ruled on the Business Insider terms
+reading (below), and that source alone moved to shadow
+enablement; every other verdict stands.
 
 Assignment: Ben's instruction via Primary (#pipeline
 ts 1798481336.457059) — verify every Tier 1 source can actually
@@ -234,6 +237,21 @@ extraction claim.
   measurement, registration, enablement, and storage
   acceptance remain separate slices behind his gates.
   Nothing is registered here.
+- Ben ruling (Dec 29, 2026, via Primary #pipeline
+  ts 1798563188.005529): Business Insider terms don't bar
+  our paper/non-commercial use — record the reading in the
+  registry and proceed with BI shadow enablement, flagged
+  for revisit before any real-money move (the MarketWatch
+  §9.4 pattern). That ruling supersedes the terms-NO
+  verdict above for this personal paper project only; it
+  is not a claim the terms as written permit automated
+  monitoring, storage, or AI use. Shadow enablement landed
+  as `business-insider-all` (Atom `custom/all`, q30
+  tick-phase offset 15, dry-run ticks, full-text content
+  stamped `business-insider-atom-full-text`); storage
+  acceptance for any write dispatch remains Ben's separate
+  explicit gate, and the all-sections volume/marginal
+  yield is what the shadow measures.
 
 ### Forbes — NO (bot wall on articles; terms bar scraping)
 
@@ -322,16 +340,18 @@ extraction claim.
 ## Net effect on the backlog (QA slice)
 
 Backlog item 3's QA slice is closed: Business Insider is
-body-verified (feed full-text) but terms-blocked as written
-(§9 robot-monitoring and AI-use bars; a Ben ruling or
-written permission must precede any shadow measurement),
+body-verified (feed full-text) and was terms-blocked as
+written (§9 robot-monitoring and AI-use bars) until Ben's
+Dec 29, 2026 ruling recorded above moved it to shadow
+enablement, storage acceptance still his separate gate,
 EDGAR Form 4/13D is a
 conditional extension of the existing EDGAR route, Fool bodies
 are reachable but discovery is not robots-compliant, and
 Zacks, IBD, CNN, and Forbes are no on firsthand evidence. IR
-is per-issuer conditional only. No registry change is made by
-this record: none of Fool/Zacks/IBD/CNN/Business
-Insider/Forbes is registered, EDGAR registers only
+is per-issuer conditional only. Apart from Business
+Insider under Ben's ruling, no registry change follows
+from this record: none of Fool/Zacks/IBD/CNN/Forbes is
+registered, EDGAR registers only
 `edgar-8k`/`edgar-6k`, and the guard tests pin that absence so
 a future registration has to supersede these verdicts
 explicitly, with new evidence. Data's slice (extra Google,
