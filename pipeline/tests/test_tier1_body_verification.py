@@ -1,4 +1,4 @@
-"""Guard tests for the Tier 1 body-verification record (Pipeline slice).
+"""Guard tests for the Tier 1 body-verification record.
 
 Ben's instruction via Primary (#pipeline ts 1798481336.457059):
 verify bodies are fetchable before building on a Tier 1 source.
@@ -10,6 +10,13 @@ headline-only). These tests pin (a) the verdict record exists
 with its evidence, and (b) none of the three has leaked into
 the registry: a future registration must supersede the record
 explicitly, with new evidence, not drift in.
+
+QA's slice (Dec 29, 2026): Business Insider feed full-text YES
+(terms + shadow measurement still owed), EDGAR Form 4/13D
+conditional YES via the existing contact-bearing route, Fool
+body yes / discovery no, Zacks/IBD/CNN/Forbes no, company IR
+per-issuer conditional only. Same pinning: none registered,
+EDGAR registers only edgar-8k/edgar-6k.
 """
 import json
 import os
@@ -68,6 +75,47 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
         with open(README_PATH, encoding="utf-8") as fh:
             readme = fh.read()
         self.assertIn("docs/tier1-body-verification.md", readme)
+
+    def test_qa_slice_business_insider_feed_full_text(self):
+        self.assertIn("Business Insider — YES, feed full-text",
+                      self.note)
+        self.assertIn("`feeds.businessinsider.com/custom/all`",
+                      self.note)
+        self.assertIn("terms verification", self.note)
+
+    def test_qa_slice_edgar_4_13d_conditional_on_existing_route(self):
+        self.assertIn("EDGAR Form 4 / 13D — YES, conditional",
+                      self.note)
+        self.assertIn("declared contact is load-bearing", self.note)
+
+    def test_qa_slice_negative_verdicts(self):
+        for heading in ("Motley Fool — BODY YES, DISCOVERY NO",
+                        "Zacks — NO", "Investor's Business Daily — NO",
+                        "CNN — NO as a source", "Forbes — NO",
+                        "Company IR feeds — CONDITIONAL"):
+            self.assertIn(heading, self.note)
+        self.assertIn("`User-agent: *` /\n  `Disallow: /`", self.note)
+        self.assertIn("lastBuildDate` Aug 22, 2024", self.note)
+
+    def test_qa_slice_none_registered_edgar_forms_pinned(self):
+        with open(REGISTRY_PATH, encoding="utf-8") as fh:
+            registry = json.load(fh)
+        edgar_ids = []
+        for source in registry["sources"]:
+            haystack = " ".join(
+                str(source.get(field, ""))
+                for field in ("id", "family", "host", "feed_url"))
+            for banned in ("fool", "zacks", "investors.com", "cnn",
+                           "businessinsider", "forbes"):
+                self.assertNotIn(
+                    banned, haystack.lower(),
+                    "%s leaked into registry source %s; supersede "
+                    "docs/tier1-body-verification.md first"
+                    % (banned, source.get("id")))
+            if "edgar" in str(source.get("id", "")).lower():
+                edgar_ids.append(source.get("id"))
+        self.assertEqual(sorted(edgar_ids),
+                         ["edgar-6k", "edgar-8k"])
 
 
 if __name__ == "__main__":
