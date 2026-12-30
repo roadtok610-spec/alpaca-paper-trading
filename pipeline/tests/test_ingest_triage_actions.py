@@ -136,12 +136,12 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(keys[1], report["triage_report_key"])
         self.assertIn("bodies/2026-12-24/%s.txt" % A2, keys)
         # One ledger: log Put + triage-report Put + 2 body
-        # Puts; manifest listing + duplicate-guard claims
-        # listing Class A (dry-run puts no claim), manifest +
-        # batch reads Class B.
+        # Puts; manifest listing + triage-report listing +
+        # duplicate-guard claims listing Class A (dry-run
+        # puts no claim), manifest + batch reads Class B.
         self.assertEqual(report["cap_usage"]["put_attempts"], 4)
         self.assertEqual(
-            report["cap_usage"]["class_a_attempts"], 2 + 4)
+            report["cap_usage"]["class_a_attempts"], 3 + 4)
         self.assertEqual(
             report["duplicate_guard"]["status"],
             "no_existing_claim_dry_run")
@@ -742,29 +742,78 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
             fh.write(serialize_triage_report(
                 build_triage_report(**kwargs)))
 
-    def test_shifted_partition_existing_report_already_complete(self):
-        # #312 BLOCK 1 (Data/QA, Primary ruling): ack-lost rerun
-        # whose partition shifted must read the valid existing
-        # report as already-complete -- no overwrite of log or
-        # report, no re-scrape, attribution stays with the
-        # original run.
+    def seed_existing_log(self, text="log\n"):
+        path = os.path.join(
+            self.tmp.name,
+            "curated/2026-12-24/run-1/rejected/"
+            "rejects-headline.txt")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_shifted_partition_fails_closed_without_flag(self):
+        # Data pin 2 (Dec 27 two-pass folder, #pipeline
+        # ts 1798598783.906209; Primary assignment
+        # #prs ts 1798603608.930009): a second pass over an
+        # already-triaged manifest with a shifted partition
+        # fails loud -- the old already_complete success let
+        # pool decisions land against the pass-1 partition.
+        # No overwrite, no re-scrape, zero writes.
         self.seed_existing_report()
+        self.seed_existing_log()
+        writer = NullWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(
+                writer, reject_ids=[A2], survivor_ids=[A1],
+                already_curated_ids=[A3])
+        self.assertEqual(
+            ctx.exception.reason,
+            "shifted_partition_requires_supersede")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(writer.writes_attempted, 0)
+
+    def test_shifted_partition_supersede_flag_lands_v1_pair(self):
+        # Sanctioned path: explicit supersede flag lands the
+        # versioned pair beside the preserved originals from
+        # the start, so folder decisions align with the
+        # standing partition readers select.
+        self.seed_existing_report()
+        self.seed_existing_log()
         writer = NullWriter()
         report = self.dispatch(
             writer, reject_ids=[A2], survivor_ids=[A1],
-            already_curated_ids=[A3])
-        self.assertEqual(report["outcome"], "already_complete")
+            already_curated_ids=[A3],
+            supersede_partition=True)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["partition_version"], 1)
+        self.assertEqual(
+            report["superseded_partition_version"], 0)
+        self.assertEqual(
+            report["rejects_key"],
+            "curated/2026-12-24/run-1/rejected/"
+            "rejects-headline.superseding-1.txt")
+        self.assertEqual(
+            report["triage_report_key"],
+            "curated-index/triage-reports/2026-12-24/"
+            "run-1.superseding-1.json")
+        keys = [o["key"] for o in writer.would_be]
+        self.assertEqual(keys[:2], [report["rejects_key"],
+                                    report["triage_report_key"]])
+        self.assertNotIn(
+            "curated/2026-12-24/run-1/rejected/"
+            "rejects-headline.txt", keys)
+        self.assertEqual(report["scrape"]["scraped"], 1)
+
+    def test_supersede_flag_without_standing_report_refused(self):
+        writer = NullWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(writer, supersede_partition=True)
+        self.assertEqual(
+            ctx.exception.reason,
+            "supersede_without_standing_partition")
         self.assertEqual(writer.would_be, [])
         self.assertEqual(self.transport.calls, [])
-        self.assertEqual(report["writes_attempted"], 0)
-        self.assertEqual(report["already_curated_ids"], [A3])
-        self.assertEqual(report["triage_report"]["reject_ids"],
-                         [A1])
-        self.assertEqual(report["triage_report"]["survivor_ids"],
-                         [A2])
-        # Existing-report read counted: manifest + batch + report.
-        self.assertEqual(
-            report["cap_usage"]["class_b_attempts"], 3)
 
     def test_identical_partition_existing_report_repair_proceeds(self):
         self.seed_existing_report()

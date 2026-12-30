@@ -491,12 +491,13 @@ class CurationR2IntegrationTestCase(unittest.TestCase):
         self.assertEqual(report["writes_attempted"], 4)
         self.assertIn(report["duplicate_guard"]["claim_key"],
                       transport.objects)
-        # Guard read + manifest + batch + existing-triage-
+        # Guard read + manifest + batch + standing-triage-
         # report read attempt (absent counts, #312 BLOCK fix)
-        # = 4 Class B; manifest listing + claims listing +
-        # 4 Puts = 6 Class A.
+        # = 4 Class B; manifest listing + triage-report
+        # listing (standing-partition selection, pin 2) +
+        # claims listing + 4 Puts = 7 Class A.
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 6)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 7)
         self.assertEqual(report["cap_usage"]["put_attempts"], 4)
 
     def test_triage_kill_switch_tripped_before_any_read(self):

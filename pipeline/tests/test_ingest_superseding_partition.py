@@ -36,6 +36,11 @@ from pipeline.ingest.decision_index import (
     superseding_triage_report_key,
     triage_report_key,
 )
+from pipeline.ingest.caps import CapCounter
+from pipeline.ingest.dedupe_actions import (
+    DedupeActionsError,
+    _headline_reject_ids,
+)
 from pipeline.ingest.writer import NullWriter, StoreObjectAbsent
 
 DATE = "2026-12-27"
@@ -148,6 +153,18 @@ class SelectionTestCase(unittest.TestCase):
                 "curated-index/triage-reports/%s/%s.superseding-0"
                 ".json" % (DATE, RUN), date_str=DATE)
 
+    def test_malformed_superseding_log_name_refused(self):
+        # Data nit 2 on #371: malformed superseding log names
+        # are refused by classify itself, not indirectly as a
+        # brief record with a nonsense article_id.
+        folder = "curated/%s/%s/rejected/" % (DATE, RUN)
+        for name in ("rejects-headline.superseding-0.txt",
+                     "rejects-headline.superseding-x.txt",
+                     "rejects-headline.superseding-1.json",
+                     "rejects-headline2.txt"):
+            with self.assertRaises(DedupeError, msg=name):
+                classify_curated_key(folder + name)
+
     def test_log_classify_and_select(self):
         folder = "curated/%s/%s/rejected/" % (DATE, RUN)
         base = classify_curated_key(
@@ -196,6 +213,49 @@ class ReaderTestCase(unittest.TestCase):
         self.assertEqual(report["counts"], {
             "headline_reject": 2, "brief": 1, "body_reject": 1})
         self.assertEqual(report["writes_attempted"], 0)
+
+
+class DedupePairingTestCase(unittest.TestCase):
+    """Data nit 1 on #371: dedupe enforces report/log pairing.
+
+    Present-log path must compare the standing log version
+    against the standing triage-report version and refuse
+    unpaired versions, like backfill/close already do.
+    """
+
+    def headline_ids(self, objects, log_version):
+        folder_name = "curated/%s/%s/rejected/" % (DATE, RUN)
+        log_name = ("rejects-headline.txt" if log_version == 0
+                    else superseding_headline_log_name(log_version))
+        folder = {"run_id": RUN,
+                  "log_key": folder_name + log_name,
+                  "log_version": log_version,
+                  "layouts": {"split"}}
+        counts = {"reject_logs": 0, "triage_reports": 0}
+        return _headline_reject_ids(
+            FakeStore(objects), CapCounter(), DATE, folder,
+            counts)
+
+    def test_paired_superseding_versions_stand(self):
+        self.assertEqual(
+            self.headline_ids(two_pass_objects(), 1),
+            [rid(1), rid(3)])
+
+    def test_report_v1_log_v0_refused(self):
+        with self.assertRaises(DedupeActionsError) as ctx:
+            self.headline_ids(two_pass_objects(), 0)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_disagreement")
+
+    def test_log_v1_report_v0_refused(self):
+        objects = two_pass_objects(superseding=False)
+        folder = "curated/%s/%s/rejected/" % (DATE, RUN)
+        objects[folder + superseding_headline_log_name(1)] = \
+            log_body((1, 3))
+        with self.assertRaises(DedupeActionsError) as ctx:
+            self.headline_ids(objects, 1)
+        self.assertEqual(ctx.exception.reason,
+                         "decision_index_disagreement")
 
 
 if __name__ == "__main__":
