@@ -1,5 +1,9 @@
 """Hermetic E2E harness (step 1, Data report #ops
-ts 1798613232.484769; QA additions ts 1798613802.957419).
+ts 1798613232.484769; QA additions ts 1798613802.957419;
+step 2 closes Data's three #382 nits, #prs thread
+ts 1798638268.001649: provenance contents validated, the
+decide step runs the real close dispatch, and the fake
+store honours conditional/HEAD semantics).
 
 One stateful fake R2 transport backs the real writer/store
 code paths, so a scenario can run several sequential ticks
@@ -20,10 +24,15 @@ fixture is captured or replayed: that stays Ben-gated
 (#ben-action-items, Primary ts 1798614431.361219); feed
 payloads need their per-source terms check before capture,
 so step 1 replays only the long-standing synthetic fixture.
+Step 2 validates stamp *contents*, not presence: a captured
+fixture must carry a real capture date and non-empty source /
+vantage / terms reading, and only an explicitly synthetic
+stamp may carry ``capture_date=None``.
 """
+import hashlib
 import os
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from xml.sax.saxutils import escape
 
 from pipeline.ingest.caps import CapCounter
@@ -38,6 +47,7 @@ FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 FIXTURE_PROVENANCE = {
     "google-news-basic.xml": {
+        "kind": "synthetic",
         "source": "synthetic Google News RSS shape, hand-written "
                   "for PR 1 (publisher.example / other.example "
                   "items); not a captured payload",
@@ -47,6 +57,63 @@ FIXTURE_PROVENANCE = {
                          "no article body",
     },
 }
+
+PROVENANCE_FIELDS = ("kind", "source", "capture_date",
+                     "capture_vantage", "terms_reading")
+
+
+def validate_provenance_stamp(fixture_name, stamp):
+    """Refuse a stamp whose contents do not prove provenance.
+
+    Presence is not provenance (Data #382 nit 1): a captured
+    fixture with ``capture_date=None`` or a blank terms
+    reading must not replay. ``kind`` makes the synthetic
+    exception explicit -- only a synthetic stamp may carry
+    no capture date, and a synthetic stamp carrying one is
+    a contradiction, not a capture.
+    """
+    def refuse(detail):
+        raise AssertionError(
+            "fixture %r provenance stamp invalid: %s"
+            % (fixture_name, detail))
+    if not isinstance(stamp, dict):
+        refuse("stamp is not a dict")
+    if sorted(stamp) != sorted(PROVENANCE_FIELDS):
+        refuse("fields %s, expected exactly %s"
+               % (sorted(stamp), sorted(PROVENANCE_FIELDS)))
+    kind = stamp["kind"]
+    if kind not in ("synthetic", "captured"):
+        refuse("kind %r is not 'synthetic' or 'captured'"
+               % (kind,))
+    for field in ("source", "capture_vantage", "terms_reading"):
+        value = stamp[field]
+        if not isinstance(value, str) or not value.strip():
+            refuse("%s is blank" % field)
+    capture_date = stamp["capture_date"]
+    if kind == "synthetic":
+        if capture_date is not None:
+            refuse("synthetic stamp carries capture_date %r; "
+                   "a dated fixture is captured and must say so"
+                   % (capture_date,))
+        return stamp
+    if not isinstance(capture_date, str):
+        refuse("captured fixture has capture_date %r; a real "
+               "capture date is required" % (capture_date,))
+    try:
+        parsed = date.fromisoformat(capture_date)
+    except ValueError:
+        refuse("capture_date %r is not an ISO date"
+               % (capture_date,))
+    if parsed.isoformat() != capture_date:
+        refuse("capture_date %r is not YYYY-MM-DD"
+               % (capture_date,))
+    for field in ("capture_vantage", "terms_reading"):
+        if stamp[field].strip().lower().startswith("none"):
+            refuse("captured fixture %s reads %r; 'none' is "
+                   "only honest for a synthetic fixture"
+                   % (field, stamp[field]))
+    return stamp
+
 
 # Obviously-fake config so the real SigV4 client constructs;
 # the transport below never leaves the process.
@@ -69,12 +136,24 @@ class FakeR2Transport:
     returns one untruncated page (scenarios stay far below
     the 1000-key page); a prefix matching more keys than
     that fails loud here rather than silently truncating.
+
+    Fidelity (Data #382 nit 3): conditional writes are
+    honoured -- ``If-None-Match`` / ``If-Match`` against the
+    stored ETag (content MD5, S3-shaped) refuse with 412
+    and leave the object untouched, so a future create-only
+    writer cannot pass here while overwriting in R2. HEAD
+    answers existence without a body. DELETE stays S3-
+    faithful (204 whether or not the key existed) but the
+    outcome is recorded in ``delete_outcomes`` so a scenario
+    can tell a real deletion from a no-op. Today's writer
+    sends no conditional headers; this pins the seam.
     """
 
     def __init__(self, now):
         self.now = now
         self.objects = {}  # key -> (body bytes, last_modified)
         self.calls = []    # (method, key-or-prefix), no headers
+        self.delete_outcomes = []  # (key, existed) per DELETE
 
     def keys(self, prefix=""):
         return sorted(k for k in self.objects
@@ -90,18 +169,58 @@ class FakeR2Transport:
             self.calls.append(("LIST", prefix))
             return 200, {}, self._list_xml(prefix)
         self.calls.append((method, key))
-        if method == "GET":
+        if method in ("GET", "HEAD"):
             if key not in self.objects:
                 return 404, {}, (b"<Error><Code>NoSuchKey</Code>"
                                  b"</Error>")
-            return 200, {}, self.objects[key][0]
+            stored, modified = self.objects[key]
+            meta = {"ETag": self._etag(stored),
+                    "Content-Length": str(len(stored)),
+                    "Last-Modified": modified.astimezone(
+                        timezone.utc).strftime(
+                            "%a, %d %b %Y %H:%M:%S GMT")}
+            return 200, meta, stored if method == "GET" else b""
         if method == "PUT":
-            self.objects[key] = (bytes(body or b""), self.now)
-            return 200, {"ETag": '"fake"'}, b""
+            refusal = self._conditional_refusal(key, headers)
+            if refusal is not None:
+                return refusal
+            stored = bytes(body or b"")
+            self.objects[key] = (stored, self.now)
+            return 200, {"ETag": self._etag(stored)}, b""
         if method == "DELETE":
-            self.objects.pop(key, None)
+            existed = self.objects.pop(key, None) is not None
+            self.delete_outcomes.append((key, existed))
             return 204, {}, b""
         return 405, {}, b""
+
+    @staticmethod
+    def _etag(body):
+        return '"%s"' % hashlib.md5(body).hexdigest()
+
+    def _conditional_refusal(self, key, headers):
+        """412 response if a conditional PUT must not land."""
+        lowered = {str(name).lower(): value
+                   for name, value in (headers or {}).items()}
+        exists = key in self.objects
+        current = self._etag(self.objects[key][0]) if exists \
+            else None
+        if_none = lowered.get("if-none-match")
+        if if_none is not None and exists and (
+                if_none.strip() == "*"
+                or if_none.strip() == current):
+            return self._precondition_failed()
+        if_match = lowered.get("if-match")
+        if if_match is not None and (
+                not exists
+                or (if_match.strip() != "*"
+                    and if_match.strip() != current)):
+            return self._precondition_failed()
+        return None
+
+    @staticmethod
+    def _precondition_failed():
+        return 412, {}, (b"<Error><Code>PreconditionFailed"
+                         b"</Code></Error>")
 
     def _list_xml(self, prefix):
         keys = self.keys(prefix)
@@ -132,6 +251,8 @@ class FixtureFeedTransport:
                 "e2e_harness.FIXTURE_PROVENANCE; stamp source / "
                 "capture date / vantage / terms reading before "
                 "replaying it" % (fixture_name,))
+        validate_provenance_stamp(
+            fixture_name, FIXTURE_PROVENANCE[fixture_name])
         with open(os.path.join(FIXTURES, fixture_name),
                   "rb") as fh:
             self.body = fh.read()
