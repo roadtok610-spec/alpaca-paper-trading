@@ -31,6 +31,20 @@ storage class only.
     `fail_next_puts_auth(n)`, `set_kill_switch_unreadable()` for
     rehearsing cap-hit, auth-outage, and kill-switch drills.
 - `tests/test_mock_r2.py` — offline unittest suite for the mock.
+- `tests/e2e_harness.py` + `tests/test_e2e_golden.py` — hermetic
+  E2E step 1 (Data report #ops ts 1798613232.484769, QA additions
+  ts 1798613802.957419): one stateful fake R2 transport backs the
+  real writer/store paths so a scenario runs sequential ticks over
+  shared state (ingest → triage → decide → re-ingest → dedupe,
+  already_curated > 0, exact-cover partitions foot, unchosen pile
+  — headline rejects + below-pool + audit sample — reproduces on
+  tick 2). Every replayed fixture needs a provenance stamp in the
+  harness (source / capture date / vantage / terms reading); no
+  article-body fixture is captured or replayed until Ben rules,
+  and feed-payload fixtures need their per-source terms check
+  before capture. Fault injection, per-source recorded-shape
+  fixtures + phase matrix, and shadow assertion bands are steps
+  2–4, not in this slice.
 
 ## Running the tests
 
