@@ -342,8 +342,12 @@ terms reading).
   may include OilPrice records until storing them is
   explicitly accepted.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
-  Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
-  Dec 28, 2026 shadow-first at q30 tick-phase offset 15**,
+  Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks enabled
+  Dec 28, 2026 shadow-first at q30 tick-phase offset 15 and
+  **removed Dec 29, 2026** (Ben ruling via Primary: bot-UA and
+  browser-UA requests from our hosts tarpit, both Nasdaq canary
+  body fetches 403; entry stays registered disabled for
+  provenance, nothing polls it),
   Business Insider All Content **enabled Dec 29, 2026
   shadow-first at q30 tick-phase offset 15** (Atom feed, not
   RSS: `feeds.businessinsider.com/custom/all` carries full
@@ -364,7 +368,8 @@ terms reading).
   (q30 = :00/:30 ticks), at most once per interval with no
   cross-run state; quota/auth sources keep fail-closed cadence
   state. MarketWatch Top Stories (q60 pinned, ttl=60), Nasdaq
-  Original, Investing.com Stock Market News, and Seeking Alpha
+  Stocks (removed Dec 29, 2026, see above), Investing.com Stock
+  Market News, and Seeking Alpha
   Market Currents stay registered **disabled**, each its own family
   (record_id is outlet-level) with an explicit registry `feed_url`
   (https, host must match the declared rate-limit host, no
@@ -1122,10 +1127,9 @@ terms reading).
   `google-news-earnings-guidance` plus EDGAR `edgar-8k`/`edgar-6k`
   (enabled Dec 25, 2026, shadow-first) plus Alpaca News (enabled
   Dec 26, 2026, q15 shadow) plus CNBC Finance and Benzinga
-  (enabled Dec 26, 2026, q30 tick-phase shadow) plus Nasdaq
-  Stocks (enabled Dec 28, 2026, q30 tick-phase offset 15 shadow)
-  are enabled; the other three outlet feeds stay
-  registered-disabled.
+  (enabled Dec 26, 2026, q30 tick-phase shadow) are enabled;
+  Nasdaq Stocks (enabled Dec 28, removed Dec 29, 2026) and the
+  other outlet feeds stay registered-disabled.
 
 Known PR 1 limits: conditional-request state and cross-run version
 linking are in-memory only (a second run re-fetches fresh; a version
