@@ -77,7 +77,8 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
                           "benzinga-top-stories",
                           "nasdaq-stocks",
                           "business-insider-all",
-                          "finnhub-general"])
+                          "finnhub-general",
+                          "federal-reserve-press-releases"])
 
     def test_feed_url(self):
         self.assertEqual(

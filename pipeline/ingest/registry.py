@@ -45,7 +45,8 @@ SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # terms verification, below.
 OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
                    "nasdaq", "investing", "seeking-alpha",
-                   "business-insider", "yahoo-finance")
+                   "business-insider", "yahoo-finance",
+                   "federal-reserve")
 # Pinned feed kind per outlet family: every outlet feed is RSS
 # 2.0 except Business Insider, whose custom/all feed is Atom
 # (probed live Dec 29, 2026). A kind flip would dispatch the
@@ -309,7 +310,16 @@ def validate_registry(data):
                             # teasers); q30 floor pinned now so a
                             # future Ben ruling cannot enable it
                             # faster than the other outlets.
-                            "yahoo-finance": 30}.get(
+                            "yahoo-finance": 30,
+                            # Federal Reserve press releases
+                            # enabled Dec 29, 2026 shadow q15
+                            # (Ben assigned it to Primary; FOMC
+                            # statement latency is the value,
+                            # 20-item window spans weeks, feed
+                            # ~15KB, public domain, no robots
+                            # restrictions). q15 is the floor:
+                            # faster polling buys nothing.
+                            "federal-reserve": 15}.get(
                                 entry["family"])
             if min_interval and \
                     entry["poll_interval_minutes"] < min_interval:
