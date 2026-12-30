@@ -77,6 +77,9 @@ EXPECTED = {
     "federal-reserve-press-releases": (
         "federal-reserve", "www.federalreserve.gov",
         "https://www.federalreserve.gov/feeds/press_all.xml"),
+    "oilprice-main": (
+        "oilprice", "oilprice.com",
+        "https://oilprice.com/rss/main"),
 }
 
 
@@ -100,7 +103,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "benzinga-top-stories",
                                     "nasdaq-stocks",
                                     "business-insider-all",
-                                    "federal-reserve-press-releases")
+                                    "federal-reserve-press-releases",
+                                    "oilprice-main")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -141,7 +145,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "nasdaq-stocks",
                           "business-insider-all",
                           "finnhub-general",
-                          "federal-reserve-press-releases"])
+                          "federal-reserve-press-releases",
+                          "oilprice-main"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -238,7 +243,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     ("nasdaq-stocks", 15),
                                     ("business-insider-all", 15),
                                     ("federal-reserve-press-releases",
-                                     10)):
+                                     10),
+                                    ("oilprice-main", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
@@ -526,6 +532,92 @@ class FederalReserveParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["manifest"]["sources"][0]["family"],
             "federal-reserve")
+
+
+# Synthetic RSS in the live-probed OilPrice shape (Dec 29, 2026:
+# item title/link/guid isPermaLink=false in the oilprice-news-<n>
+# and oilprice-article-<n> classes, ~550-char summary description,
+# pubDate with a -0600 offset, lastmod and dc:creator present;
+# content invented, never captured).
+OILPRICE_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+ xmlns:atom="http://www.w3.org/2005/Atom"
+ xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Oilprice.com</title>
+    <link>https://oilprice.com/rss/main</link>
+    <description>The latest news and headlines</description>
+    <item>
+      <title>Crude slips as inventories build</title>
+      <link>https://oilprice.com/Latest-Energy-News/World-News/Crude-Slips.html</link>
+      <guid isPermaLink="false">oilprice-news-100</guid>
+      <description>Invented summary of the crude move, long enough to read as a summary and not a body.</description>
+      <pubDate>Tue, 29 Dec 2026 18:00:00 -0600</pubDate>
+      <lastmod>Tue, 29 Dec 2026 18:07:37 -0600</lastmod>
+      <dc:creator>Invented Author</dc:creator>
+    </item>
+    <item>
+      <title>Pipeline talks resume</title>
+      <link>https://oilprice.com/Geopolitics/International/Pipeline-Talks.html</link>
+      <guid isPermaLink="false">oilprice-article-100</guid>
+      <description>Invented summary of the pipeline talks.</description>
+      <pubDate>Tue, 29 Dec 2026 17:00:00 -0600</pubDate>
+      <dc:creator>Invented Author</dc:creator>
+    </item>
+    <item>
+      <title>No link item</title>
+      <guid isPermaLink="false">oilprice-news-99</guid>
+    </item>
+  </channel>
+</rss>"""
+
+
+class OilPriceParseTestCase(unittest.TestCase):
+    def test_probed_shape_parses_no_body_claim(self):
+        result = parse_rss(OILPRICE_RSS, "oilprice")
+        self.assertEqual(len(result.records), 2)
+        first, second = result.records
+        # The two guid classes stay distinct identities even
+        # when the numeric suffix repeats across them.
+        self.assertEqual(first.source_native_id,
+                         "oilprice-news-100")
+        self.assertEqual(second.source_native_id,
+                         "oilprice-article-100")
+        self.assertEqual(first.pub_date_raw,
+                         "Tue, 29 Dec 2026 18:00:00 -0600")
+        # Description is a summary, not full text: nothing is
+        # stamped and triage scrapes the article like any
+        # other outlet.
+        self.assertTrue(first.description.startswith(
+            "Invented summary"))
+        self.assertEqual(first.body_source, "")
+        self.assertEqual(first.source_name, "")
+        # Missing link is a counted terminal failure.
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.failures[0]["field"], "link")
+        self.assertTrue(result.failures[0]["terminal"])
+
+    def test_run_dispatches_oilprice_dry_run(self):
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = source["id"] == "oilprice-main"
+        validate_registry(registry)
+        transport = _FixtureTransport(OILPRICE_RSS)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            now=datetime(2026, 12, 30, 0, 15,
+                         tzinfo=timezone.utc),
+            sleep=lambda _s: None)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["sources"][0]["source"],
+                         "oilprice-main")
+        self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(transport.urls,
+                         [EXPECTED["oilprice-main"][2]])
+        self.assertEqual(
+            report["manifest"]["sources"][0]["family"],
+            "oilprice")
 
 
 if __name__ == "__main__":
