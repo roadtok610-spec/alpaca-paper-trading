@@ -1438,3 +1438,86 @@ class EdgarSubmissionTestCase(unittest.TestCase):
         self.assertNotIn("edgar_xml_fallbacks", entry)
         stored = list(writer.bodies.values())[0]
         self.assertNotIn("xml_fallback", stored)
+
+    # --- #367 review nits (Data, Dec 29 2026) ---
+    # Bind before registration/fallback-rate reliance:
+    # (1) xml_empty untested directly, aggregate >1/exhibit
+    # fallback unpinned; (2) empty-extraction fallback dropped
+    # before stamping, invisible if an exhibit remains.
+
+    def test_xml_empty_primary_stamped_empty_exhibit_stored(self):
+        body = (
+            "<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+            "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+            "<ownershipDocument></ownershipDocument>\n</XML>\n"
+            "</TEXT>\n</DOCUMENT>\n"
+            "<DOCUMENT>\n<TYPE>EX-99.1\n<SEQUENCE>2\n"
+            "<FILENAME>ex991.htm\n<TEXT>\n<html><body><div><p>"
+            "Q4 EPS " + " ".join(["guidance"] * 40)
+            + "</p></div></body></html>\n</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(
+            entry["edgar_documents"][0]["xml_fallback"],
+            "xml_empty")
+        self.assertTrue(entry["edgar_documents"][0]["empty"])
+        self.assertNotIn("empty", entry["edgar_documents"][1])
+        self.assertEqual(entry["edgar_xml_fallbacks"],
+                         {"xml_empty": 1})
+        stored = list(writer.bodies.values())[0]
+        self.assertIn(
+            "edgar_documents: 4 form4.xml "
+            "(xml_fallback=xml_empty, empty); "
+            "EX-99.1 ex991.htm", stored)
+        self.assertIn("Q4 EPS", stored)
+        # The empty section contributes no body section header.
+        self.assertNotIn("[4 form4.xml]", stored)
+
+    def test_xml_empty_only_section_fails_with_stamp(self):
+        body = (
+            "<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+            "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+            "<ownershipDocument>   </ownershipDocument>\n</XML>\n"
+            "</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "failed", entry)
+        self.assertEqual(entry["reason"],
+                         "edgar_no_primary_document")
+        self.assertEqual(
+            entry["edgar_documents"][0]["xml_fallback"],
+            "xml_empty")
+        self.assertTrue(entry["edgar_documents"][0]["empty"])
+        self.assertEqual(entry["edgar_xml_fallbacks"],
+                         {"xml_empty": 1})
+        self.assertEqual(writer.would_be, [])
+
+    def test_xml_fallback_aggregate_counts_exhibit(self):
+        # Primary and exhibit both fall back: the aggregate
+        # counts both, not just the primary.
+        body = (
+            "<DOCUMENT>\n<TYPE>4\n<SEQUENCE>1\n"
+            "<FILENAME>form4.xml\n<TEXT>\n<XML>\n"
+            "<ownershipDocument><issuer>ACME " + LONG
+            + "</wrong></ownershipDocument>\n</XML>\n"
+            "</TEXT>\n</DOCUMENT>\n"
+            "<DOCUMENT>\n<TYPE>EX-99.1\n<SEQUENCE>2\n"
+            "<FILENAME>ex991.xml\n<TEXT>\n<XML>\n"
+            "<release>guidance " + LONG
+            + "</wrong></release>\n</XML>\n"
+            "</TEXT>\n</DOCUMENT>\n")
+        transport, writer, report = self.scrape(self.routes(body))
+        entry = report["results"][0]
+        self.assertEqual(entry["status"], "scraped", entry)
+        self.assertEqual(
+            [d.get("xml_fallback")
+             for d in entry["edgar_documents"]],
+            ["xml_unparseable", "xml_unparseable"])
+        self.assertEqual(entry["edgar_xml_fallbacks"],
+                         {"xml_unparseable": 2})
+        stored = list(writer.bodies.values())[0]
+        self.assertIn(
+            "4 form4.xml (xml_fallback=xml_unparseable); "
+            "EX-99.1 ex991.xml "
+            "(xml_fallback=xml_unparseable)", stored)
