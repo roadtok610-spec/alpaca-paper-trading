@@ -401,8 +401,13 @@ terms reading).
   element, so outlet name/url are stamped from the registry into
   provenance when the item lacks them (item-level `<source>` is never
   overwritten). Benzinga's RSS description is verified full text
-  (Dec 27, 2026): stamped `body_source=benzinga-rss-full-text` at
-  ingest, and triage materializes a `bodies/` entry from the record
+  (Dec 27, 2026; re-verified Dec 30, 2026: 25 items, first-five
+  descriptions ~1.6–10k chars of full article HTML, robots.txt
+  allows `/feed` and article paths for `*` with no crawl-delay):
+  the HTML description is extracted to text at ingest (a
+  markup-only description stamps nothing), stamped
+  `body_source=benzinga-rss-full-text`, and triage materializes a
+  `bodies/` entry from the record
   for ranked-pool items instead of fetching Benzinga (bot-wall
   403s) — same mechanism as Alpaca `include_content`, with
   `body_depth` distinguishing full text from summary. Benzinga

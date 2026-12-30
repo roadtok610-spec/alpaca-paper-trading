@@ -136,6 +136,15 @@ def parse_rss(feed_bytes, source_id):
         # Benzinga (12/12 bot_wall_or_forbidden_http_403 in the
         # fresh curation test). Blank description stamps
         # nothing: no body in the record, no claim.
+        # Dec 30, 2026 re-verification: the live description
+        # is full article HTML (<p>/<h2> markup, ~1.6-10k
+        # chars incl. markup on the first five items), so
+        # extract it to text at ingest -- the snippet is what
+        # triage materializes into bodies/ as text/plain, and
+        # markup-only descriptions extract to blank and stamp
+        # nothing. Other outlets' descriptions stay verbatim.
+        if source_id == "benzinga":
+            description = html_to_text(description)
         body_source = ("benzinga-rss-full-text"
                        if source_id == "benzinga"
                        and description.strip() else "")
