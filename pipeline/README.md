@@ -428,7 +428,12 @@ terms reading).
   nexus GraphQL FinanceTickerListNews list shape (Primary
   ruling #pipeline ts 1798618220.712739, option (b); no
   `/caas/` probing) — premium/hosted/outlink/video filtered
-  fail-closed before any body fetch, list summary stamped
+  fail-closed before any body fetch, `canonicalUrl` validated
+  https-on-`*.yahoo.com` in the pure core (off-host/http links
+  counted `invalid_canonical_url`, never a fetch target; the
+  canonical-host robots-check remains a wiring duty), bare
+  top-level lists and non-string cursors raise instead of
+  parsing/dropping silently, list summary stamped
   `yahoo-nexus-summary`, HTML extraction stamped
   `yahoo-summary-only` when the shell gives no body. Nothing
   fetches or polls; the registry entry stays disabled until
