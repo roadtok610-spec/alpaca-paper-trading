@@ -13,6 +13,18 @@ from html.parser import HTMLParser
 
 DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# Minimum extracted-text length for a feed description to be
+# stamped as full text (Data nit on #380, Dec 30, 2026): the
+# stamp skips the publisher fetch, so presence alone must not
+# claim a body -- a teaser-length description would materialize
+# as the article. Observed full text sits well above this
+# (Benzinga ~1.6k+ chars incl. markup Dec 30, Zero Hedge
+# 4.4k+), observed summaries/teasers well below (~40-640
+# chars); 1000 splits the two with margin on both sides. A
+# short genuine item loses the stamp and falls back to the
+# publisher fetch (counted if that fails) -- fail-closed.
+FEED_BODY_MIN_CHARS = 1000
+
 
 class FeedParseError(Exception):
     """The feed itself is not parseable XML/RSS."""
@@ -147,14 +159,18 @@ def parse_rss(feed_bytes, source_id):
         # Ben's noon shadow-source target): same shape -- no
         # content:encoded, description is the full article
         # HTML (4.4-19.5k chars, byline-terminated), stamped
-        # zero-hedge-rss-full-text. Premium teasers, if they
-        # ever enter the feed, would stamp on presence alone:
-        # the same known bound as Benzinga, watched in shadow.
+        # zero-hedge-rss-full-text. The stamp is length-floored
+        # (FEED_BODY_MIN_CHARS, Data nit on #380): a teaser- or
+        # premium-preview-length description keeps its text as
+        # the record snippet but stamps nothing, so triage
+        # fetches the publisher instead of materializing a
+        # teaser as the body.
         if source_id in ("benzinga", "zero-hedge"):
             description = html_to_text(description)
         body_source = ("%s-rss-full-text" % source_id
                        if source_id in ("benzinga", "zero-hedge")
-                       and description.strip() else "")
+                       and len(description.strip())
+                       >= FEED_BODY_MIN_CHARS else "")
         result.records.append(RawObservation(
             source_native_id=guid or link,
             title=title,
@@ -182,8 +198,11 @@ class _HtmlTextExtractor(HTMLParser):
     """
 
     _SKIP = ("script", "style", "figure", "noscript")
-    _BLOCK = ("p", "div", "li", "blockquote", "tr", "h1", "h2",
-              "h3", "h4", "h5", "h6", "br")
+    # td/th are blocks too (Data nit on #380): without them
+    # table cells concatenate ("Revenue$1.2B" for a label/value
+    # row) in every extracted feed body.
+    _BLOCK = ("p", "div", "li", "blockquote", "tr", "td", "th",
+              "h1", "h2", "h3", "h4", "h5", "h6", "br")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
