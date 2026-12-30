@@ -176,6 +176,7 @@ FEED_BODY_MATERIALIZER_VERSION = "feed-body-materializer/v1"
 # Alpaca include_content is summary-depth only.
 FEED_BODY_DEPTHS = {
     "benzinga-rss-full-text": "full_text",
+    "zero-hedge-rss-full-text": "full_text",
     "business-insider-atom-full-text": "full_text",
     "alpaca-include-content": "summary",
 }

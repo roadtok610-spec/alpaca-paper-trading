@@ -89,6 +89,9 @@ EXPECTED = {
     "thestreet-full": (
         "thestreet", "www.thestreet.com",
         "https://www.thestreet.com/.rss/full/"),
+    "zero-hedge-feed": (
+        "zero-hedge", "feeds.feedburner.com",
+        "https://feeds.feedburner.com/zerohedge/feed"),
 }
 
 
@@ -113,7 +116,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "business-insider-all",
                                     "federal-reserve-press-releases",
                                     "oilprice-main",
-                                    "thestreet-full")
+                                    "thestreet-full",
+                                    "zero-hedge-feed")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -161,7 +165,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "finnhub-general",
                           "federal-reserve-press-releases",
                           "oilprice-main",
-                          "thestreet-full"])
+                          "thestreet-full",
+                          "zero-hedge-feed"])
 
     def test_nasdaq_removed_registered_disabled(self):
         # Ben ruling Dec 29, 2026 via Primary (#pipeline
@@ -275,7 +280,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     ("federal-reserve-press-releases",
                                      10),
                                     ("oilprice-main", 15),
-                                    ("thestreet-full", 15)):
+                                    ("thestreet-full", 15),
+                                    ("zero-hedge-feed", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
@@ -376,6 +382,35 @@ class OutletParseTestCase(unittest.TestCase):
         cnbc = parse_rss(feed, "cnbc").records
         self.assertIn("<p>", cnbc[0].description)
         self.assertEqual(cnbc[0].body_source, "")
+
+    def test_zero_hedge_html_description_extracted_and_stamped(self):
+        # Dec 30, 2026 probe (Primary's slice of Ben's noon
+        # shadow-source target): the FeedBurner feed carries
+        # no content:encoded; the description is the full
+        # article HTML (4.4-19.5k chars, byline-terminated),
+        # guid isPermaLink=false numeric. Same extraction +
+        # stamp as Benzinga; markup-only stamps nothing.
+        feed = (b"<rss><channel>"
+                b"<item><title>T</title>"
+                b"<link>https://www.zerohedge.com/markets/x</link>"
+                b"<guid isPermaLink=\"false\">1138030 at "
+                b"https://www.zerohedge.com</guid>"
+                b"<description><![CDATA[<p>Body para.</p>"
+                b"<p>Tyler Durden Wed, 12/30/2026 - 04:20</p>]]>"
+                b"</description></item>"
+                b"<item><title>T2</title>"
+                b"<link>https://www.zerohedge.com/markets/y</link>"
+                b"<description><![CDATA[<p> </p>]]>"
+                b"</description></item>"
+                b"</channel></rss>")
+        records = parse_rss(feed, "zero-hedge").records
+        self.assertEqual(
+            records[0].description,
+            "Body para.\n\nTyler Durden Wed, 12/30/2026 - 04:20")
+        self.assertEqual(records[0].body_source,
+                         "zero-hedge-rss-full-text")
+        self.assertEqual(records[1].description, "")
+        self.assertEqual(records[1].body_source, "")
 
 
 class _FixtureTransport:
