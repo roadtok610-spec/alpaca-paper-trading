@@ -73,6 +73,55 @@ _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 CURATED_PREFIX = "curated/"
 HEADLINE_REJECT_LOG_NAME = "rejects-headline.txt"
+# Superseding headline log (Dec 27, 2026 two-pass folder):
+# ``rejects-headline.superseding-<n>.txt`` beside the
+# preserved base log, paired by version with the
+# superseding triage report of the same n. Selection is
+# highest version with the full 0..n chain present.
+_SUPERSEDING_LOG_RE = re.compile(
+    r"^rejects-headline\.superseding-([1-9][0-9]*)\.txt$")
+
+
+def superseding_headline_log_name(version):
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 1:
+        raise DedupeError(
+            "superseding version %r is not a positive int"
+            % (version,))
+    return "rejects-headline.superseding-%d.txt" % version
+
+
+def select_headline_log(entries):
+    """Standing headline-log entry from classify entries.
+
+    ``entries`` are headline_log entries for ONE run folder.
+    Returns None when empty; otherwise the highest version,
+    requiring the complete 0..max chain (a superseding log
+    without its preserved original is refused loud).
+    """
+    versions = {}
+    for entry in entries:
+        version = entry.get("version", 0)
+        if version in versions:
+            raise DedupeError(
+                "run %s lists headline log version %d twice "
+                "(%r, %r); refusing to pick one"
+                % (entry["run_id"], version,
+                   versions[version]["key"], entry["key"]))
+        versions[version] = entry
+    if not versions:
+        return None
+    top = max(versions)
+    missing = [v for v in range(top + 1) if v not in versions]
+    if missing:
+        raise DedupeError(
+            "run %s headline logs %s lack version(s) %s; a "
+            "superseding log without its preserved original "
+            "cannot be trusted to stand"
+            % (entries[0]["run_id"],
+               sorted(e["key"] for e in versions.values()),
+               missing))
+    return versions[top]
 
 
 class DedupeError(TriageError):
@@ -273,14 +322,17 @@ def classify_curated_key(key):
                 "curated key %r has unknown subfolder %r; only "
                 "accepted/ and rejected/ exist in the split "
                 "layout" % (key, folder))
-    if name == HEADLINE_REJECT_LOG_NAME:
+    log_match = _SUPERSEDING_LOG_RE.match(name)
+    if name == HEADLINE_REJECT_LOG_NAME or log_match:
         if folder == "accepted":
             raise DedupeError(
                 "curated key %r files the headline reject log "
                 "under accepted/; refusing" % (key,))
         return {"record_id": None, "run_id": run_id,
                 "date": date_str, "kind": "headline_log",
-                "layout": layout, "key": key}
+                "layout": layout, "key": key,
+                "version": int(log_match.group(1))
+                if log_match else 0}
     if name.endswith(".reject.txt"):
         record_id, kind = name[:-len(".reject.txt")], "body_reject"
         if folder == "accepted":
