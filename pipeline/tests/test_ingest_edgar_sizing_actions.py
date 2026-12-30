@@ -124,6 +124,36 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(
             summary["unique_accessions_in_window"], 1)
 
+    def test_entry_accessions_link_rel_rule_matches_parser(self):
+        # Data #370 nit 2: the link fallback must use
+        # parse_atom's rel rule (absent/alternate only), not
+        # first href. Entry 1: rel=self carries a different
+        # accession than rel=alternate; the alternate wins.
+        # Entry 2: only a rel=self link, no id/summary
+        # accession -- identity is missing, never the self
+        # href's accession.
+        def entry(links):
+            return ("<entry><title>4 - Example Co</title>" + links
+                    + "<id>urn:tag:sec.gov,2026:no-accession</id>"
+                    "<category term=\"4\"/>"
+                    "<updated>%s</updated>"
+                    "<summary>no accession here</summary>"
+                    "</entry>" % iso(1))
+        feed = ("<?xml version=\"1.0\"?>"
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + entry(
+                    "<link rel=\"self\" href=\"https://www.sec.gov/"
+                    "Archives/0000000001-26-000099-index.htm\"/>"
+                    "<link rel=\"alternate\" href=\"https://www."
+                    "sec.gov/Archives/0000000001-26-000007-"
+                    "index.htm\"/>")
+                + entry(
+                    "<link rel=\"self\" href=\"https://www.sec.gov/"
+                    "Archives/0000000001-26-000098-index.htm\"/>")
+                + "</feed>").encode()
+        self.assertEqual(actions.entry_accessions(feed),
+                         ["0000000001-26-000007", None])
+
     def test_post_close_sample_is_form4_only_no_sleep(self):
         report, calls, sleeps = self.run_measure(
             sample="post_close_form4")

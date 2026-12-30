@@ -73,7 +73,22 @@ Definitions pinned here so every recompute agrees:
   recorded accessions those fields are None, never guessed
   from duplicate timestamps; an entry with no accession
   makes the unique counts inexact (lower bounds), counted
-  in missing_accessions.
+  in missing_accessions. Two exactness scopes are kept
+  apart (Data #370 review nits, Dec 29 2026):
+  unique_accessions_exact_for_page covers the unique count
+  over the entries on this page (exact iff every entry
+  carried an accession -- censoring does not touch it, so
+  a full 100-entry / 50-filing page is exact-for-page even
+  when censored), while unique_accessions_exact_for_window
+  covers unique_accessions_in_window and folds in
+  censoring / unparseable / future-dated stamps exactly as
+  fresh_per_window_exact does. unique_accessions_exact is
+  retained as the window-scope alias. Likewise
+  duplicate_entries and entries_per_unique_accession are
+  None when missing_accessions > 0: computed over
+  identified entries only they would read as page facts
+  (3 entries / 1 identified / 2 missing would show ratio
+  1.0, duplicates 0), so they are withheld, not labelled.
 """
 import math
 from datetime import datetime, timedelta, timezone
@@ -174,6 +189,8 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
             "unique_accessions_in_window": None,
             "missing_accessions": None,
             "unique_accessions_exact": False,
+            "unique_accessions_exact_for_page": False,
+            "unique_accessions_exact_for_window": False,
         }
     else:
         if len(entry_accessions) != entries:
@@ -197,18 +214,32 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
             if stamp is not None and window_start < stamp <= fetched:
                 unique_in_window.add(accession)
         unique = len(set(identified))
+        # Page scope: identity over the entries on this page
+        # is exact iff none is missing, censored or not.
+        exact_for_page = missing == 0
+        # Window scope: the in-window unique count also needs
+        # the window itself proven (not censored, no
+        # unparseable/future-dated stamps).
+        exact_for_window = exact and missing == 0
         accession_identity = {
             "accession_identity_recorded": True,
             "unique_accessions": unique,
-            "duplicate_entries": len(identified) - unique,
+            # Withheld (None) when any identity is missing:
+            # identified-only values would masquerade as page
+            # facts. unique_accessions stays as the lower
+            # bound it honestly is.
+            "duplicate_entries": (
+                len(identified) - unique if missing == 0
+                else None),
             "entries_per_unique_accession": (
-                len(identified) / unique if unique else None),
+                len(identified) / unique
+                if missing == 0 and unique else None),
             "unique_accessions_in_window": len(unique_in_window),
             "missing_accessions": missing,
-            # Exact only when the entry count itself is exact
-            # and every entry carried an identity; otherwise
-            # the unique counts are lower bounds.
-            "unique_accessions_exact": exact and missing == 0,
+            "unique_accessions_exact": exact_for_window,
+            "unique_accessions_exact_for_page": exact_for_page,
+            "unique_accessions_exact_for_window":
+                exact_for_window,
         }
     summary = {
         "form_type": form_type,

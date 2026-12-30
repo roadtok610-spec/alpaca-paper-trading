@@ -147,8 +147,41 @@ class UniqueAccessionTestCase(unittest.TestCase):
         self.assertEqual(summary["unique_accessions"], 1)
         self.assertEqual(summary["missing_accessions"], 2)
         self.assertFalse(summary["unique_accessions_exact"])
+        self.assertFalse(
+            summary["unique_accessions_exact_for_page"])
+        self.assertFalse(
+            summary["unique_accessions_exact_for_window"])
+        # Duplicate/ratio withheld, not identified-only values
+        # dressed as page facts (Data #370 nit 1): 3 entries /
+        # 1 identified / 2 missing must not read ratio 1.0,
+        # duplicates 0.
+        self.assertIsNone(summary["duplicate_entries"])
+        self.assertIsNone(
+            summary["entries_per_unique_accession"])
         # Entry count itself stays exact; only identity is not.
         self.assertTrue(summary["fresh_per_window_exact"])
+
+    def test_censored_full_page_exact_for_page_not_window(self):
+        # Data #370 nit 3: a full 100-entry / 50-filing page
+        # inside the window is censored, so the in-window
+        # unique count is a lower bound -- but the unique
+        # count over the page itself is exact and must say so.
+        page = stamps(*[i / 10 for i in range(50)] * 2)
+        accessions = ["0000000001-26-%06d" % i
+                      for i in range(50)] * 2
+        summary = summarize_page("SCHEDULE 13D", FETCHED, page,
+                                 entry_accessions=accessions)
+        self.assertTrue(summary["censored"])
+        self.assertEqual(summary["unique_accessions"], 50)
+        self.assertTrue(
+            summary["unique_accessions_exact_for_page"])
+        self.assertFalse(
+            summary["unique_accessions_exact_for_window"])
+        self.assertFalse(summary["unique_accessions_exact"])
+        # No missing identity, so duplicate/ratio still pin.
+        self.assertEqual(summary["duplicate_entries"], 50)
+        self.assertEqual(
+            summary["entries_per_unique_accession"], 2.0)
 
     def test_no_accessions_recorded_is_none_never_guessed(self):
         # Duplicate timestamps alone prove no identity.
@@ -159,6 +192,10 @@ class UniqueAccessionTestCase(unittest.TestCase):
         self.assertIsNone(
             summary["entries_per_unique_accession"])
         self.assertFalse(summary["unique_accessions_exact"])
+        self.assertFalse(
+            summary["unique_accessions_exact_for_page"])
+        self.assertFalse(
+            summary["unique_accessions_exact_for_window"])
 
     def test_accession_length_mismatch_raises(self):
         with self.assertRaises(ValueError):
@@ -172,6 +209,11 @@ class UniqueAccessionTestCase(unittest.TestCase):
         self.assertEqual(summary["unique_accessions"], 0)
         self.assertIsNone(
             summary["entries_per_unique_accession"])
+        self.assertEqual(summary["duplicate_entries"], 0)
+        self.assertTrue(
+            summary["unique_accessions_exact_for_page"])
+        self.assertTrue(
+            summary["unique_accessions_exact_for_window"])
 
 
 class PagesNeededTestCase(unittest.TestCase):

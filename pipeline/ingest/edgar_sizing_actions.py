@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from pipeline.ingest import edgar_sizing, registry
 from pipeline.ingest.edgar import (ACCESSION_RE,
                                    FeedParseError,
+                                   _entry_link,
                                    parse_atom)
 from pipeline.ingest.fetcher import (FetchError, UrllibTransport,
                                      fetch_feed)
@@ -116,8 +117,12 @@ def entry_accessions(feed_bytes):
     """Accession number per entry, feed order; None if absent.
 
     Same identity source order as parse_atom (entry <id>,
-    then summary, then link href), so the sizing identity
-    agrees with the records the ingest parser would key on.
+    then summary, then link href), and the link itself is
+    selected by parse_atom's own _entry_link (rel absent or
+    "alternate" only -- a rel="self" href is never the
+    filing link), so the sizing identity agrees exactly
+    with the records the ingest parser would key on
+    (Data #370 review nit 2).
     Every entry counts, spill included: spill occupies page
     slots. A missing accession yields None, which
     summarize_page counts as missing identity -- never
@@ -134,11 +139,7 @@ def entry_accessions(feed_bytes):
     for entry in root:
         if _localname(entry.tag) != "entry":
             continue
-        link = ""
-        for child in entry:
-            if _localname(child.tag) == "link" and child.get("href"):
-                link = child.get("href").strip()
-                break
+        link = _entry_link(entry)
         match = (ACCESSION_RE.search(_child_text(entry, "id"))
                  or ACCESSION_RE.search(
                      _child_text(entry, "summary"))
