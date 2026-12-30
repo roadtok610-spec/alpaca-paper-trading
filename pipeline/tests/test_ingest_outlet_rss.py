@@ -341,6 +341,42 @@ class OutletParseTestCase(unittest.TestCase):
         self.assertEqual(
             parse_rss(feed, "cnbc").records[0].body_source, "")
 
+    def test_benzinga_html_description_extracted_to_text(self):
+        # Dec 30, 2026 re-verification: the live /feed
+        # description is full article HTML (<p>/<h2> markup,
+        # ~1.6-10k chars incl. markup on the first five
+        # items), not plain text. The record snippet is what
+        # triage materializes into bodies/ as text/plain, so
+        # markup must be extracted at ingest, the same way
+        # the Business Insider Atom content is. A markup-only
+        # description extracts to nothing and stamps nothing:
+        # no body in the record, no claim. Other outlets'
+        # descriptions are untouched (summary-depth, no
+        # stamp, hash stability).
+        feed = (b"<rss><channel>"
+                b"<item><title>T</title>"
+                b"<link>https://www.benzinga.com/x</link>"
+                b"<description><![CDATA[<p>First para &amp; "
+                b"more.</p><h2>Subhead</h2><p>Second para."
+                b"</p>]]></description></item>"
+                b"<item><title>T2</title>"
+                b"<link>https://www.benzinga.com/y</link>"
+                b"<description><![CDATA[<p> </p>"
+                b"<figure><img src=\"x\"/></figure>]]>"
+                b"</description></item>"
+                b"</channel></rss>")
+        records = parse_rss(feed, "benzinga").records
+        self.assertEqual(
+            records[0].description,
+            "First para & more.\n\nSubhead\n\nSecond para.")
+        self.assertEqual(records[0].body_source,
+                         "benzinga-rss-full-text")
+        self.assertEqual(records[1].description, "")
+        self.assertEqual(records[1].body_source, "")
+        cnbc = parse_rss(feed, "cnbc").records
+        self.assertIn("<p>", cnbc[0].description)
+        self.assertEqual(cnbc[0].body_source, "")
+
 
 class _FixtureTransport:
     def __init__(self, body):
