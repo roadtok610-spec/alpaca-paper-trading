@@ -966,7 +966,11 @@ terms reading).
   rendered levels, or empty render — is stamped
   `xml_fallback=<reason>` there and counted in the scrape
   result as `edgar_xml_fallbacks`, so the fallback rate is
-  measurable) — the index page itself is
+  measurable; a fallback section whose extraction is empty
+  is kept as a stamped `empty` entry in that provenance/
+  result — excluded from the stored body, and
+  `edgar_no_primary_document` when no section is usable) —
+  the index page itself is
   never stored (cycle-1 blocker, Dec 25, 2026); no primary/exhibit
   section is counted `edgar_no_primary_document`, and a missing
   `USER_AGENT_CONTACT` fails EDGAR survivors closed counted
