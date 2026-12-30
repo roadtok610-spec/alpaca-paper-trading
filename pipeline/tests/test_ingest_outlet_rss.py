@@ -5,7 +5,13 @@ CNBC + Benzinga enabled Dec 26, 2026 shadow-first q30 tick-phase
 Investing.com / Seeking Alpha stay registered DISABLED. Federal
 Reserve press releases enabled Dec 29, 2026 shadow-first q15 (Ben
 assigned it to Primary; FOMC latency, public domain, no robots
-restrictions -- see registry notes). Yahoo Finance
+restrictions -- see registry notes). TheStreet enabled Dec 30, 2026
+shadow-first q30 tick-phase offset 0 (Ben assignment via Primary;
+official full feed, robots * allows /.rss/ and article paths,
+sampled non-Pro article full text no paywall; homepage was
+DataDome-blocked in the probe browser and terms bar scraping with
+no RSS carve-out -- both recorded in registry notes, first shadow
+ticks are the bot-tolerance smoke). Yahoo Finance
 was registered DISABLED Dec 29, 2026 after Ben's directed recheck
 (feed-host robots disallow-all, terms bar automated collection,
 sampled bodies premium teasers -- see registry notes); Zacks
@@ -80,6 +86,9 @@ EXPECTED = {
     "oilprice-main": (
         "oilprice", "oilprice.com",
         "https://oilprice.com/rss/main"),
+    "thestreet-full": (
+        "thestreet", "www.thestreet.com",
+        "https://www.thestreet.com/.rss/full/"),
 }
 
 
@@ -103,7 +112,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "benzinga-top-stories",
                                     "business-insider-all",
                                     "federal-reserve-press-releases",
-                                    "oilprice-main")
+                                    "oilprice-main",
+                                    "thestreet-full")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -150,7 +160,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",
-                          "oilprice-main"])
+                          "oilprice-main",
+                          "thestreet-full"])
 
     def test_nasdaq_removed_registered_disabled(self):
         # Ben ruling Dec 29, 2026 via Primary (#pipeline
@@ -263,7 +274,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     ("business-insider-all", 15),
                                     ("federal-reserve-press-releases",
                                      10),
-                                    ("oilprice-main", 15)):
+                                    ("oilprice-main", 15),
+                                    ("thestreet-full", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
@@ -637,6 +649,94 @@ class OilPriceParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["manifest"]["sources"][0]["family"],
             "oilprice")
+
+
+# Synthetic RSS in the live-probed TheStreet shape (Dec 30, 2026:
+# item title/link/guid isPermaLink=false UUID, ~40-160 char
+# one-sentence description, pubDate RFC 822 GMT, dc:creator and
+# category present, content:encoded HTML present but neither
+# parsed nor stored; content invented, never captured).
+THESTREET_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+ xmlns:content="http://purl.org/rss/1.0/modules/content/"
+ xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>TST (Full) - (Official Feed)</title>
+    <link>https://www.thestreet.com/</link>
+    <item>
+      <title>Stocks steady ahead of the open</title>
+      <link>https://www.thestreet.com/stocks/steady-open</link>
+      <guid isPermaLink="false">11111111-2222-4333-8444-555555555555</guid>
+      <description>Invented one-sentence summary of the move.</description>
+      <pubDate>Wed, 30 Dec 2026 06:00:00 GMT</pubDate>
+      <dc:creator>Invented Author</dc:creator>
+      <category>Stocks</category>
+      <content:encoded><![CDATA[<p>Invented body paragraph that must not be stored.</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Retail deal roundup</title>
+      <link>https://www.thestreet.com/retail/deal-roundup</link>
+      <guid isPermaLink="false">aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee</guid>
+      <description>Invented deals summary.</description>
+      <pubDate>Wed, 30 Dec 2026 05:00:00 GMT</pubDate>
+      <dc:creator>Invented Author</dc:creator>
+      <category>Retail</category>
+    </item>
+    <item>
+      <title>No link item</title>
+      <guid isPermaLink="false">99999999-8888-4777-8666-555555555555</guid>
+    </item>
+  </channel>
+</rss>"""
+
+
+class TheStreetParseTestCase(unittest.TestCase):
+    def test_probed_shape_parses_no_body_claim(self):
+        result = parse_rss(THESTREET_RSS, "thestreet")
+        self.assertEqual(len(result.records), 2)
+        first, second = result.records
+        # UUID guids are the identity, not the article URL.
+        self.assertEqual(
+            first.source_native_id,
+            "11111111-2222-4333-8444-555555555555")
+        self.assertEqual(first.pub_date_raw,
+                         "Wed, 30 Dec 2026 06:00:00 GMT")
+        # Description is a one-sentence summary and
+        # content:encoded is neither parsed nor stored:
+        # nothing is stamped, triage scrapes the article
+        # like any other outlet, and the encoded body text
+        # never enters the record.
+        self.assertTrue(first.description.startswith(
+            "Invented one-sentence"))
+        self.assertNotIn("must not be stored",
+                         first.description)
+        self.assertEqual(first.body_source, "")
+        self.assertEqual(first.source_name, "")
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.failures[0]["field"], "link")
+        self.assertTrue(result.failures[0]["terminal"])
+
+    def test_run_dispatches_thestreet_dry_run(self):
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = source["id"] == "thestreet-full"
+        validate_registry(registry)
+        transport = _FixtureTransport(THESTREET_RSS)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            now=datetime(2026, 12, 30, 8, 0,
+                         tzinfo=timezone.utc),
+            sleep=lambda _s: None)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["sources"][0]["source"],
+                         "thestreet-full")
+        self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(transport.urls,
+                         [EXPECTED["thestreet-full"][2]])
+        self.assertEqual(
+            report["manifest"]["sources"][0]["family"],
+            "thestreet")
 
 
 if __name__ == "__main__":
