@@ -341,6 +341,26 @@ terms reading).
   ticks are dry-run, writes Ben-gated, and no write dispatch
   may include OilPrice records until storing them is
   explicitly accepted.
+- TheStreet **enabled Dec 30, 2026 shadow-first at q30
+  tick-phase offset 0** (`thestreet-full`, Ben assignment via
+  Primary; noon Dec 30 shadow-source target). Official full RSS
+  (`www.thestreet.com/.rss/full/`, 50 items spanning ~16h at
+  probe): UUID guids stay the identity, description is a
+  ~40-160-char one-sentence summary so no body is stamped and
+  bodies land via the scraper (`content:encoded` is neither
+  parsed nor stored); a sampled non-Pro article loaded full
+  text with no paywall, and `robots.txt`'s single `*` group
+  disallows neither `/.rss/` nor article paths. Caveats on
+  record: the homepage was DataDome-blocked in the probe
+  browser, so bot-UA/Actions-IP tolerance is unproven and the
+  first shadow ticks are the smoke (a bot-wall there means
+  disable like Nasdaq, no circumvention); terms as written are
+  personal/noncommercial with scraping barred and no RSS
+  carve-out (read firsthand) -- Ben's assignment is the
+  recorded reading for this paper project, revisit before real
+  money. Scheduled ticks are dry-run, writes Ben-gated, and no
+  write dispatch may include TheStreet records until storing
+  them is explicitly accepted.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15 and
