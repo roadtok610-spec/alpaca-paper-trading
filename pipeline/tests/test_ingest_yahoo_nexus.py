@@ -149,6 +149,56 @@ class YahooNexusParseTestCase(unittest.TestCase):
             with self.assertRaises(FeedParseError, msg=payload):
                 parse_yahoo_nexus_news(payload)
 
+    def test_invalid_canonical_url_filtered_fail_closed(self):
+        # Data #379 nit (2), scheme/host half: a Story claiming
+        # Yahoo-hosted must carry an https *.yahoo.com link, or
+        # it is counted and filtered before any body fetch.
+        bad = [
+            "http://finance.yahoo.com/news/x.html",
+            "https://example.com/news/x.html",
+            "https://finance.yahoo.com.evil.com/news/x.html",
+            "https://evil-yahoo.com/news/x.html",
+            "https://user:pass@finance.yahoo.com/news/x.html",
+            "javascript:alert(1)",
+            "//finance.yahoo.com/news/x.html",
+        ]
+        result = parse_yahoo_nexus_news(envelope(
+            [story(uuid="bad-%d" % i, canonicalUrl=url)
+             for i, url in enumerate(bad)]
+            + [story(uuid="ok-ca",
+                     canonicalUrl="https://ca.finance.yahoo.com"
+                     "/news/x.html"),
+               story(uuid="ok-www",
+                     canonicalUrl="https://www.yahoo.com"
+                     "/news/x.html")]))
+        self.assertEqual(
+            [r.source_native_id for r in result.records],
+            ["ok-ca", "ok-www"])
+        self.assertEqual(result.filtered,
+                         {"invalid_canonical_url": len(bad)})
+        self.assertEqual(result.failures, [])
+
+    def test_bare_top_level_list_raises_not_accepted(self):
+        # Data #379 nit (1): the cited shape is the alias
+        # envelope; a bare list is broader than cited and must
+        # surface at smoke, not parse as a page.
+        with self.assertRaises(FeedParseError):
+            parse_yahoo_nexus_news(
+                json.dumps([story()]).encode())
+
+    def test_non_string_cursor_raises_not_dropped(self):
+        # Data #379 nit (3): a present non-string cursor is a
+        # shape break to pin at smoke, never silent truncation;
+        # null is the conventional no-next-page and parses.
+        for cursor in (12345, {"next": "x"}, ["x"], True):
+            with self.assertRaises(FeedParseError, msg=cursor):
+                parse_yahoo_nexus_news(
+                    envelope([story()], cursor=cursor))
+        result = parse_yahoo_nexus_news(
+            envelope([story()], cursor=None))
+        self.assertEqual(result.next_cursor, "")
+        self.assertEqual(len(result.records), 1)
+
     def test_empty_page_is_empty_not_error(self):
         result = parse_yahoo_nexus_news(envelope([]))
         self.assertEqual(result.records, [])
