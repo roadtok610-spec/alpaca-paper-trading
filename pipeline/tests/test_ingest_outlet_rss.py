@@ -51,6 +51,7 @@ from pipeline.ingest.registry import (  # noqa: E402
     validate_registry,
 )
 from pipeline.ingest.rss import (  # noqa: E402
+    FEED_BODY_FAMILIES,
     FEED_BODY_MIN_CHARS,
     FeedParseError,
     html_to_text,
@@ -749,6 +750,51 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["sources"][0]["feed_body_unstamped"], 1)
 
+
+    def test_feed_body_counter_keys_pinned_per_family(self):
+        # Data nit on #390: only the Business Insider counter
+        # path was dispatch-pinned, so a family rename could
+        # silently drop the Benzinga/Zero Hedge counter. The
+        # stamp set and the counter set are now the one shared
+        # FEED_BODY_FAMILIES tuple; pin its contents and the
+        # counter keys in a dispatch for each RSS family (the
+        # BI dispatch above pins the Atom family).
+        self.assertEqual(
+            FEED_BODY_FAMILIES,
+            ("benzinga", "zero-hedge", "business-insider"))
+        long_text = "Full article text. " * 80
+        feed = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b"<rss version=\"2.0\"><channel><title>F</title>"
+            b"<item><title>Long</title>"
+            b"<link>https://example.com/long</link>"
+            b"<guid>long</guid><description>"
+            + long_text.encode()
+            + b"</description></item>"
+            b"<item><title>Teaser</title>"
+            b"<link>https://example.com/teaser</link>"
+            b"<guid>teaser</guid>"
+            b"<description>Short teaser.</description></item>"
+            b"</channel></rss>")
+        for source_id, minute in (("benzinga-top-stories", 0),
+                                  ("zero-hedge-feed", 15)):
+            with self.subTest(source=source_id):
+                registry = copy.deepcopy(load_registry())
+                for source in registry["sources"]:
+                    source["enabled"] = source["id"] == source_id
+                validate_registry(registry)
+                transport = _FixtureTransport(feed)
+                report = run_ingest(
+                    registry=registry, transport=transport,
+                    now=datetime(2026, 12, 30, 12, minute,
+                                 tzinfo=timezone.utc),
+                    sleep=lambda _s: None)
+                self.assertEqual(report["outcome"], "success")
+                entry = report["sources"][0]
+                self.assertEqual(entry["source"], source_id)
+                self.assertEqual(entry["records"], 2)
+                self.assertEqual(entry["feed_body_stamped"], 1)
+                self.assertEqual(entry["feed_body_unstamped"], 1)
 
 # Synthetic RSS in the live-probed Federal Reserve shape
 # (Dec 29, 2026: BOM, CDATA title/link/guid/description,

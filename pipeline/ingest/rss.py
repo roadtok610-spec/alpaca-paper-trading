@@ -29,6 +29,18 @@ DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # longer claims a body there either.
 FEED_BODY_MIN_CHARS = 1000
 
+# Families whose feed carries the full article text, stamped
+# body_source=<family>-rss-full-text / -atom-full-text above
+# the length floor (Data nit on #390, Dec 30, 2026): the one
+# shared set the stamp paths below and run.py's shadow
+# unstamped-rate counter both key on, so a family rename or
+# a fourth feed-body family cannot silently drop the counter
+# (or stamp a family the counter never counts). The RSS pair
+# stamps from the description; Business Insider stamps from
+# Atom <content> in parse_outlet_atom.
+FEED_BODY_RSS_FAMILIES = ("benzinga", "zero-hedge")
+FEED_BODY_FAMILIES = FEED_BODY_RSS_FAMILIES + ("business-insider",)
+
 
 class FeedParseError(Exception):
     """The feed itself is not parseable XML/RSS."""
@@ -169,10 +181,10 @@ def parse_rss(feed_bytes, source_id):
         # the record snippet but stamps nothing, so triage
         # fetches the publisher instead of materializing a
         # teaser as the body.
-        if source_id in ("benzinga", "zero-hedge"):
+        if source_id in FEED_BODY_RSS_FAMILIES:
             description = html_to_text(description)
         body_source = ("%s-rss-full-text" % source_id
-                       if source_id in ("benzinga", "zero-hedge")
+                       if source_id in FEED_BODY_RSS_FAMILIES
                        and len(description.strip())
                        >= FEED_BODY_MIN_CHARS else "")
         result.records.append(RawObservation(
