@@ -83,14 +83,23 @@ log (design section 3 absent-log rule), so cap projection is
 2 actual Puts even at zero rejects. Repair is a same-run_id
 rerun, but never a blind overwrite (#312 BLOCK, Primary
 ruling #prs ts 1798229244.558649): before the first Put the
-dispatch reads any existing triage report for the run_id
-(one Class B attempt on the ledger, counted even when
-absent) and strictly validates it. Identical partition =
-repair proceeds (deterministic key, sorted buckets,
-byte-identical content); valid-but-shifted partition =
-``already_complete`` with no overwrite of log or report and
-no re-scrape, so headline-decision attribution stays with
-the original run; invalid/conflicting = fail loud named. A
+dispatch lists the date's triage reports and reads the
+standing (highest-version) report for the run_id (listing
+Class A per page; one Class B read attempt, counted even
+when absent) and strictly validates it. Identical
+partition = repair of the standing pair proceeds
+(deterministic keys, sorted buckets, byte-identical
+content); valid-but-shifted partition fails closed named
+``shifted_partition_requires_supersede`` (Data pin 2,
+Dec 27 two-pass folder) -- no overwrite, no re-scrape, no
+success outcome under which pool decisions could land
+against the standing partition. The sanctioned second
+pass sets the explicit ``supersede_partition`` flag and
+lands the next versioned superseding report + headline-log
+pair beside the preserved originals from the start (the
+standing pair must itself pair, else
+``decision_index_disagreement``). Invalid/conflicting =
+fail loud named. A
 new run_id cannot name the same manifest, so decisions
 cannot double-count under two runs.
 ``decision_index_pending_expired`` fail-loud is slice-4
@@ -114,8 +123,10 @@ records the superseded claim keys. Claim + identical existing
 report is the slice-2a repair path above and proceeds without
 a new claim (deterministic log/report keys, byte-identical
 content; body keys are article_id-deterministic). A shifted
-partition stays already_complete even under force -- force
-never overwrites another run's headline decisions. Dry-run
+partition fails closed even under force -- force never
+overwrites another run's headline decisions; only the
+explicit supersede flag sanctions a second pass, and it
+lands a new versioned pair, never an overwrite. Dry-run
 lists claims read-only, reports an existing claim, and puts
 no claim. Force-retry pre-existing objects (QA pin): log and
 report keys overwrite identically for the same partition;
@@ -139,11 +150,20 @@ from .caps import (
     CapExceeded,
     CounterUnavailable,
 )
+from .cross_tick_dedupe import (
+    DedupeError,
+    classify_curated_key,
+    select_headline_log,
+    superseding_headline_log_name,
+)
 from .decision_index import (
+    TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
     build_triage_report,
     parse_triage_report,
+    select_triage_report_key,
     serialize_triage_report,
+    superseding_triage_report_key,
     triage_report_key,
 )
 from .duplicate_guard import (
@@ -453,6 +473,58 @@ def _read_existing_triage_report(store, report_key, caps, *,
             % (report_key, exc.detail)) from exc
 
 
+def _standing_triage_report(store, caps, *, date_str, run_id):
+    """(report, version, key) of the standing partition.
+
+    Lists the date's triage-report prefix (Class A per page)
+    and selects the highest version with the full 0..n chain
+    -- the same selection backfill/close/dedupe make -- then
+    reads that report (one Class B, counted even when the
+    listing showed none and the base key is probed, as
+    before). ``(None, None, base_key)`` when no report
+    stands.
+    """
+    base_key = triage_report_key(date_str, run_id)
+    keys = _list_all(
+        store, TRIAGE_REPORT_PREFIX + date_str + "/", caps)
+    try:
+        selected_key, version = select_triage_report_key(
+            keys, date_str=date_str, run_id=run_id)
+    except DecisionIndexError as exc:
+        raise TriageActionsError(exc.reason, exc.detail) from exc
+    key = selected_key if selected_key is not None else base_key
+    report = _read_existing_triage_report(
+        store, key, caps, date_str=date_str, run_id=run_id)
+    if report is None:
+        return None, None, base_key
+    return report, (version if version is not None else 0), key
+
+
+def _standing_headline_log(store, caps, *, date_str, run_id):
+    """Standing headline-log entry for the run folder, or None.
+
+    Lists ``curated/<date>/<run-id>/`` (Class A per page),
+    classifies every key (malformed keys refuse, never
+    ignored), and selects the highest log version with the
+    full chain.
+    """
+    prefix = "curated/%s/%s/" % (date_str, run_id)
+    entries = []
+    for key in _list_all(store, prefix, caps):
+        try:
+            entry = classify_curated_key(key)
+        except DedupeError as exc:
+            raise TriageActionsError(
+                "decision_index_disagreement", str(exc)) from exc
+        if entry["kind"] == "headline_log":
+            entries.append(entry)
+    try:
+        return select_headline_log(entries)
+    except DedupeError as exc:
+        raise TriageActionsError(
+            "decision_index_disagreement", str(exc)) from exc
+
+
 def _existing_body_content_hash(store, caps, date_str,
                                 article_id):
     """Stored bodies/ header content_hash, or None.
@@ -488,7 +560,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         dry_run=True, now=None,
                         kill_switch_guard=None,
                         user_agent_contact=None, window_key=None,
-                        force_window=False):
+                        force_window=False,
+                        supersede_partition=False):
     """One headline-triage dispatch; returns the counted report.
 
     Order is deliberate: dormancy check before any store read,
@@ -536,6 +609,11 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "invalid_window_key",
             "force_window must be a bool, got %r"
             % (force_window,))
+    if not isinstance(supersede_partition, bool):
+        raise TriageActionsError(
+            "invalid_supersede_partition",
+            "supersede_partition must be a bool, got %r"
+            % (supersede_partition,))
     if kill_switch_guard is not None \
             and kill_switch_guard.kill_switch_tripped():
         raise TriageActionsError(
@@ -628,17 +706,27 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     except DecisionIndexError as exc:
         raise TriageActionsError(exc.reason, exc.detail) from exc
     report_body = serialize_triage_report(submitted_report)
-    # Repair-overwrite guard (#312 BLOCK 1): read/validate any
-    # existing report before the first Put. Identical
-    # partition proceeds as repair below; a valid report with
-    # a shifted partition is already-complete -- the original
-    # run owns those headline decisions, so this rerun must
-    # not overwrite the log/report or re-scrape under a new
-    # partition. Invalid/conflicting fails loud in the helper
-    # / here, before any Put or fetch.
-    existing_report = _read_existing_triage_report(
-        store, report_key, caps, date_str=date_str,
-        run_id=run_id)
+    # Repair-overwrite / shifted-partition guard (#312 BLOCK
+    # 1; Data pin 2 Dec 27): read/validate the STANDING
+    # report (highest superseding version) before the first
+    # Put. Identical partition proceeds as repair of the
+    # standing pair below; a shifted partition fails closed
+    # unless the explicit supersede flag sanctions landing
+    # the next versioned pair. Invalid/conflicting fails
+    # loud in the helper / here, before any Put or fetch.
+    (existing_report, standing_version,
+     standing_report_key) = _standing_triage_report(
+        store, caps, date_str=date_str, run_id=run_id)
+    partition_version = 0
+    superseded_partition_version = None
+    if supersede_partition and existing_report is None:
+        raise TriageActionsError(
+            "supersede_without_standing_partition",
+            "supersede_partition is set but no triage report "
+            "stands for run %r on %s; the flag sanctions a "
+            "second pass over an already-triaged manifest "
+            "only -- a first pass dispatches without it"
+            % (run_id, date_str))
     # Duplicate-dispatch guard window: the ingest run's q15
     # slot. An explicit window_key must match the derived
     # slot exactly -- a differently-spelled or different-slot
@@ -674,57 +762,68 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 "triage_report_conflict",
                 "existing triage report %r names manifest %r, "
                 "not %r; refusing to overwrite it"
-                % (report_key,
+                % (standing_report_key,
                    existing_report["manifest_key"],
                    manifest_key))
-        if existing_report != submitted_report:
-            return {
-                "outcome": "already_complete",
-                "dry_run": dry_run,
-                "run_id": run_id,
-                "date": date_str,
-                "manifest_key": manifest_key,
-                "completeness": dict(
-                    existing_report["counts"], complete=True),
-                "already_curated_ids":
-                    existing_report["already_curated_ids"],
-                "rejects_key": rejects_key,
-                "reject_log_lines":
-                    existing_report["counts"]["headline_rejects"],
-                "triage_report_key": report_key,
-                "triage_report": existing_report,
-                "audit_sample_ids": audit_sample(
-                    existing_report["reject_ids"],
-                    audit_sample_size, run_id=run_id),
-                "audit_sample_below_pool_ids": audit_sample(
-                    existing_report[
-                        "not_selected_below_pool_ids"],
-                    audit_sample_size, run_id=run_id),
-                "false_negative_sampling": {
-                    "denominators": {
-                        "headline_rejects": len(
-                            existing_report["reject_ids"]),
-                        "not_selected_below_pool": len(
-                            existing_report[
-                                "not_selected_below_pool_ids"]),
-                    },
-                    "sample_size_per_stratum": audit_sample_size,
-                },
-                "resurface_count": (
-                    len(resurface_ids)
-                    if resurface_ids is not None else None),
-                "resurface_ids": resurface_ids,
-                "scrape": None,
-                "yield": None,
-                "window_key": window_key,
-                "duplicate_guard": dict(
-                    duplicate_guard,
-                    status="already_complete_no_claim"),
-                "cap_usage": caps.usage(),
-                "would_be_objects": list(
-                    getattr(writer, "would_be", [])),
-                "writes_attempted": writer.writes_attempted,
-            }
+        if existing_report == submitted_report:
+            # Repair of the standing pair: deterministic
+            # keys/content at the standing version, never a
+            # new version for the same partition.
+            partition_version = standing_version
+            report_key = standing_report_key
+            if standing_version > 0:
+                log_entry = _standing_headline_log(
+                    store, caps, date_str=date_str,
+                    run_id=run_id)
+                if log_entry is None or \
+                        log_entry["version"] != standing_version:
+                    raise TriageActionsError(
+                        "decision_index_disagreement",
+                        "standing triage report version %d for "
+                        "run %r has no paired headline log; "
+                        "superseding report/log must land as a "
+                        "pair" % (standing_version, run_id))
+                rejects_key = log_entry["key"]
+        elif not supersede_partition:
+            # Data pin 2: fail closed. A success outcome here
+            # is what let Dec 27 pool decisions land against
+            # the pass-1 partition; the operator must either
+            # stop or explicitly sanction a superseding pass.
+            raise TriageActionsError(
+                "shifted_partition_requires_supersede",
+                "run %r already stands triaged at partition "
+                "version %d (%r) and the submitted partition "
+                "differs; refusing to overwrite, re-scrape, "
+                "or report success under which decisions "
+                "could land against the standing partition. "
+                "Re-dispatch with the explicit "
+                "supersede_partition flag to land version %d "
+                "as a superseding pair, or stop."
+                % (run_id, standing_version,
+                   standing_report_key, standing_version + 1))
+        else:
+            log_entry = _standing_headline_log(
+                store, caps, date_str=date_str, run_id=run_id)
+            if log_entry is None or \
+                    log_entry["version"] != standing_version:
+                raise TriageActionsError(
+                    "decision_index_disagreement",
+                    "standing triage report version %d for run "
+                    "%r has no paired headline log (standing "
+                    "log %s); superseding report/log must land "
+                    "as a pair before a further version can "
+                    "supersede them"
+                    % (standing_version, run_id,
+                       "absent" if log_entry is None else
+                       "version %d" % log_entry["version"]))
+            superseded_partition_version = standing_version
+            partition_version = standing_version + 1
+            report_key = superseding_triage_report_key(
+                date_str, run_id, partition_version)
+            rejects_key = "%s/%s" % (
+                log_entry["key"].rsplit("/", 1)[0],
+                superseding_headline_log_name(
+                    partition_version))
     claimed_at = (now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ") if now is not None else None)
     if dry_run:
@@ -735,12 +834,17 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             claimed_at=claimed_at,
             existing_claim_keys=existing_claims)
     elif existing_report is not None and existing_claims:
-        # Slice-2a repair: identical partition (shifted
-        # returned already_complete above), deterministic
-        # keys/content. No new claim; the existing claim is
-        # named in the report.
+        # Identical-partition repair or sanctioned
+        # superseding pass over the same window/run: no new
+        # claim (the window claim already stands and the
+        # workflow concurrency group serializes dispatches);
+        # the existing claim is named in the report and the
+        # superseding pair is the audit trail.
         duplicate_guard = dict(
-            duplicate_guard, status="existing_claim_repair")
+            duplicate_guard,
+            status=("existing_claim_superseding_partition"
+                    if superseded_partition_version is not None
+                    else "existing_claim_repair"))
     else:
         # First dispatch, pre-guard repair (report, no claim),
         # or crashed/partial (claim, no report -- check_and_
@@ -881,6 +985,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "rejects_key": rejects_key,
         "reject_log_lines": len(reject_ids),
         "triage_report_key": report_key,
+        "partition_version": partition_version,
+        "supersede_partition": supersede_partition,
+        "superseded_partition_version":
+            superseded_partition_version,
         "triage_report": submitted_report,
         "audit_sample_ids": audit_sample(
             reject_ids, audit_sample_size, run_id=run_id),
@@ -948,6 +1056,15 @@ def main(argv=None):
     parser.add_argument("--force-window", action="store_true",
                         help="Explicit recorded retry past an "
                              "existing triage claim.")
+    parser.add_argument("--supersede-partition",
+                        action="store_true",
+                        help="Explicit sanctioned second pass "
+                             "over an already-triaged manifest "
+                             "with a shifted partition: lands "
+                             "the next versioned superseding "
+                             "report + headline-log pair. "
+                             "Without it a shifted partition "
+                             "fails closed.")
     parser.add_argument("--store-dir", default=None,
                         help="Local store directory (fixtures/dev "
                              "only; the workflow never passes it).")
@@ -1034,7 +1151,8 @@ def main(argv=None):
             user_agent_contact=os.environ.get(
                 "USER_AGENT_CONTACT"),
             window_key=args.window_key or None,
-            force_window=args.force_window)
+            force_window=args.force_window,
+            supersede_partition=args.supersede_partition)
         return emit(report, 0)
     except (TriageError, TriageActionsError, ScraperError,
             DuplicateGuardError,

@@ -630,13 +630,18 @@ terms reading).
   all three buckets, and counts footing (items_seen derived
   from the buckets) -- exact cover and content_hash/kind
   joins are close's (2b) manifest join, already_curated
-  never re-indexed. Before the first Put the dispatch reads
-  any existing report for the run_id (one Class B attempt,
-  counted even when absent): identical partition = repair
-  proceeds, sorted buckets making it byte-identical
-  regardless of submitted ID order; valid-but-shifted =
-  `already_complete`, no overwrite of log or report, no
-  re-scrape; invalid/conflicting fails loud named.
+  never re-indexed. Before the first Put the dispatch lists
+  the date's triage reports and reads the standing
+  (highest-version) report for the run_id (listing Class A
+  per page; one Class B read attempt, counted even when
+  absent): identical partition = repair of the standing
+  pair proceeds, sorted buckets making it byte-identical
+  regardless of submitted ID order; valid-but-shifted
+  fails closed `shifted_partition_requires_supersede`
+  (Data pin 2, Dec 27 two-pass folder) unless the explicit
+  `supersede_partition` dispatch input sanctions landing
+  the next versioned superseding pair; invalid/conflicting
+  fails loud named.
   `decision_index_pending_expired` fail-loud is slice-4
   dedupe behaviour. There is no fresh-run_id-barring rule
   (Primary ruling Dec 28, 2026, issue #344): §4 pending-
@@ -715,7 +720,13 @@ terms reading).
   the highest version deterministically, require the full
   0..n chain, and refuse unpaired report/log versions.
   Landing a superseding pair is a Ben-authorized write
-  window; reader support alone writes nothing.
+  window; reader support alone writes nothing. Shifted-
+  partition guard (Data pin 2): a triage dispatch whose
+  partition differs from the standing one fails closed
+  unless the explicit `supersede_partition` input lands
+  the next versioned pair from the start; dedupe's
+  present-log path likewise refuses unpaired standing
+  report/log versions.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still

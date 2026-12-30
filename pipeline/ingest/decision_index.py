@@ -326,7 +326,8 @@ _TRIAGE_REPORT_COUNT_KEYS_V1 = frozenset({
 # the fourth bucket -- undecided, never indexed, never a
 # reject. Other buckets sort for byte-identical repair; pool
 # order is semantic, so a same-set/different-rank resubmission
-# is a shifted partition (already_complete), not a repair.
+# is a shifted partition (fail-closed pin-2 guard in
+# triage_actions), not a repair.
 _TRIAGE_REPORT_KEYS = frozenset({
     "schema", "run_id", "date", "manifest_key", "reject_ids",
     "ranked_pool_ids", "not_selected_below_pool_ids",
