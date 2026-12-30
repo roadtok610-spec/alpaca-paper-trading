@@ -38,10 +38,16 @@ A cadence-skipped source is not band-checked for records (it
 did not poll this phase), but its skip must carry the named
 reason and its ``first_seen`` must be null with a reason --
 a not-due source counted as 0 fresh is exactly the false-zero
-the seen-set null rules exist to prevent. A fetched source
-whose ``first_seen`` is null (prior tick did not fetch it,
-prior missing) is likewise not band-checked for first_seen,
-but the null must carry its reason.
+the seen-set null rules exist to prevent. That null-with-reason
+is enforced, not just documented (Data #391 nit): a skipped
+source with no ``per_source`` entry, or a null without its
+reason, breaches. A fetched source whose ``first_seen`` is
+null (prior tick did not fetch it, prior missing) is likewise
+not band-checked for first_seen, but the null must carry its
+reason. Symmetrically, a banded source absent from the report
+entirely breaches as ``banded_source_missing`` (Data #391
+nit) -- a source that vanished from the tick must not pass by
+not being iterated; a skipped-present source counts present.
 """
 
 _SOURCE_BAND_FIELDS = frozenset({
@@ -179,11 +185,13 @@ def evaluate_shadow_bands(report, bands):
                 "[%d,%d]" % (total, total_range[0],
                              total_range[1]))
     checked = []
+    present = set()
     for entry in report["sources"]:
         source_id = entry.get("source")
         if not source_id:
             raise ValueError("source entry without id: %r"
                              % (entry,))
+        present.add(source_id)
         per_source = fresh["per_source"].get(source_id)
         if entry.get("skipped_cadence"):
             if not entry.get("cadence_skip_reason"):
@@ -193,11 +201,18 @@ def evaluate_shadow_bands(report, bands):
                 breaches.append(
                     "cadence_skip_with_records:%s=%r"
                     % (source_id, entry.get("records")))
-            if per_source is not None and \
-                    per_source.get("first_seen") is not None:
+            if per_source is None:
+                breaches.append(
+                    "skipped_source_first_seen_missing:%s"
+                    % (source_id,))
+            elif per_source.get("first_seen") is not None:
                 breaches.append(
                     "skipped_source_first_seen_not_null:%s=%r"
                     % (source_id, per_source.get("first_seen")))
+            elif not per_source.get("null_reason"):
+                breaches.append(
+                    "skipped_source_first_seen_null_without_"
+                    "reason:%s" % (source_id,))
             continue
         band = bands["sources"].get(source_id)
         if band is None:
@@ -250,6 +265,9 @@ def evaluate_shadow_bands(report, bands):
                 "first_seen_outside_band:%s=%d not in [%d,%d]"
                 % (source_id, per_source["first_seen"],
                    first_seen_range[0], first_seen_range[1]))
+    for source_id in sorted(set(bands["sources"]) - present):
+        breaches.append(
+            "banded_source_missing:%s" % (source_id,))
     return {
         "status": "breach" if breaches else "ok",
         "breaches": breaches,
