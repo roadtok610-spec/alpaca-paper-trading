@@ -19,10 +19,14 @@ DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # claim a body -- a teaser-length description would materialize
 # as the article. Observed full text sits well above this
 # (Benzinga ~1.6k+ chars incl. markup Dec 30, Zero Hedge
-# 4.4k+), observed summaries/teasers well below (~40-640
+# 4.4k+, Business Insider Atom extracted text min ~2.4k
+# Dec 29), observed summaries/teasers well below (~40-640
 # chars); 1000 splits the two with margin on both sides. A
 # short genuine item loses the stamp and falls back to the
-# publisher fetch (counted if that fails) -- fail-closed.
+# publisher fetch (counted if that fails) -- fail-closed. The
+# same floor covers the Business Insider Atom stamp (Data nit
+# on #389, Dec 30, 2026): presence of <content> alone no
+# longer claims a body there either.
 FEED_BODY_MIN_CHARS = 1000
 
 
@@ -267,10 +271,15 @@ def parse_outlet_atom(feed_bytes, source_id):
     description, stamped body_source=<family>-atom-full-text for
     Business Insider so triage materializes a bodies/ entry from
     the record instead of fetching the article (the Benzinga
-    feed-body mechanism). An entry with no usable content falls
-    back to its summary and stamps nothing: no body in the
-    record, no claim. Malformed entries are terminal failures
-    with a reason, same contract as parse_rss.
+    feed-body mechanism). The stamp is length-floored
+    (FEED_BODY_MIN_CHARS extracted chars, Data nit on #389):
+    teaser-length content keeps its text as the record snippet
+    but stamps nothing, so triage fetches the publisher instead
+    of materializing a teaser as the body. An entry with no
+    usable content falls back to its summary and stamps
+    nothing: no body in the record, no claim. Malformed entries
+    are terminal failures with a reason, same contract as
+    parse_rss.
     """
     try:
         root = ET.fromstring(feed_bytes)
@@ -319,7 +328,8 @@ def parse_outlet_atom(feed_bytes, source_id):
             description = content_text
             body_source = ("business-insider-atom-full-text"
                            if source_id == "business-insider"
-                           else "")
+                           and len(content_text.strip())
+                           >= FEED_BODY_MIN_CHARS else "")
         else:
             description = summary
             body_source = ""

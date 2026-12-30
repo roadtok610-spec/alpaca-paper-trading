@@ -580,6 +580,12 @@ class OutletRunDispatchTestCase(unittest.TestCase):
         self.assertEqual(transport.urls, [EXPECTED["cnbc-finance"][2]])
         self.assertEqual(report["manifest"]["sources"][0]["family"],
                          "cnbc")
+        # No feed-body stamp on this family, so no counter:
+        # the keys exist only where the stamp can be withheld.
+        self.assertNotIn("feed_body_stamped",
+                         report["sources"][0])
+        self.assertNotIn("feed_body_unstamped",
+                         report["sources"][0])
 
     def test_registry_outlet_identity_stamped_when_no_source_element(self):
         entry = [s for s in load_registry()["sources"]
@@ -604,6 +610,10 @@ class OutletRunDispatchTestCase(unittest.TestCase):
 # Synthetic Atom in the live-probed Business Insider shape
 # (Dec 29, 2026: entry title/id/link href/published/summary
 # type=text/content type=html; content invented, never captured).
+# The full-text entry is padded past FEED_BODY_MIN_CHARS, the
+# length floor its stamp now requires (Data nit on #389).
+_BI_FILLER = ("Filler sentence for the length floor. "
+              * 30).strip()
 BI_ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
 <title>All Content from Business Insider</title>
@@ -615,6 +625,7 @@ BI_ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
 <content type="html">&lt;figure&gt;&lt;img src="x"&gt;
 &lt;figcaption&gt;caption not body&lt;/figcaption&gt;&lt;/figure&gt;
 &lt;p&gt;First &amp;amp; foremost.&lt;/p&gt;&lt;p&gt;Second para.&lt;/p&gt;
+&lt;p&gt;__BI_FILLER__&lt;/p&gt;
 &lt;script&gt;var x=1;&lt;/script&gt;</content>
 <published>2026-12-29T17:04:18Z</published>
 <summary type="text">One-line summary.</summary>
@@ -632,7 +643,7 @@ BI_ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
 <title>No link entry</title>
 <id>https://www.businessinsider.com/no-link</id>
 </entry>
-</feed>"""
+</feed>""".replace(b"__BI_FILLER__", _BI_FILLER.encode())
 
 
 class BusinessInsiderAtomParseTestCase(unittest.TestCase):
@@ -649,7 +660,8 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
                          "2026-12-29T17:04:18Z")
         # Figure caption and script are not body; entities decode.
         self.assertEqual(first.description,
-                         "First & foremost.\n\nSecond para.")
+                         "First & foremost.\n\nSecond para.\n\n"
+                         + _BI_FILLER)
         self.assertEqual(first.body_source,
                          "business-insider-atom-full-text")
         # No content: summary fallback stamps nothing.
@@ -660,6 +672,47 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         self.assertEqual(len(result.failures), 1)
         self.assertEqual(result.failures[0]["field"], "link")
         self.assertTrue(result.failures[0]["terminal"])
+
+    def test_teaser_length_content_stamps_nothing(self):
+        # Data nit on #389: the Atom stamp skips the publisher
+        # fetch, so teaser-length <content> must not claim a
+        # body on presence alone -- same FEED_BODY_MIN_CHARS
+        # floor as Benzinga/Zero Hedge. The text stays as the
+        # record snippet; only the stamp is withheld. Boundary:
+        # exactly FEED_BODY_MIN_CHARS stamps, one char under
+        # does not.
+        teaser = ("Acme shares rose after earnings. "
+                  "Read more on Business Insider.")
+        at_floor = "x" * FEED_BODY_MIN_CHARS
+        under_floor = "x" * (FEED_BODY_MIN_CHARS - 1)
+        feed = (
+            b'<feed xmlns="http://www.w3.org/2005/Atom">'
+            b"<entry><title>T</title>"
+            b"<id>https://www.businessinsider.com/t</id>"
+            b'<link href="https://www.businessinsider.com/t"/>'
+            b'<content type="html">&lt;p&gt;'
+            + teaser.encode()
+            + b"&lt;/p&gt;</content>"
+            b"<summary type=\"text\">Summary.</summary></entry>"
+            b"<entry><title>T2</title>"
+            b"<id>https://www.businessinsider.com/u</id>"
+            b'<link href="https://www.businessinsider.com/u"/>'
+            b'<content type="html">'
+            + at_floor.encode()
+            + b"</content></entry>"
+            b"<entry><title>T3</title>"
+            b"<id>https://www.businessinsider.com/v</id>"
+            b'<link href="https://www.businessinsider.com/v"/>'
+            b'<content type="html">'
+            + under_floor.encode()
+            + b"</content></entry></feed>")
+        records = parse_outlet_atom(
+            feed, "business-insider").records
+        self.assertEqual(records[0].description, teaser)
+        self.assertEqual(records[0].body_source, "")
+        self.assertEqual(records[1].body_source,
+                         "business-insider-atom-full-text")
+        self.assertEqual(records[2].body_source, "")
 
     def test_rss_root_rejected(self):
         with self.assertRaises(FeedParseError):
@@ -688,6 +741,13 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["manifest"]["sources"][0]["family"],
             "business-insider")
+        # Shadow unstamped-rate counter (Data nit on #389):
+        # one stamped full-text entry, one unstamped
+        # summary-fallback entry, over parsed records.
+        self.assertEqual(
+            report["sources"][0]["feed_body_stamped"], 1)
+        self.assertEqual(
+            report["sources"][0]["feed_body_unstamped"], 1)
 
 
 # Synthetic RSS in the live-probed Federal Reserve shape
