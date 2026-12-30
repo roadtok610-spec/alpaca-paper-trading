@@ -395,13 +395,19 @@ def _edgar_section_text(raw):
 def parse_edgar_submission(text):
     """Primary + EX-99.1/EX-99 sections of a complete submission.
 
-    Returns [{type, filename, text, xml_fallback?}] in filing
-    order (primary first as filed, exhibit after), extracted;
-    ``xml_fallback`` carries the fallback reason only when an
-    XML-looking section took a non-XML path. Sections whose
-    extraction is empty are dropped here and the caller counts
-    the outcome. Other document types (XBRL EX-101.*, graphics,
-    other exhibits) are never returned."""
+    Returns [{type, filename, text, xml_fallback?, empty?}] in
+    filing order (primary first as filed, exhibit after),
+    extracted; ``xml_fallback`` carries the fallback reason
+    only when an XML-looking section took a non-XML path.
+    A section whose extraction is empty is dropped unless it
+    carries a fallback stamp: a stamped empty section is kept
+    with ``text == ""`` and ``empty: True`` so the fallback
+    stays visible/counted even when another section remains
+    (Data #367 nit, Dec 29 2026) -- the caller excludes empty
+    sections from the stored body and fails
+    ``edgar_no_primary_document`` when none is usable. Other
+    document types (XBRL EX-101.*, graphics, other exhibits)
+    are never returned."""
     documents = []
     for match in _EDGAR_DOCUMENT_RE.finditer(text or ""):
         doc_type = match.group(1).strip().upper()
@@ -410,14 +416,40 @@ def parse_edgar_submission(text):
             continue
         filename = (match.group(2) or "").strip()
         extracted, fallback = _edgar_section_text(match.group(3))
-        if not extracted:
+        if not extracted and not fallback:
             continue
         document = {"type": doc_type, "filename": filename,
                     "text": extracted}
         if fallback:
             document["xml_fallback"] = fallback
+        if not extracted:
+            document["empty"] = True
         documents.append(document)
     return documents
+
+
+def _edgar_document_entries(documents):
+    """Result/provenance entries for parsed EDGAR sections,
+    stamped empty fallbacks included."""
+    entries = []
+    for doc in documents:
+        entry = {"type": doc["type"],
+                 "filename": doc["filename"]}
+        if doc.get("xml_fallback"):
+            entry["xml_fallback"] = doc["xml_fallback"]
+        if doc.get("empty"):
+            entry["empty"] = True
+        entries.append(entry)
+    return entries
+
+
+def _edgar_fallback_counts(entries):
+    fallbacks = {}
+    for entry in entries:
+        reason = entry.get("xml_fallback")
+        if reason:
+            fallbacks[reason] = fallbacks.get(reason, 0) + 1
+    return fallbacks
 
 
 # --- robots.txt -----------------------------------------------------
@@ -1114,21 +1146,25 @@ class _Scraper:
         edgar_documents = None
         if result.get("edgar_submission_url"):
             documents = parse_edgar_submission(html_text)
-            if not documents:
+            edgar_documents = _edgar_document_entries(documents)
+            usable = [doc for doc in documents if doc["text"]]
+            if not usable:
+                # Stamped empty fallbacks ride the failure so
+                # the fallback rate stays measurable even when
+                # no section is usable.
                 result["reason"] = "edgar_no_primary_document"
+                if edgar_documents:
+                    result["edgar_documents"] = edgar_documents
+                    fallbacks = _edgar_fallback_counts(
+                        edgar_documents)
+                    if fallbacks:
+                        result["edgar_xml_fallbacks"] = fallbacks
                 return result
-            edgar_documents = []
-            for doc in documents:
-                entry = {"type": doc["type"],
-                         "filename": doc["filename"]}
-                if doc.get("xml_fallback"):
-                    entry["xml_fallback"] = doc["xml_fallback"]
-                edgar_documents.append(entry)
             text = "\n\n".join(
                 "[%s %s]\n%s" % (doc["type"],
                                   doc["filename"] or "(unnamed)",
                                   doc["text"])
-                for doc in documents)
+                for doc in usable)
             method = "edgar_submission"
             paywalled = False
         elif content_type == "text/plain":
@@ -1147,11 +1183,18 @@ class _Scraper:
                        result["article_id"])
         edgar_line = ""
         if edgar_documents:
-            edgar_line = "edgar_documents: %s\n" % "; ".join(
-                "%s %s%s" % (
+            def _edgar_doc_label(doc):
+                marks = []
+                if doc.get("xml_fallback"):
+                    marks.append(
+                        "xml_fallback=%s" % doc["xml_fallback"])
+                if doc.get("empty"):
+                    marks.append("empty")
+                return "%s %s%s" % (
                     doc["type"], doc["filename"] or "(unnamed)",
-                    " (xml_fallback=%s)" % doc["xml_fallback"]
-                    if doc.get("xml_fallback") else "")
+                    " (%s)" % ", ".join(marks) if marks else "")
+            edgar_line = "edgar_documents: %s\n" % "; ".join(
+                _edgar_doc_label(doc)
                 for doc in edgar_documents)
         decoded_line = ""
         if result.get("decoded_url"):
@@ -1183,11 +1226,7 @@ class _Scraper:
                       extractor=EXTRACTOR_VERSION)
         if edgar_documents:
             result["edgar_documents"] = edgar_documents
-            fallbacks = {}
-            for doc in edgar_documents:
-                reason = doc.get("xml_fallback")
-                if reason:
-                    fallbacks[reason] = fallbacks.get(reason, 0) + 1
+            fallbacks = _edgar_fallback_counts(edgar_documents)
             if fallbacks:
                 result["edgar_xml_fallbacks"] = fallbacks
         return result
