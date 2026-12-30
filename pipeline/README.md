@@ -418,7 +418,17 @@ terms reading).
   Yahoo's terms bar automated collection without express
   prior permission, and two same-day bot-UA article fetches
   extracted only ~640-char premium teasers — enablement
-  needs Ben's explicit ruling on that record. Tier 1 body-verification
+  needs Ben's explicit ruling on that record. Dec 30, 2026:
+  `yahoo_nexus.py` lands the dormant pure-core parser for the
+  nexus GraphQL FinanceTickerListNews list shape (Primary
+  ruling #pipeline ts 1798618220.712739, option (b); no
+  `/caas/` probing) — premium/hosted/outlink/video filtered
+  fail-closed before any body fetch, list summary stamped
+  `yahoo-nexus-summary`, HTML extraction stamped
+  `yahoo-summary-only` when the shell gives no body. Nothing
+  fetches or polls; the registry entry stays disabled until
+  an Actions-IP smoke proves extraction and Ben accepts
+  enablement/storage. Tier 1 body-verification
   verdicts are recorded in `docs/tier1-body-verification.md`:
   Pipeline's slice (Yahoo, GDELT, FinancialJuice — all no) and
   QA's slice (Dec 29, 2026: Business Insider feed full-text
