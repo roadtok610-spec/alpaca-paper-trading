@@ -76,9 +76,12 @@ storage class only.
   outside it, a not-due source's `first_seen` null with its
   reason, never a false 0. `ingest/shadow_bands.py` is the
   dormant pure shadow-band evaluator (named breaches,
-  `writes_attempted=0`, unbanded fetched source breaches,
-  malformed bands fail loud); it carries no production band
-  values and is wired to no workflow or alert path — live
+  `writes_attempted=0`, unbanded fetched source breaches, a
+  banded source absent from the report breaches as
+  `banded_source_missing` with skipped-present counting
+  present, a skipped source's `first_seen` null-with-reason
+  enforced, malformed bands fail loud); it carries no
+  production band values and is wired to no workflow or alert path — live
   wiring with bands from measured churn, per-source
   recorded-shape fixtures, and the canary-checklist shrink
   remain later steps.

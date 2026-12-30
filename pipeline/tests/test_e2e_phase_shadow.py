@@ -26,8 +26,11 @@ reason, never a false 0.
 Shadow bands: evaluate_shadow_bands over those same real
 tick reports (synthetic bands sized to the fixture, labelled
 synthetic -- production bands come from measured churn, not
-this file) plus synthetic breach reports. The evaluator is
-dormant: nothing wires it to a workflow or alert path here.
+this file) plus synthetic breach reports, including Data's
+two #391 nits (banded source absent from the report, and
+skipped-source first_seen null-with-reason enforcement).
+The evaluator is dormant: nothing wires it to a workflow or
+alert path here.
 """
 import copy
 import os
@@ -280,6 +283,75 @@ class ShadowBandsTestCase(unittest.TestCase):
         self.assertIn(
             "first_seen_null_without_reason:cnbc-finance",
             joined)
+
+    def test_banded_source_missing_breaches(self):
+        # Data #391 nit 1: a banded source absent from the
+        # report entirely must not pass by not being iterated.
+        bands = synthetic_bands()
+        bands["sources"]["cnbc-top-news"] = {
+            "records_min": 1, "records_max": 10}
+        verdict = evaluate_shadow_bands(
+            synthetic_report(), bands)
+        self.assertEqual(verdict["status"], "breach")
+        self.assertEqual(
+            verdict["breaches"],
+            ["banded_source_missing:cnbc-top-news"])
+        self.assertEqual(verdict["checked_sources"],
+                         ["cnbc-finance"])
+        # Skipped-present counts present: the same banded
+        # source present as a cadence skip (with its
+        # null-with-reason first_seen) is not missing and
+        # is not records-band-checked.
+        report = synthetic_report()
+        report["sources"].append({
+            "source": "cnbc-top-news", "records": 0,
+            "items_seen": 0, "failures": [],
+            "skipped_cadence": True,
+            "cadence_skip_reason": "not_due_tick_phase",
+            "attempt_outcome": "not_due_tick_phase"})
+        report["fresh_new"]["per_source"]["cnbc-top-news"] = {
+            "first_seen": None,
+            "null_reason": "skipped:not_due_tick_phase"}
+        verdict = evaluate_shadow_bands(report, bands)
+        self.assertEqual(verdict["status"], "ok", verdict)
+
+    def test_skipped_first_seen_null_reason_enforced(self):
+        # Data #391 nit 2: the docstring's null-with-reason
+        # for a skipped source is enforced -- a missing
+        # per_source entry and a null without its reason
+        # both breach, distinctly named.
+        def report_with(per_source_entry):
+            report = synthetic_report()
+            report["sources"].append({
+                "source": "cnbc-top-news", "records": 0,
+                "items_seen": 0, "failures": [],
+                "skipped_cadence": True,
+                "cadence_skip_reason": "not_due_tick_phase",
+                "attempt_outcome": "not_due_tick_phase"})
+            if per_source_entry is not None:
+                report["fresh_new"]["per_source"][
+                    "cnbc-top-news"] = per_source_entry
+            return report
+
+        verdict = evaluate_shadow_bands(
+            report_with(None), synthetic_bands())
+        self.assertIn(
+            "skipped_source_first_seen_missing:cnbc-top-news",
+            verdict["breaches"])
+        verdict = evaluate_shadow_bands(
+            report_with({"first_seen": None,
+                         "null_reason": None}),
+            synthetic_bands())
+        self.assertIn(
+            "skipped_source_first_seen_null_without_reason:"
+            "cnbc-top-news", verdict["breaches"])
+        # Null with its reason passes, as before.
+        verdict = evaluate_shadow_bands(
+            report_with({
+                "first_seen": None,
+                "null_reason": "skipped:not_due_tick_phase"}),
+            synthetic_bands())
+        self.assertEqual(verdict["status"], "ok", verdict)
 
     def test_malformed_bands_fail_loud(self):
         bad_bands = [
