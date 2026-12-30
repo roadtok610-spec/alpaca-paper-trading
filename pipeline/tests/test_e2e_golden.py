@@ -1,4 +1,4 @@
-"""E2E step 1: fake-store harness + golden multi-run scenario.
+"""E2E steps 1-2: fake-store harness + golden scenario.
 
 Data's E2E report (#ops ts 1798613232.484769) step 1, with
 QA's additions (ts 1798613802.957419) bound in: the golden
@@ -17,6 +17,17 @@ the already_curated bucket. already_curated > 0 end-to-end
 and the exact-cover partition footing on both ticks are
 the assertions single-run unit tests structurally cannot
 make.
+
+Step 2 (QA, Primary queue call #pipeline
+ts 1798643188.284169) closes Data's three #382 nits
+(#prs thread ts 1798638268.001649): provenance stamp
+contents are validated (a captured fixture cannot replay
+with capture_date=None), decide runs the real close
+dispatch over the fake store and prior_undecided is
+derived from the persisted triage report + accepted/
+listing instead of hand-fed, and the fake transport
+honours conditional PUT / HEAD / delete-outcome semantics.
+Still test-layer only; no body fixture is captured.
 """
 import os
 import sys
@@ -27,6 +38,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
 from pipeline.ingest.caps import CapCounter  # noqa: E402
+from pipeline.ingest.close_actions import (  # noqa: E402
+    run_close_dispatch,
+)
+from pipeline.ingest.decision_index import (  # noqa: E402
+    parse_triage_report,
+    triage_report_key,
+)
+from pipeline.ingest.headline_triage import (  # noqa: E402
+    curated_accepted_key,
+)
 from pipeline.ingest.dedupe_actions import (  # noqa: E402
     run_dedupe_dispatch,
 )
@@ -38,8 +59,10 @@ from pipeline.tests.e2e_harness import (  # noqa: E402
     FAKE_ENV,
     FIXTURE_PROVENANCE,
     ArticleTransport,
+    FakeR2Transport,
     FakeStore,
     FixtureFeedTransport,
+    validate_provenance_stamp,
 )
 from pipeline.tests.helpers import google_only_registry  # noqa: E402
 
@@ -114,14 +137,54 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             {"headline_rejects": 1,
              "not_selected_below_pool": 1})
 
-        # Decide: the pool survivor is briefed (accepted/),
-        # the headline reject stands in the log, below-pool
-        # stays undecided.
+        # Decide (step 2, real curation write path): the
+        # pool survivor is briefed under the production
+        # accepted/ key, then the real close dispatch
+        # exact-covers the folder against the persisted
+        # triage report and indexes the run -- no simulated
+        # decide. Below-pool stays undecided (count-only,
+        # never indexed).
         self.fake.now = TICK1
-        brief_key = "curated/%s/%s/accepted/%s.txt" % (
-            DATE, RUN1, pool_id)
+        brief_key = curated_accepted_key(DATE, RUN1, pool_id)
         self.fake.writer().put(brief_key, b"golden brief\n")
         self.assertIn(brief_key, self.fake.keys("curated/"))
+        close_caps = CapCounter()
+        close = run_close_dispatch(
+            self.fake.store(close_caps), run_id=RUN1,
+            date_str=DATE, writer=self.fake.writer(close_caps),
+            dry_run=False, now=TICK1)
+        self.assertEqual(close["counts"], {
+            "headline_reject": 1, "brief": 1, "body_reject": 0})
+        self.assertEqual(close["below_pool_count"], 1)
+        self.assertEqual(close["pool_undecided_count"], 0)
+        self.assertEqual(close["entries"], 2)
+        self.assertIn(close["index_key"], self.fake.keys())
+        # Re-closing the identical run is an idempotent
+        # no-op through the same real path (no second Put).
+        reclose_caps = CapCounter()
+        reclose = run_close_dispatch(
+            self.fake.store(reclose_caps), run_id=RUN1,
+            date_str=DATE,
+            writer=self.fake.writer(reclose_caps),
+            dry_run=False, now=TICK1)
+        self.assertEqual(reclose["outcome"], "idempotent_noop")
+        self.assertEqual(reclose["writes_attempted"], 0)
+
+        # Resurface derivation (step 2): prior_undecided is
+        # read back from the persisted triage report --
+        # below-pool IDs plus ranked-pool IDs with no
+        # accepted/ brief -- never hand-fed to tick 2.
+        persisted = parse_triage_report(
+            self.fake.read_store().get_object(
+                triage_report_key(DATE, RUN1)),
+            expected_date=DATE, expected_run_id=RUN1)
+        briefed = {key.rsplit("/", 1)[-1][:-len(".txt")]
+                   for key in self.fake.keys(
+                       "curated/%s/%s/accepted/" % (DATE, RUN1))}
+        prior_undecided = sorted(
+            set(persisted["not_selected_below_pool_ids"])
+            | (set(persisted["ranked_pool_ids"]) - briefed))
+        self.assertEqual(prior_undecided, [below_id])
 
         # Tick 2: the same feed re-ingests to the same IDs.
         report2 = self.ingest(TICK2, RUN2)
@@ -147,6 +210,9 @@ class GoldenMultiRunTestCase(unittest.TestCase):
         self.assertEqual(dedupe["already_curated_by_kind"], {
             "headline_reject": 1, "brief": 1, "body_reject": 0})
         self.assertEqual(dedupe["new_ids"], [below_id])
+        self.assertEqual(
+            sorted(set(prior_undecided) & set(ids)),
+            dedupe["new_ids"])
         self.assertEqual(dedupe["writes_attempted"], 0)
         self.assertTrue(dedupe["complete"])
 
@@ -159,7 +225,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             TICK2, RUN2, reject_ids=[], ranked_pool_ids=[],
             below_pool_ids=[below_id],
             already_curated_ids=dedupe["already_curated_ids"],
-            prior_undecided_ids=[below_id])
+            prior_undecided_ids=prior_undecided)
         self.assertEqual(triage2["outcome"], "success")
         self.assertEqual(triage2["completeness"], {
             "items_seen": 3, "headline_rejects": 0,
@@ -179,8 +245,74 @@ class GoldenMultiRunTestCase(unittest.TestCase):
         stamp = FIXTURE_PROVENANCE["google-news-basic.xml"]
         self.assertEqual(
             sorted(stamp),
-            ["capture_date", "capture_vantage", "source",
-             "terms_reading"])
+            ["capture_date", "capture_vantage", "kind",
+             "source", "terms_reading"])
+        validate_provenance_stamp("google-news-basic.xml", stamp)
+
+    def test_provenance_stamp_contents_validated(self):
+        # Data #382 nit 1: presence is not provenance. A
+        # captured stamp must carry a real date and honest
+        # vantage/terms; only synthetic may lack a date.
+        captured = {
+            "kind": "captured", "source": "example feed",
+            "capture_date": "2026-12-30",
+            "capture_vantage": "Actions runner",
+            "terms_reading": "paper use reading recorded",
+        }
+        validate_provenance_stamp("x.xml", captured)
+        bad = [
+            dict(captured, capture_date=None),
+            dict(captured, capture_date="30/12/2026"),
+            dict(captured, capture_date="2026-2-3"),
+            dict(captured, terms_reading="none relied on"),
+            dict(captured, capture_vantage="  "),
+            dict(captured, source=""),
+            dict(captured, kind="synthetic"),
+            dict(captured, kind="recorded"),
+            {k: v for k, v in captured.items() if k != "kind"},
+        ]
+        for stamp in bad:
+            with self.assertRaises(AssertionError, msg=repr(stamp)):
+                validate_provenance_stamp("x.xml", stamp)
+
+    def test_fake_transport_conditional_and_head_fidelity(self):
+        # Data #382 nit 3: a future create-only writer must
+        # not pass here while overwriting in R2.
+        transport = FakeR2Transport(TICK1)
+        url = "https://r2.example.test/bucket/key.txt"
+        status, headers, _ = transport(
+            "PUT", url, {"if-none-match": "*"}, b"one", 5)
+        self.assertEqual(status, 200)
+        etag = headers["ETag"]
+        status, _, _ = transport(
+            "PUT", url, {"if-none-match": "*"}, b"two", 5)
+        self.assertEqual(status, 412)
+        status, _, body = transport("GET", url, {}, None, 5)
+        self.assertEqual((status, body), (200, b"one"))
+        status, _, _ = transport(
+            "PUT", url, {"if-match": '"stale"'}, b"two", 5)
+        self.assertEqual(status, 412)
+        status, headers, _ = transport(
+            "PUT", url, {"if-match": etag}, b"two", 5)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(headers["ETag"], etag)
+        # HEAD: existence + metadata, no body; absent is 404.
+        status, headers, body = transport("HEAD", url, {}, None, 5)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertEqual(headers["Content-Length"], "3")
+        status, _, _ = transport(
+            "HEAD", "https://r2.example.test/bucket/absent", {},
+            None, 5)
+        self.assertEqual(status, 404)
+        # DELETE is S3-faithful 204 either way, but the
+        # outcome distinguishes real from no-op.
+        status, _, _ = transport("DELETE", url, {}, None, 5)
+        self.assertEqual(status, 204)
+        status, _, _ = transport("DELETE", url, {}, None, 5)
+        self.assertEqual(status, 204)
+        self.assertEqual(transport.delete_outcomes,
+                         [("key.txt", True), ("key.txt", False)])
 
     def test_fake_transport_records_no_headers(self):
         self.ingest(TICK1, RUN1)
