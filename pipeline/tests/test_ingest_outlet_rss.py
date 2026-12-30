@@ -2,11 +2,13 @@
 
 CNBC + Benzinga enabled Dec 26, 2026 shadow-first q30 tick-phase
 (Ben source-expansion ruling via Primary); MarketWatch / Nasdaq /
-Investing.com / Seeking Alpha stay registered DISABLED. Yahoo Finance and Zacks
-(also 6b in the plan) are deliberately NOT registered: Yahoo's feed
-is per-ticker and reported retired (404, Nov 2026), and no clear
+Investing.com / Seeking Alpha stay registered DISABLED. Yahoo Finance
+was registered DISABLED Dec 29, 2026 after Ben's directed recheck
+(feed-host robots disallow-all, terms bar automated collection,
+sampled bodies premium teasers -- see registry notes); Zacks
+(also 6b in the plan) is deliberately NOT registered: no clear
 public Zacks feed URL was found -- a guessed URL would be fake
-coverage. Both wait for the verification wave. Nothing polls
+coverage. Nothing polls
 them: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
@@ -65,6 +67,10 @@ EXPECTED = {
     "business-insider-all": (
         "business-insider", "feeds.businessinsider.com",
         "https://feeds.businessinsider.com/custom/all"),
+    "yahoo-finance-headline": (
+        "yahoo-finance", "feeds.finance.yahoo.com",
+        "https://feeds.finance.yahoo.com/rss/2.0/headline"
+        "?s=%5EGSPC&region=US&lang=en-US"),
 }
 
 
@@ -135,16 +141,25 @@ class OutletRegistryTestCase(unittest.TestCase):
             with self.assertRaises(RegistryError, msg=outlet_id):
                 validate_registry(bad)
 
-    def test_yahoo_and_zacks_not_registered(self):
-        # Plan 6b names them, but neither has a registrable feed
-        # yet (see module docstring). Pinning their absence keeps
-        # a guessed/dead URL from being added silently; adding
-        # either needs verified feed evidence in review.
+    def test_zacks_not_registered_yahoo_disabled(self):
+        # Plan 6b names Zacks, but it has no registrable feed
+        # yet (see module docstring); pinning its absence keeps
+        # a guessed/dead URL from being added silently. Yahoo
+        # registered DISABLED Dec 29, 2026 on the recheck
+        # record: enabling it without terms verification is
+        # rejected per-outlet above, and its q30 floor is
+        # pinned in registry validation.
         ids = [s["id"] for s in self.registry["sources"]]
         families = [s["family"] for s in self.registry["sources"]]
-        for absent in ("yahoo", "yahoo-finance", "zacks"):
-            self.assertNotIn(absent, families)
-            self.assertFalse(any(absent in i for i in ids), absent)
+        self.assertNotIn("zacks", families)
+        self.assertFalse(any("zacks" in i for i in ids))
+        yahoo = [s for s in self.registry["sources"]
+                 if s["family"] == "yahoo-finance"]
+        self.assertEqual(len(yahoo), 1)
+        self.assertFalse(yahoo[0]["enabled"])
+        self.assertEqual(yahoo[0]["terms_status"],
+                         "pending-verification")
+        self.assertEqual(yahoo[0]["poll_interval_minutes"], 30)
 
     def test_enabling_with_terms_verified_passes(self):
         ok = copy.deepcopy(self.registry)

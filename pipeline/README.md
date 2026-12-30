@@ -337,11 +337,16 @@ terms reading).
   category tags are not mapped to tickers at
   ingest — that is an enablement-review decision. MarketWatch
   MarketPulse/real-time-headlines are reported stale since mid-2025
-  and are deliberately not registered. Yahoo Finance and Zacks
-  (also plan 6b) are not registered either: Yahoo's per-ticker
-  feed exists, but its feed host's robots.txt disallows all
-  automated readers (verified firsthand Dec 28, 2026), and no
-  clear public Zacks feed URL was found. Tier 1 body-verification
+  and are deliberately not registered. Zacks (also plan 6b)
+  is not registered either: no clear public Zacks feed URL
+  was found. Yahoo Finance was registered DISABLED Dec 29,
+  2026 after Ben's directed recheck: its per-ticker feed
+  exists, but the feed host's robots.txt disallows all
+  automated readers (firsthand Dec 28 and Dec 29, 2026),
+  Yahoo's terms bar automated collection without express
+  prior permission, and two same-day bot-UA article fetches
+  extracted only ~640-char premium teasers — enablement
+  needs Ben's explicit ruling on that record. Tier 1 body-verification
   verdicts are recorded in `docs/tier1-body-verification.md`:
   Pipeline's slice (Yahoo, GDELT, FinancialJuice — all no) and
   QA's slice (Dec 29, 2026: Business Insider feed full-text
@@ -351,7 +356,8 @@ terms reading).
   existing contact-bearing route, Fool body yes/discovery
   no, Zacks/IBD/CNN/Forbes no, company IR per-issuer
   conditional only), each with evidence and revisit
-  conditions; apart from Business Insider none is
+  conditions; apart from Business Insider (shadow) and
+  Yahoo Finance (registered disabled, above) none is
   registered, and guard tests pin that absence. Seeking Alpha's feed notice
   limits use to personal, non-commercial use; verification may
   honestly end in skipping it.

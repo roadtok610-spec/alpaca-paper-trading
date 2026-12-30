@@ -50,6 +50,16 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
         self.assertIn("`User-agent: *` / `Disallow: /`", self.note)
         self.assertIn("No feed fetch was made", self.note)
 
+    def test_yahoo_recheck_registered_disabled_only(self):
+        # Dec 29, 2026 recheck: verdict stands, registration is
+        # disabled-only, enablement is Ben's explicit ruling.
+        self.assertIn("Recheck Dec 29, 2026", self.note)
+        self.assertIn("ts 1798563559.404739", self.note)
+        self.assertIn("`yahoo-finance-headline` registered DISABLED",
+                      self.note)
+        self.assertIn("teaser", self.note)
+        self.assertIn("Ben's explicit ruling", self.note)
+
     def test_gdelt_verdict_metadata_only_and_throttled(self):
         self.assertIn("GDELT DOC 2.0 API — NO", self.note)
         self.assertIn("HTTP 429", self.note)
@@ -77,7 +87,7 @@ class Tier1BodyVerificationTestCase(unittest.TestCase):
             registry = json.load(fh)
         for source in registry["sources"]:
             haystack = self._haystack(source)
-            for banned in ("yahoo", "gdelt", "financialjuice"):
+            for banned in ("gdelt", "financialjuice"):
                 self.assertNotIn(
                     banned, haystack.lower(),
                     "%s leaked into registry source %s; supersede "

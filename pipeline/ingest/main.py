@@ -59,14 +59,20 @@ from .shadow import evaluate_shadow_guard
 class _FixtureTransport(Transport):
     """Serve one local RSS file for every fetch (local dev only).
 
-    EDGAR (sec.gov) fetches get a minimal empty Atom feed and
-    Alpaca News (data.alpaca.markets) and Finnhub (finnhub.io)
-fetches an empty news page
-    instead: the fixture file is RSS, and serving it to the Atom
-    or JSON parser would fail the local dry run for a reason that
-    says nothing about the code under test. Zero EDGAR/Alpaca
-    records locally is the honest fixture result; the workflow
-    never passes --fixture.
+    EDGAR (sec.gov) and outlet-Atom (Business Insider,
+    feeds.businessinsider.com) fetches get a minimal empty Atom
+    feed and Alpaca News (data.alpaca.markets) and Finnhub
+    (finnhub.io) fetches an empty news page instead: the fixture
+    file is RSS, and serving it to the Atom or JSON parser would
+    fail the local dry run for a reason that says nothing about
+    the code under test. (Business Insider is q30 phase-offset
+    15, so without this the CLI fixture tests passed on :00/:30
+    ticks and failed on :15/:45 ticks -- CI run 52635004194,
+    Dec 29, 2026.) Zero EDGAR/Alpaca/Business Insider records
+    locally is the honest fixture result; the workflow never
+    passes --fixture. A test pins that every enabled source
+    kind gets a parseable fixture shape, so a new enabled
+    Atom/JSON host fails there first, not by tick luck.
     """
 
     EMPTY_ATOM = (b'<?xml version="1.0" encoding="UTF-8"?>'
@@ -82,7 +88,8 @@ fetches an empty news page
 
     def get(self, url, headers, timeout):
         self.calls.append(url)
-        if "://www.sec.gov/" in url:
+        if "://www.sec.gov/" in url \
+                or "://feeds.businessinsider.com/" in url:
             return 200, {}, self.EMPTY_ATOM
         if "://data.alpaca.markets/" in url:
             return 200, {}, self.EMPTY_ALPACA_NEWS
