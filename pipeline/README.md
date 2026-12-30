@@ -310,6 +310,19 @@ terms reading).
   include Finnhub records until storing them is explicitly
   accepted. Fixture synthetic in the swagger sample shape;
   first shadow tick is the live count proof.
+- Federal Reserve press releases **enabled Dec 29, 2026
+  shadow-first at q15** (`federal-reserve-press-releases`,
+  Ben assigned it to Primary; noon Dec 30 shadow-source
+  target). All-releases RSS (`feeds/press_all.xml`, 20 items
+  spanning weeks at probe, ~1/day): description repeats the
+  title, so no body is stamped and bodies land via the
+  scraper; article pages are server-rendered with no paywall,
+  `robots.txt` 404s (no restrictions), and Board releases are
+  US government work (public domain). q15 rather than q30
+  tick-phase because FOMC statement latency is the value;
+  validation pins the q15 floor. Scheduled ticks are dry-run,
+  writes Ben-gated, and no write dispatch may include Federal
+  Reserve records until storing them is explicitly accepted.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15**,

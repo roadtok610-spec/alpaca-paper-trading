@@ -267,7 +267,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                           "benzinga-top-stories",
                           "nasdaq-stocks",
                           "business-insider-all",
-                          "finnhub-general"])
+                          "finnhub-general",
+                          "federal-reserve-press-releases"])
 
     def test_readme_links_the_note_and_numbers(self):
         with open(README_PATH, encoding="utf-8") as fh:

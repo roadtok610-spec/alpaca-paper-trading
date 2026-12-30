@@ -322,6 +322,22 @@
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
       "terms_status": "pending-verification"
+    },
+    {
+      "enabled": true,
+      "family": "federal-reserve",
+      "feed_url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "host": "www.federalreserve.gov",
+      "id": "federal-reserve-press-releases",
+      "kind": "rss",
+      "max_concurrent": 1,
+      "notes": "Enabled Dec 29, 2026 shadow-first q15 (Ben assigned Federal Reserve press releases to Primary Dec 29, 2026, noon Dec 30 shadow-source target; Data sole review). Firsthand probe Dec 29, 2026 with the ingest bot UA: press_all.xml answered 200 RSS 2.0, 20 items spanning Nov 12 to Dec 29, 2026 (newest 19:00 GMT same day), each item title/link/guid (guid = article URL), description repeating the title verbatim (no summary, no body in feed -- body_source stamps nothing and bodies land via the scraper), category present but not mapped at ingest, pubDate in GMT. www.federalreserve.gov/robots.txt answered 404 (no robots restrictions); a same-day article fetched 200 server-rendered, no paywall or premium tier. Terms: Board press releases are US government work (public domain); no redistribution concern for this personal paper project, revisit only if a real-money move changes the use. All-releases feed chosen over category subfeeds so monetary-policy statements and bank-naming enforcement/regulatory actions land in one source; volume is low (~1/day in the probed window) and headline triage carries the load. q15, not q30 tick-phase like the other outlets: FOMC statement latency is the value (a 14:00 ET statement should land in the next tick, not up to 30 minutes later), the feed is ~15KB, and the 20-item window spans weeks so rollover loss at q15 is nil; validation pins the q15 floor so a config edit cannot poll faster. Scheduled ticks are dry-run; Phase 4/recurring writes stay Ben-gated, and no write dispatch may include Federal Reserve records until Ben explicitly accepts storing them (same explicit-acceptance shape as Google/Alpaca/outlet records). Statistical-only: a quiet feed means volume looked normal, not that nothing was missed.",
+      "outlet_name": "Federal Reserve",
+      "outlet_url": "https://www.federalreserve.gov/newsevents/pressreleases.htm",
+      "poll_interval_minutes": 15,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "statistical-only",
+      "terms_status": "verified"
     }
   ],
   "version": "registry/v1"

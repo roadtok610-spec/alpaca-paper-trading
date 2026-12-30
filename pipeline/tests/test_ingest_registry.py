@@ -31,7 +31,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_default_registry_loads(self):
         registry = load_registry()
         self.assertEqual(registry["version"], REGISTRY_VERSION)
-        self.assertEqual(len(registry["sources"]), 19)
+        self.assertEqual(len(registry["sources"]), 20)
 
     def test_default_registry_path_exists(self):
         self.assertTrue(os.path.exists(DEFAULT_REGISTRY_PATH))
@@ -60,7 +60,8 @@ class LoadRegistryTestCase(unittest.TestCase):
                           "benzinga-top-stories",
                           "nasdaq-stocks",
                           "business-insider-all",
-                          "finnhub-general"])
+                          "finnhub-general",
+                          "federal-reserve-press-releases"])
         self.assertEqual(enabled[0]["family"], "google-news")
         self.assertEqual(enabled[0]["query"], "earnings guidance")
 

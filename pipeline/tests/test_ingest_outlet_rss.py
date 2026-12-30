@@ -1,8 +1,11 @@
 """Tests for outlet RSS (plan Phases 6a/6b, protocol 1-3).
 
 CNBC + Benzinga enabled Dec 26, 2026 shadow-first q30 tick-phase
-(Ben source-expansion ruling via Primary); MarketWatch / Nasdaq /
-Investing.com / Seeking Alpha stay registered DISABLED. Yahoo Finance
+(Ben source-expansion ruling via Primary); MarketWatch /
+Investing.com / Seeking Alpha stay registered DISABLED. Federal
+Reserve press releases enabled Dec 29, 2026 shadow-first q15 (Ben
+assigned it to Primary; FOMC latency, public domain, no robots
+restrictions -- see registry notes). Yahoo Finance
 was registered DISABLED Dec 29, 2026 after Ben's directed recheck
 (feed-host robots disallow-all, terms bar automated collection,
 sampled bodies premium teasers -- see registry notes); Zacks
@@ -71,6 +74,9 @@ EXPECTED = {
         "yahoo-finance", "feeds.finance.yahoo.com",
         "https://feeds.finance.yahoo.com/rss/2.0/headline"
         "?s=%5EGSPC&region=US&lang=en-US"),
+    "federal-reserve-press-releases": (
+        "federal-reserve", "www.federalreserve.gov",
+        "https://www.federalreserve.gov/feeds/press_all.xml"),
 }
 
 
@@ -93,9 +99,17 @@ class OutletRegistryTestCase(unittest.TestCase):
             live = source["id"] in ("cnbc-finance",
                                     "benzinga-top-stories",
                                     "nasdaq-stocks",
-                                    "business-insider-all")
+                                    "business-insider-all",
+                                    "federal-reserve-press-releases")
             self.assertEqual(source["enabled"], live, source["id"])
-            if live:
+            if live and source["id"] == \
+                    "federal-reserve-press-releases":
+                # q15, not tick-phase: FOMC statement latency
+                # is the value; polls every tick like the
+                # other q15 sources.
+                self.assertEqual(source["poll_interval_minutes"], 15)
+                self.assertNotIn("cadence_mode", source)
+            elif live:
                 self.assertEqual(source["poll_interval_minutes"], 30)
                 self.assertEqual(source["cadence_mode"],
                                  "tick-phase")
@@ -126,7 +140,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "benzinga-top-stories",
                           "nasdaq-stocks",
                           "business-insider-all",
-                          "finnhub-general"])
+                          "finnhub-general",
+                          "federal-reserve-press-releases"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -221,7 +236,9 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     ("benzinga-top-stories", 15),
                                     ("marketwatch-top-stories", 30),
                                     ("nasdaq-stocks", 15),
-                                    ("business-insider-all", 15)):
+                                    ("business-insider-all", 15),
+                                    ("federal-reserve-press-releases",
+                                     10)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
@@ -428,6 +445,87 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["manifest"]["sources"][0]["family"],
             "business-insider")
+
+
+# Synthetic RSS in the live-probed Federal Reserve shape
+# (Dec 29, 2026: BOM, CDATA title/link/guid/description,
+# description repeating the title, category, GMT pubDate;
+# content invented, never captured).
+FED_RSS = b"""\xef\xbb\xbf<?xml version="1.0" encoding="utf-8" ?>
+<rss version="2.0">
+    <channel>
+        <title>FRB: Press Release - All Releases</title>
+        <link><![CDATA[https://www.federalreserve.gov/feeds/feeds.htm]]></link>
+        <description><![CDATA[All recent press releases]]></description>
+        <language>en</language>
+        <item>
+            <title>Federal Reserve issues FOMC statement</title>
+            <link><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/monetary20261229a.htm]]></link>
+            <guid><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/monetary20261229a.htm]]></guid>
+            <description><![CDATA[Federal Reserve issues FOMC statement]]></description>
+            <category>Monetary Policy</category>
+            <pubDate><![CDATA[Tue, 29 Dec 2026 19:00:00 GMT]]></pubDate>
+        </item>
+        <item>
+            <title>Board issues enforcement action with Example Bank</title>
+            <link><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/enforcement20261229a.htm]]></link>
+            <guid><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/enforcement20261229a.htm]]></guid>
+            <description><![CDATA[Board issues enforcement action with Example Bank]]></description>
+            <category>Enforcement Actions</category>
+            <pubDate><![CDATA[Tue, 29 Dec 2026 16:00:00 GMT]]></pubDate>
+        </item>
+        <item>
+            <title>No link release</title>
+            <guid><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/other20261229a.htm]]></guid>
+        </item>
+    </channel>
+</rss>"""
+
+
+class FederalReserveParseTestCase(unittest.TestCase):
+    def test_probed_shape_parses_no_body_claim(self):
+        result = parse_rss(FED_RSS, "federal-reserve")
+        self.assertEqual(len(result.records), 2)
+        first = result.records[0]
+        self.assertEqual(first.title,
+                         "Federal Reserve issues FOMC statement")
+        self.assertEqual(first.source_native_id, first.link)
+        self.assertEqual(first.pub_date_raw,
+                         "Tue, 29 Dec 2026 19:00:00 GMT")
+        # Description repeats the title: no summary, no body
+        # in the feed, so nothing is stamped and triage
+        # scrapes the article like any other outlet.
+        self.assertEqual(first.description, first.title)
+        self.assertEqual(first.body_source, "")
+        self.assertEqual(first.source_name, "")
+        # Missing link is a counted terminal failure.
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.failures[0]["field"], "link")
+        self.assertTrue(result.failures[0]["terminal"])
+
+    def test_run_dispatches_federal_reserve_dry_run(self):
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = \
+                source["id"] == "federal-reserve-press-releases"
+        validate_registry(registry)
+        transport = _FixtureTransport(FED_RSS)
+        report = run_ingest(
+            registry=registry, transport=transport,
+            now=datetime(2026, 12, 29, 19, 15,
+                         tzinfo=timezone.utc),
+            sleep=lambda _s: None)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["writes_attempted"], 0)
+        self.assertEqual(report["sources"][0]["source"],
+                         "federal-reserve-press-releases")
+        self.assertEqual(report["sources"][0]["records"], 2)
+        self.assertEqual(
+            transport.urls,
+            [EXPECTED["federal-reserve-press-releases"][2]])
+        self.assertEqual(
+            report["manifest"]["sources"][0]["family"],
+            "federal-reserve")
 
 
 if __name__ == "__main__":
