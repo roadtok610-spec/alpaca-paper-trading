@@ -396,26 +396,36 @@ terms reading).
   money. Scheduled ticks are dry-run, writes Ben-gated, and no
   write dispatch may include TheStreet records until storing
   them is explicitly accepted.
-- BBC Business and AP News **not registered Dec 30, 2026**
-  (QA verdict retry, Primary assignment #pipeline
-  ts 1798632491.535919; Ben bonus-source assignment via
-  Primary Dec 29). BBC: the official Business RSS
+- BBC Business **registered DISABLED Dec 30, 2026**
+  (`bbc-business`; Ben ruling option (a) via Primary
+  #pipeline ts 1798644500.087259 -- the paper/non-commercial
+  reading covers BBC like Business Insider, flag again
+  before any real-money move; Primary queue
+  ts 1798646867.638079). The terms ruling landed, the
+  firsthand probe has not: the official Business RSS
   (`feeds.bbci.co.uk/news/business/rss.xml`) is reported
   live by independent Dec 2026 feed checks (~54 items),
-  but QA could not verify feed shape, body access, or
-  paywall firsthand -- every BBC URL (feed, robots,
-  terms, homepage) was refused by the probe browser's
-  own policy before loading, which is non-evidence
-  about the BBC, not a BBC block. BBC `robots.txt`/terms
-  as reported in search-index mirrors go further than
-  a generic scraping bar: no scraping/systematic
-  extraction, no AI/RAG/agentic use, no summaries, no
-  business use without permission -- squarely the use
-  this pipeline would make of it. Registering BBC
-  therefore needs an explicit Ben terms ruling (the
-  Business Insider pattern) plus a firsthand feed/body
-  probe from a permitted route; until then it stays
-  unregistered and nothing polls it. AP: no working
+  but neither QA's probe browser (every BBC URL refused by
+  its own policy, #384) nor Pipeline's permitted browser
+  route (`destination_unavailable` for the feed and the
+  terms page, Dec 30) could load a BBC URL -- non-evidence
+  about the BBC, not a BBC block, and no fetch was made
+  through any other route. Feed shape, robots on
+  `feeds.bbci.co.uk` and on the article host, body
+  access/paywall, and the terms text are therefore all
+  unverified firsthand; search-index mirrors report BBC
+  `robots.txt`/terms barring scraping/systematic
+  extraction, AI/RAG/agentic use, summaries, and business
+  use without permission, and Ben's ruling is the recorded
+  reading for this paper project, not a claim the terms
+  say so. Nothing polls it: the shadow flip needs one
+  reviewed PR carrying the firsthand feed/robots/body
+  evidence, `terms_status` verified only on that record,
+  tick-phase cadence set at the flip (q30 floor pinned
+  now), and Ben's storage acceptance before any write
+  dispatch may include BBC records. AP News **not
+  registered Dec 30, 2026** (QA verdict retry, Primary
+  assignment #pipeline ts 1798632491.535919). AP: no working
   official feed -- `apnews.com/robots.txt` (read
   firsthand Dec 30) disallows `/*.rss` for `*` and
   disallows `/` for 14 named AI crawlers, and
