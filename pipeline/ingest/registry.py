@@ -105,6 +105,20 @@ def validate_registry(data):
             raise RegistryError(
                 "source %r has unknown reconciliation class %r"
                 % (entry["id"], entry["reconciliation"]))
+        # Storage acceptance is Ben's explicit ruling, recorded
+        # machine-readably (Dec 30, 2026): storage_accepted=true
+        # only where a ruling covers the source (Dec 29, 2026
+        # ruling, #pipeline ts 1798580652.779559). Absent means
+        # NOT accepted (fail-closed default in storage_accepted()
+        # below), so a newly registered source can shadow in
+        # dry-run but can never ride a write dispatch on a note
+        # nobody read. A non-bool (the string "true", 1) must
+        # never validate as acceptance.
+        if "storage_accepted" in entry and not isinstance(
+                entry["storage_accepted"], bool):
+            raise RegistryError(
+                "source %r storage_accepted must be a bool, got %r"
+                % (entry["id"], entry["storage_accepted"]))
         # Cadence is enforced from this field (cadence.py), so a
         # non-positive, non-numeric, or non-finite interval must
         # never validate: NaN compares False against the tick, so
@@ -539,6 +553,17 @@ def load_registry(path=None):
 def enabled_sources(registry):
     """Sources with enabled=true, in registry order."""
     return [s for s in registry["sources"] if s.get("enabled")]
+
+
+def storage_accepted(entry):
+    """True only on explicit storage_accepted=true.
+
+    Fail-closed: a missing flag, or any value validation would
+    have rejected, reads as not accepted. Acceptance is Ben's
+    ruling recorded in the registry, never inferred from
+    enablement, terms_status, or note prose.
+    """
+    return entry.get("storage_accepted") is True
 
 
 def feed_url(entry, *, page_token=None, start=None):
