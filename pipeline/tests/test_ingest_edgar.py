@@ -82,7 +82,8 @@ class EdgarRegistryTestCase(unittest.TestCase):
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",
-                          "oilprice-main"])
+                          "oilprice-main",
+                          "thestreet-full"])
 
     def test_edgar_feed_url(self):
         # Exact URLs pinned (Data packet nit: pin the EDGAR URL
@@ -331,9 +332,12 @@ class EdgarRunDispatchTestCase(unittest.TestCase):
         # Google + EDGAR x2 + Alpaca News (q15 shadow) +
         # CNBC/Benzinga (q30 tick-phase, NOW is in-window) +
         # Finnhub general (q15 shadow Dec 29, 2026) + Federal
-        # Reserve press releases (q15 shadow Dec 29, 2026);
+        # Reserve press releases (q15 shadow Dec 29, 2026) +
+        # TheStreet (q30 tick-phase offset 0 shadow Dec 30,
+        # 2026, in-window at NOW; Business Insider/OilPrice
+        # offset 15 are out of window);
         # fixture RSS serves the outlets too).
-        self.assertEqual(len(transport.urls), 8)
+        self.assertEqual(len(transport.urls), 9)
         self.assertEqual(len(sleeps), 1)
         self.assertGreater(sleeps[0], 14)
         self.assertLessEqual(sleeps[0], 15)

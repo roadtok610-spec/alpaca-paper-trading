@@ -57,7 +57,8 @@ class FmpDesignNoteTestCase(unittest.TestCase):
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",
-                          "oilprice-main"])
+                          "oilprice-main",
+                          "thestreet-full"])
 
 
 if __name__ == "__main__":
