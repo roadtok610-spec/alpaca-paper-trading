@@ -17,14 +17,17 @@ was registered DISABLED Dec 29, 2026 after Ben's directed recheck
 sampled bodies premium teasers -- see registry notes); Zacks
 (also 6b in the plan) is deliberately NOT registered: no clear
 public Zacks feed URL was found -- a guessed URL would be fake
-coverage. Nothing polls
-CNBC Top News enabled Dec 30, 2026 shadow-first q30
+coverage. CNBC Top News enabled Dec 30, 2026 shadow-first q30
 tick-phase offset 15 (Ben-queued feed check via Data:
 cnbc-finance is a slow curated section feed, Top News churns,
 Business News is slow curated too and stays unregistered;
 storage not covered by Ben's Dec 29 ruling, shadow-only).
-Nothing polls
-them: enabling requires terms/host-tolerance verification recorded as
+BBC Business registered DISABLED Dec 30, 2026 (Ben option (a)
+terms ruling via Primary; the firsthand feed/body probe is
+still owed -- both QA's and Pipeline's permitted probe routes
+refused BBC URLs, non-evidence about the BBC -- so nothing
+polls it until the flip PR lands that evidence). Nothing polls
+the disabled outlets: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
 never captured live. Each outlet is its own family so record_id is
@@ -101,6 +104,9 @@ EXPECTED = {
     "cnbc-top-news": (
         "cnbc", "www.cnbc.com",
         "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+    "bbc-business": (
+        "bbc", "feeds.bbci.co.uk",
+        "https://feeds.bbci.co.uk/news/business/rss.xml"),
 }
 
 
@@ -220,6 +226,30 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertIn("STORAGE NOT COVERED", top["notes"])
         self.assertIn("1798581128.078689", top["notes"])
 
+    def test_bbc_business_registered_disabled_pending_probe(self):
+        # Ben option (a) via Primary (#pipeline
+        # ts 1798644500.087259): paper/non-commercial reading
+        # covers BBC like Business Insider, shadow-first once
+        # a permitted route verifies feed/body firsthand.
+        # Neither QA's nor Pipeline's probe route could load
+        # a BBC URL (non-evidence about the BBC), so this
+        # slice registers it DISABLED with the probe still
+        # owed; enabling without terms verification is
+        # rejected per-outlet below, q30 floor pinned in
+        # registry validation.
+        by_id = {s["id"]: s for s in self.outlets}
+        bbc = by_id["bbc-business"]
+        self.assertFalse(bbc["enabled"])
+        self.assertEqual(bbc["terms_status"],
+                         "pending-verification")
+        self.assertEqual(bbc["poll_interval_minutes"], 30)
+        self.assertNotIn("cadence_mode", bbc)
+        self.assertIn("1798644500.087259", bbc["notes"])
+        self.assertIn("UNVERIFIED", bbc["notes"])
+        self.assertNotIn(
+            "bbc-business",
+            [s["id"] for s in enabled_sources(self.registry)])
+
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
         # no polling. Checked per-outlet so a family accidentally
@@ -319,7 +349,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     ("oilprice-main", 15),
                                     ("thestreet-full", 15),
                                     ("zero-hedge-feed", 15),
-                                    ("cnbc-top-news", 15)):
+                                    ("cnbc-top-news", 15),
+                                    ("bbc-business", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:

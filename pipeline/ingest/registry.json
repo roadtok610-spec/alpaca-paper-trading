@@ -410,6 +410,22 @@
       "rate_limit_per_minute": 4,
       "reconciliation": "statistical-only",
       "terms_status": "verified"
+    },
+    {
+      "enabled": false,
+      "family": "bbc",
+      "feed_url": "https://feeds.bbci.co.uk/news/business/rss.xml",
+      "host": "feeds.bbci.co.uk",
+      "id": "bbc-business",
+      "kind": "rss",
+      "max_concurrent": 1,
+      "notes": "Registered DISABLED Dec 30, 2026 (Ben ruling option (a) via Primary #pipeline ts 1798644500.087259: the paper/non-commercial reading covers BBC like Business Insider, register BBC Business shadow-first once a permitted route verifies feed/body firsthand, flag again before any real-money move; Primary queue ts 1798646867.638079). NOT enabled in this slice: the firsthand probe is still owed. QA's probe browser refused every BBC URL by its own policy (README Dec 30, 2026, #384 -- non-evidence about the BBC, not a BBC block), and Pipeline's permitted browser route likewise returned destination_unavailable for both this feed URL and https://www.bbc.co.uk/terms on Dec 30, 2026, so feed shape, robots on the feed host feeds.bbci.co.uk and on the article host (named separately -- one proves nothing about the other), body access/paywall, and the terms text are all UNVERIFIED firsthand here, and no BBC fetch was made through any other route. Secondary evidence only: independent Dec 2026 feed checks report the official Business RSS live (~54 items in a Dec 12, 2026 check; latest entry Dec 23 in a Dec 23, 2026 check), and search-index mirrors of BBC robots/terms report no scraping/systematic extraction, no AI/RAG/agentic use, no summaries, and no business use without permission -- Ben's option (a) ruling is the recorded reading that this personal paper project fits, not a claim the terms say so, and it does not waive the probe. The enablement flip needs, in one reviewed PR: a firsthand feed fetch (item count, freshness, description depth, guid shape), robots for feeds.bbci.co.uk and the article host, a sampled same-day article body check (full text vs teaser/paywall), the terms read firsthand or labelled as not, terms_status flipped to verified only on that record, cadence_mode tick-phase with its offset set at the flip (q30 floor pinned in registry validation now), and Ben's explicit storage acceptance before any write dispatch may include BBC records. Shadow-first when it flips: scheduled ticks are dry-run, writes stay Ben-gated. Statistical-only: a quiet feed means volume looked normal, not that nothing was missed.",
+      "outlet_name": "BBC News",
+      "outlet_url": "https://www.bbc.com/news/business",
+      "poll_interval_minutes": 30,
+      "rate_limit_per_minute": 4,
+      "reconciliation": "statistical-only",
+      "terms_status": "pending-verification"
     }
   ],
   "version": "registry/v1"
