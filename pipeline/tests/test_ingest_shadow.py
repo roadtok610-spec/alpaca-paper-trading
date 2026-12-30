@@ -152,6 +152,17 @@ class ScheduledCliTestCase(unittest.TestCase):
         with open(report_path, encoding="utf-8") as fh:
             return code, json.load(fh)
 
+    def _assert_cli_ok(self, code, report):
+        # Surface the report's outcome/reason in the failure
+        # message: a bare "1 != 0" from a full-registry CLI run
+        # is not diagnosable from CI alone (QA note on PR #368,
+        # Dec 29, 2026).
+        self.assertEqual(
+            code, 0,
+            "CLI exit %r: outcome=%r reason=%r detail=%r" % (
+                code, report.get("outcome"), report.get("reason"),
+                report.get("detail")))
+
     def test_guard_exit_report(self):
         code, report = self._run_cli([
             "--event-name", "schedule",
@@ -192,7 +203,7 @@ class ScheduledCliTestCase(unittest.TestCase):
                 "--shadow-not-before-utc", "00:00",
                 "--mode", "write",
                 "--fixture", fixture])
-        self.assertEqual(code, 0)
+        self._assert_cli_ok(code, report)
         self.assertEqual(report["mode"], "dry-run")
         self.assertEqual(report["writes_attempted"], 0)
         self.assertTrue(report["fetch_attempted"])
@@ -216,9 +227,54 @@ class ScheduledCliTestCase(unittest.TestCase):
                  "FINNHUB_API_KEY": "test-key"}), \
                 mock.patch("time.sleep", lambda _s: None):
             code, report = self._run_cli(["--fixture", fixture])
-        self.assertEqual(code, 0)
+        self._assert_cli_ok(code, report)
         self.assertTrue(report["fetch_attempted"])
         self.assertEqual(report["writes_attempted"], 0)
+
+
+class FixtureTransportShapeTestCase(unittest.TestCase):
+    """Every enabled source gets a fixture body its parser can
+    read, at any tick.
+
+    Regression pin for PR #368 CI (Dec 29, 2026): Business
+    Insider (Atom, q30 phase-offset 15) was enabled Dec 29 but
+    the fixture transport served it the Google News RSS fixture,
+    so the full-registry CLI tests above passed on :00/:30
+    ticks and failed with feed_parse_error on :15/:45 ticks.
+    This check is tick-independent: enabling a source whose
+    host/kind the fixture transport does not shape correctly
+    fails here immediately.
+    """
+
+    def test_enabled_sources_get_parseable_fixture_shape(self):
+        import json
+        import xml.etree.ElementTree as ET
+
+        from pipeline.ingest.main import _FixtureTransport
+        from pipeline.ingest.registry import (
+            enabled_sources, load_registry)
+
+        fixture = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "fixtures",
+            "google-news-basic.xml")
+        transport = _FixtureTransport(fixture)
+        for entry in enabled_sources(load_registry()):
+            url = "https://%s/" % entry["host"]
+            status, _headers, body = transport.get(url, {}, 5)
+            self.assertEqual(status, 200, entry["id"])
+            kind = entry["kind"]
+            if kind.endswith("-json"):
+                json.loads(body.decode("utf-8"))
+            else:
+                root = ET.fromstring(body)
+                local = root.tag.rsplit("}", 1)[-1]
+                expected = "feed" if kind == "atom" else "rss"
+                self.assertEqual(
+                    local, expected,
+                    "%s (kind %r, host %r): fixture root %r, "
+                    "expected %r -- teach _FixtureTransport this "
+                    "host" % (entry["id"], kind, entry["host"],
+                              local, expected))
 
 
 if __name__ == "__main__":
