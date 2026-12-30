@@ -21,12 +21,15 @@ This module is the dormant pure core only. Nothing here fetches,
 nothing is wired into run.py, and the registry entry stays
 DISABLED until an Actions-IP smoke proves HTML extraction
 (Data review bar, #pipeline ts 1798620361.085659). The envelope
-locator below accepts the cited alias key with a story list
-directly or under a stream/items/stories/news container, because
-the exact container nesting is not in the cited shape; the smoke
-must pin the real nesting and narrow this locator before any
-enablement. A shape break raises FeedParseError, never silent
-zero records.
+locator below accepts only the cited alias envelope, with the
+story list directly under the alias or under a
+stream/items/stories/news container, because the exact container
+nesting is not in the cited shape; the smoke must pin the real
+nesting and narrow this locator further before any enablement.
+A bare top-level list is not the cited shape and raises, as does
+a present-but-non-string cursor (null means no next page) --
+neither is silently reinterpreted. A shape break raises
+FeedParseError, never silent zero records.
 
 Filtering is fail-closed before any body fetch: only type=Story
 with isPremiumNews exactly False and isHosted exactly False
@@ -34,7 +37,16 @@ becomes a record. Premium, hosted, outlink, and video items --
 and any item whose type or flags are missing or non-boolean, so
 their status is unknown -- are counted in ``filtered`` by reason
 and never reach a body fetch. Duplicate uuids within one page
-keep the first occurrence and count the rest.
+keep the first occurrence and count the rest. canonicalUrl is
+validated in the pure core too: only an https URL on yahoo.com
+or a *.yahoo.com host, with no embedded credentials, becomes a
+record link; anything else (http, off-host, lookalike host,
+credentialed) is counted ``invalid_canonical_url`` and filtered,
+so wiring can never be handed an arbitrary fetch target by a
+mislabelled story. That closes the scheme/host half of Data's
+#379 nit (2) before wiring exists; the robots-check of the
+canonical host remains a fetch-time wiring duty, since nothing
+here fetches.
 
 Body depth is stamped honestly. The list summary/description is
 summary-depth (body_source=yahoo-nexus-summary, deliberately not
@@ -47,6 +59,7 @@ yahoo-summary-only, so briefs never mistake a shell for a body.
 """
 import json
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 
 from .rss import FeedParseError, RawObservation
@@ -66,7 +79,8 @@ class YahooParseResult:
     failures: list = field(default_factory=list)
     # Items deliberately filtered before record creation, counted
     # by reason (premium/hosted/outlink/video/unknown_type/
-    # unknown_flags/duplicate_uuid), never silent.
+    # unknown_flags/duplicate_uuid/invalid_canonical_url),
+    # never silent.
     filtered: dict = field(default_factory=dict)
     next_cursor: str = ""
 
@@ -145,8 +159,6 @@ def _locate_stories(data):
     form -- a renamed alias or container must surface as a parse
     failure at smoke time, not as an empty tick.
     """
-    if isinstance(data, list):
-        return data, ""
     if not isinstance(data, dict):
         raise FeedParseError(
             "response is not a nexus envelope (type: %s)"
@@ -169,7 +181,14 @@ def _locate_stories(data):
     cursor = ""
     if isinstance(node, dict):
         for key in _CURSOR_KEYS:
-            cursor = _text(node.get(key))
+            if key not in node or node[key] is None:
+                continue
+            if not isinstance(node[key], str):
+                raise FeedParseError(
+                    "nexus cursor %r is not a string (type: %s); "
+                    "pin the cursor type at smoke, do not drop "
+                    "it silently" % (key, type(node[key]).__name__))
+            cursor = node[key].strip()
             if cursor:
                 break
         for key in _CONTAINER_KEYS:
@@ -180,6 +199,28 @@ def _locate_stories(data):
     if isinstance(node, list):
         return node, cursor
     raise FeedParseError("nexus alias value is not a list/object")
+
+
+def _valid_canonical_url(link):
+    """True only for https on yahoo.com / *.yahoo.com, no creds.
+
+    A Story with isHosted exactly False claims a Yahoo-hosted
+    article, so its canonicalUrl must be one. Off-host or
+    non-https links are a mislabelled item, not a fetch target
+    wiring should ever follow.
+    """
+    if not link or any(ch.isspace() for ch in link):
+        return False
+    try:
+        parsed = urlparse(link)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username \
+            or parsed.password or port not in (None, 443):
+        return False
+    return host == "yahoo.com" or host.endswith(".yahoo.com")
 
 
 def parse_yahoo_nexus_news(body_bytes):
@@ -243,6 +284,9 @@ def parse_yahoo_nexus_news(body_bytes):
                 })
                 break
         else:
+            if not _valid_canonical_url(link):
+                result._filter("invalid_canonical_url")
+                continue
             if uuid in seen_uuids:
                 result._filter("duplicate_uuid")
                 continue
