@@ -31,10 +31,12 @@ storage class only.
     `fail_next_puts_auth(n)`, `set_kill_switch_unreadable()` for
     rehearsing cap-hit, auth-outage, and kill-switch drills.
 - `tests/test_mock_r2.py` — offline unittest suite for the mock.
-- `tests/e2e_harness.py` + `tests/test_e2e_golden.py` — hermetic
-  E2E steps 1–2 (Data report #ops ts 1798613232.484769, QA
-  additions ts 1798613802.957419; step 2 closes Data's three
-  #382 nits): one stateful fake R2 transport backs the real
+- `tests/e2e_harness.py` + `tests/test_e2e_golden.py` +
+  `tests/test_e2e_fault_injection.py` — hermetic E2E steps 1–3
+  (Data report #ops ts 1798613232.484769, QA additions
+  ts 1798613802.957419; step 2 closes Data's three #382 nits,
+  step 3 the fault-injection set closing Data's two #386 nits
+  first): one stateful fake R2 transport backs the real
   writer/store paths so a scenario runs sequential ticks over
   shared state (ingest → triage → decide via the real close
   dispatch → re-ingest → dedupe, already_curated > 0, exact-cover
@@ -44,12 +46,26 @@ storage class only.
   fixture needs a provenance stamp in the harness whose contents
   validate (kind / source / capture date / vantage / terms
   reading; only an explicitly synthetic stamp may lack a capture
-  date); no article-body fixture is captured or replayed until
-  Ben rules, and feed-payload fixtures need their per-source
-  terms check before capture. The fake honours conditional PUT
-  (412, object untouched), HEAD, and records delete outcomes.
-  Fault injection, per-source recorded-shape fixtures + phase
-  matrix, and shadow assertion bands remain later steps.
+  date, and a captured stamp's source / vantage / terms may not
+  read "none"); no article-body fixture is captured or replayed
+  until Ben rules, and feed-payload fixtures need their
+  per-source terms check before capture. The fake honours
+  conditional PUT with S3 comparison rules (If-None-Match weak
+  over a list or `*`, If-Match strong; 412, object untouched;
+  malformed conditional 400), HEAD (no body, absent included),
+  records delete outcomes, and injects per-key Put 500s
+  (`fail_next_put`) so a multi-Put dispatch can be stranded
+  mid-landing. Fault injection covers, over shared fake state:
+  shifted partition without the supersede flag fails closed
+  (no Put, no scrape), with the flag lands the v1 report+log
+  pair beside the preserved originals and close exact-covers
+  against v1, a partial supersede landing (log v1 landed,
+  report Put injected-500) refuses an identical-partition
+  repair and recovers by re-dispatching the sanctioned
+  supersede, a differing log-ahead is refused unoverwritten,
+  and a malformed headline-log name refuses both entry paths
+  with no writes. Per-source recorded-shape fixtures + phase
+  matrix and shadow assertion bands remain later steps.
 
 ## Running the tests
 
@@ -380,36 +396,26 @@ terms reading).
   money. Scheduled ticks are dry-run, writes Ben-gated, and no
   write dispatch may include TheStreet records until storing
   them is explicitly accepted.
-- BBC Business **registered DISABLED Dec 30, 2026**
-  (`bbc-business`; Ben ruling option (a) via Primary
-  #pipeline ts 1798644500.087259 -- the paper/non-commercial
-  reading covers BBC like Business Insider, flag again
-  before any real-money move; Primary queue
-  ts 1798646867.638079). The terms ruling landed, the
-  firsthand probe has not: the official Business RSS
+- BBC Business and AP News **not registered Dec 30, 2026**
+  (QA verdict retry, Primary assignment #pipeline
+  ts 1798632491.535919; Ben bonus-source assignment via
+  Primary Dec 29). BBC: the official Business RSS
   (`feeds.bbci.co.uk/news/business/rss.xml`) is reported
   live by independent Dec 2026 feed checks (~54 items),
-  but neither QA's probe browser (every BBC URL refused by
-  its own policy, #384) nor Pipeline's permitted browser
-  route (`destination_unavailable` for the feed and the
-  terms page, Dec 30) could load a BBC URL -- non-evidence
-  about the BBC, not a BBC block, and no fetch was made
-  through any other route. Feed shape, robots on
-  `feeds.bbci.co.uk` and on the article host, body
-  access/paywall, and the terms text are therefore all
-  unverified firsthand; search-index mirrors report BBC
-  `robots.txt`/terms barring scraping/systematic
-  extraction, AI/RAG/agentic use, summaries, and business
-  use without permission, and Ben's ruling is the recorded
-  reading for this paper project, not a claim the terms
-  say so. Nothing polls it: the shadow flip needs one
-  reviewed PR carrying the firsthand feed/robots/body
-  evidence, `terms_status` verified only on that record,
-  tick-phase cadence set at the flip (q30 floor pinned
-  now), and Ben's storage acceptance before any write
-  dispatch may include BBC records. AP News **not
-  registered Dec 30, 2026** (QA verdict retry, Primary
-  assignment #pipeline ts 1798632491.535919). AP: no working
+  but QA could not verify feed shape, body access, or
+  paywall firsthand -- every BBC URL (feed, robots,
+  terms, homepage) was refused by the probe browser's
+  own policy before loading, which is non-evidence
+  about the BBC, not a BBC block. BBC `robots.txt`/terms
+  as reported in search-index mirrors go further than
+  a generic scraping bar: no scraping/systematic
+  extraction, no AI/RAG/agentic use, no summaries, no
+  business use without permission -- squarely the use
+  this pipeline would make of it. Registering BBC
+  therefore needs an explicit Ben terms ruling (the
+  Business Insider pattern) plus a firsthand feed/body
+  probe from a permitted route; until then it stays
+  unregistered and nothing polls it. AP: no working
   official feed -- `apnews.com/robots.txt` (read
   firsthand Dec 30) disallows `/*.rss` for `*` and
   disallows `/` for 14 named AI crawlers, and
