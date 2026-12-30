@@ -496,7 +496,11 @@ terms reading).
   descriptions ~1.6–10k chars of full article HTML, robots.txt
   allows `/feed` and article paths for `*` with no crawl-delay):
   the HTML description is extracted to text at ingest (a
-  markup-only description stamps nothing), stamped
+  markup-only description stamps nothing, and since Dec 30,
+  2026 neither does a teaser-length one: the stamp is
+  length-floored at 1000 extracted chars, `FEED_BODY_MIN_CHARS`
+  in `rss.py`, closing Data's #380 nit — table cells also
+  extract separated, `td`/`th` are block tags), stamped
   `body_source=benzinga-rss-full-text`, and triage materializes a
   `bodies/` entry from the record
   for ranked-pool items instead of fetching Benzinga (bot-wall

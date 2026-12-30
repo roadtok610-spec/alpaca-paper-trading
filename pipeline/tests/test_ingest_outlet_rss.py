@@ -51,7 +51,9 @@ from pipeline.ingest.registry import (  # noqa: E402
     validate_registry,
 )
 from pipeline.ingest.rss import (  # noqa: E402
+    FEED_BODY_MIN_CHARS,
     FeedParseError,
+    html_to_text,
     parse_outlet_atom,
     parse_rss,
 )
@@ -400,10 +402,12 @@ class OutletParseTestCase(unittest.TestCase):
         # verified full text; stamp it for triage
         # materialization. Other outlets stamp nothing, and a
         # blank Benzinga description claims no body.
+        body = ("full text here " * 80).strip().encode()
+        assert len(body) >= FEED_BODY_MIN_CHARS
         feed = (b"<rss><channel>"
                 b"<item><title>T</title>"
                 b"<link>https://www.benzinga.com/x</link>"
-                b"<description>full text here</description>"
+                b"<description>" + body + b"</description>"
                 b"</item>"
                 b"<item><title>T2</title>"
                 b"<link>https://www.benzinga.com/y</link>"
@@ -428,11 +432,14 @@ class OutletParseTestCase(unittest.TestCase):
         # no body in the record, no claim. Other outlets'
         # descriptions are untouched (summary-depth, no
         # stamp, hash stability).
+        filler = ("Filler sentence for the length floor. "
+                  * 30).strip()
         feed = (b"<rss><channel>"
                 b"<item><title>T</title>"
                 b"<link>https://www.benzinga.com/x</link>"
                 b"<description><![CDATA[<p>First para &amp; "
-                b"more.</p><h2>Subhead</h2><p>Second para."
+                b"more.</p><h2>Subhead</h2><p>Second para. "
+                + filler.encode() +
                 b"</p>]]></description></item>"
                 b"<item><title>T2</title>"
                 b"<link>https://www.benzinga.com/y</link>"
@@ -443,7 +450,8 @@ class OutletParseTestCase(unittest.TestCase):
         records = parse_rss(feed, "benzinga").records
         self.assertEqual(
             records[0].description,
-            "First para & more.\n\nSubhead\n\nSecond para.")
+            "First para & more.\n\nSubhead\n\nSecond para. "
+            + filler)
         self.assertEqual(records[0].body_source,
                          "benzinga-rss-full-text")
         self.assertEqual(records[1].description, "")
@@ -459,13 +467,17 @@ class OutletParseTestCase(unittest.TestCase):
         # article HTML (4.4-19.5k chars, byline-terminated),
         # guid isPermaLink=false numeric. Same extraction +
         # stamp as Benzinga; markup-only stamps nothing.
+        filler = ("Filler sentence for the length floor. "
+                  * 30).strip()
         feed = (b"<rss><channel>"
                 b"<item><title>T</title>"
                 b"<link>https://www.zerohedge.com/markets/x</link>"
                 b"<guid isPermaLink=\"false\">1138030 at "
                 b"https://www.zerohedge.com</guid>"
-                b"<description><![CDATA[<p>Body para.</p>"
-                b"<p>Tyler Durden Wed, 12/30/2026 - 04:20</p>]]>"
+                b"<description><![CDATA[<p>Body para. "
+                + filler.encode() +
+                b"</p><p>Tyler Durden Wed, 12/30/2026 - 04:20"
+                b"</p>]]>"
                 b"</description></item>"
                 b"<item><title>T2</title>"
                 b"<link>https://www.zerohedge.com/markets/y</link>"
@@ -475,11 +487,65 @@ class OutletParseTestCase(unittest.TestCase):
         records = parse_rss(feed, "zero-hedge").records
         self.assertEqual(
             records[0].description,
-            "Body para.\n\nTyler Durden Wed, 12/30/2026 - 04:20")
+            "Body para. " + filler
+            + "\n\nTyler Durden Wed, 12/30/2026 - 04:20")
         self.assertEqual(records[0].body_source,
                          "zero-hedge-rss-full-text")
         self.assertEqual(records[1].description, "")
         self.assertEqual(records[1].body_source, "")
+
+    def test_teaser_length_description_stamps_nothing(self):
+        # Data nit on #380: the full-text stamp skips the
+        # publisher fetch, so a teaser-length description must
+        # not claim a body on presence alone. The text stays as
+        # the record snippet; only the stamp is withheld, so
+        # triage fetches the publisher (counted if that fails).
+        # Boundary: exactly FEED_BODY_MIN_CHARS stamps, one
+        # char under does not. Same floor on the shared Zero
+        # Hedge stamp path.
+        teaser = ("Acme shares rose after earnings. "
+                  "Read more on Benzinga Pro.")
+        at_floor = "x" * FEED_BODY_MIN_CHARS
+        under_floor = "x" * (FEED_BODY_MIN_CHARS - 1)
+        feed = (b"<rss><channel>"
+                b"<item><title>T</title>"
+                b"<link>https://www.benzinga.com/x</link>"
+                b"<description><![CDATA[<p>"
+                + teaser.encode() +
+                b"</p>]]></description></item>"
+                b"<item><title>T2</title>"
+                b"<link>https://www.benzinga.com/y</link>"
+                b"<description>" + at_floor.encode() +
+                b"</description></item>"
+                b"<item><title>T3</title>"
+                b"<link>https://www.benzinga.com/z</link>"
+                b"<description>" + under_floor.encode() +
+                b"</description></item>"
+                b"</channel></rss>")
+        records = parse_rss(feed, "benzinga").records
+        self.assertEqual(records[0].description, teaser)
+        self.assertEqual(records[0].body_source, "")
+        self.assertEqual(records[1].body_source,
+                         "benzinga-rss-full-text")
+        self.assertEqual(records[2].body_source, "")
+        zh = parse_rss(feed, "zero-hedge").records
+        self.assertEqual(zh[0].body_source, "")
+        self.assertEqual(zh[1].body_source,
+                         "zero-hedge-rss-full-text")
+
+    def test_html_to_text_separates_table_cells(self):
+        # Data nit on #380: td/th were not block tags, so a
+        # label/value row concatenated ("Revenue$1.2B") in
+        # extracted feed bodies.
+        markup = ("<p>Intro.</p><table>"
+                  "<tr><th>Metric</th><th>Value</th></tr>"
+                  "<tr><td>Revenue</td><td>$1.2B</td></tr>"
+                  "<tr><td>EPS</td><td>$0.42</td></tr>"
+                  "</table><p>Outro.</p>")
+        self.assertEqual(
+            html_to_text(markup),
+            "Intro.\n\nMetric\n\nValue\n\nRevenue\n\n$1.2B"
+            "\n\nEPS\n\n$0.42\n\nOutro.")
 
 
 class _FixtureTransport:
