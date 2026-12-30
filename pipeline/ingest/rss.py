@@ -36,10 +36,18 @@ FEED_BODY_MIN_CHARS = 1000
 # unstamped-rate counter both key on, so a family rename or
 # a fourth feed-body family cannot silently drop the counter
 # (or stamp a family the counter never counts). The RSS pair
-# stamps from the description; Business Insider stamps from
-# Atom <content> in parse_outlet_atom.
+# stamps from the description; the remaining feed-body
+# families stamp from Atom <content> in parse_outlet_atom.
+# The Atom set is derived from the shared tuple, never named
+# again at the stamp site (Data nit on #392, Dec 30, 2026):
+# renaming the Atom family in FEED_BODY_FAMILIES, or adding
+# a fourth feed-body family outside the RSS pair, moves the
+# stamp and the counter together.
 FEED_BODY_RSS_FAMILIES = ("benzinga", "zero-hedge")
 FEED_BODY_FAMILIES = FEED_BODY_RSS_FAMILIES + ("business-insider",)
+FEED_BODY_ATOM_FAMILIES = tuple(
+    family for family in FEED_BODY_FAMILIES
+    if family not in FEED_BODY_RSS_FAMILIES)
 
 
 class FeedParseError(Exception):
@@ -338,8 +346,8 @@ def parse_outlet_atom(feed_bytes, source_id):
         summary = _child_text(item, "summary")
         if content_text.strip():
             description = content_text
-            body_source = ("business-insider-atom-full-text"
-                           if source_id == "business-insider"
+            body_source = ("%s-atom-full-text" % source_id
+                           if source_id in FEED_BODY_ATOM_FAMILIES
                            and len(content_text.strip())
                            >= FEED_BODY_MIN_CHARS else "")
         else:

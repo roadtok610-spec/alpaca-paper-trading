@@ -38,6 +38,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -50,9 +51,12 @@ from pipeline.ingest.registry import (  # noqa: E402
     load_registry,
     validate_registry,
 )
+from pipeline.ingest import rss as rss_module  # noqa: E402
 from pipeline.ingest.rss import (  # noqa: E402
+    FEED_BODY_ATOM_FAMILIES,
     FEED_BODY_FAMILIES,
     FEED_BODY_MIN_CHARS,
+    FEED_BODY_RSS_FAMILIES,
     FeedParseError,
     html_to_text,
     parse_outlet_atom,
@@ -714,6 +718,35 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         self.assertEqual(records[1].body_source,
                          "business-insider-atom-full-text")
         self.assertEqual(records[2].body_source, "")
+
+    def test_atom_stamp_derives_from_feed_body_families(self):
+        # Data nit on #392: the Atom stamp hardcoded the
+        # business-insider literal, so the shared-tuple claim
+        # overclaimed for Atom -- a rename in
+        # FEED_BODY_FAMILIES would have moved the counter but
+        # not the stamp. The Atom set is now derived (feed-
+        # body families outside the RSS pair) and the stamp
+        # string is built from the family name. Pin both:
+        # the derived contents, and that patching the derived
+        # set moves the stamp (the old literal stamps nothing
+        # once it leaves the set).
+        self.assertEqual(FEED_BODY_ATOM_FAMILIES,
+                         ("business-insider",))
+        self.assertEqual(
+            FEED_BODY_ATOM_FAMILIES,
+            tuple(family for family in FEED_BODY_FAMILIES
+                  if family not in FEED_BODY_RSS_FAMILIES))
+        with mock.patch.object(rss_module,
+                               "FEED_BODY_ATOM_FAMILIES",
+                               ("renamed-insider",)):
+            renamed = parse_outlet_atom(
+                BI_ATOM, "renamed-insider").records
+            self.assertEqual(
+                renamed[0].body_source,
+                "renamed-insider-atom-full-text")
+            stale = parse_outlet_atom(
+                BI_ATOM, "business-insider").records
+            self.assertEqual(stale[0].body_source, "")
 
     def test_rss_root_rejected(self):
         with self.assertRaises(FeedParseError):
