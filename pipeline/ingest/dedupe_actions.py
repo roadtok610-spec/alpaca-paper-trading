@@ -443,10 +443,42 @@ def _enumerate_date_folders(objects, partition):
     return folders
 
 
-def _headline_reject_ids(store, caps, partition, folder, counts):
+def _standing_triage_report(store, caps, partition, run_id,
+                            cache, counts):
+    """(key, version) of the standing report for one run.
+
+    The date's report prefix is listed once per dispatch
+    (``cache`` maps partition -> keys; one Class A page per
+    listing page, counted in ``counts``), then selection is
+    the shared highest-version/full-chain rule. Returns
+    (None, None) when the run has no report.
+    """
+    if cache is None:
+        cache = {}
+    if partition not in cache:
+        keys, pages = _list_all_counted(
+            store, TRIAGE_REPORT_PREFIX + partition + "/", caps)
+        cache[partition] = keys
+        counts["triage_report_listing_pages"] = \
+            counts.get("triage_report_listing_pages", 0) + pages
+    try:
+        return select_triage_report_key(
+            cache[partition], date_str=partition, run_id=run_id)
+    except DecisionIndexError as exc:
+        raise DedupeActionsError(exc.reason, exc.detail) from exc
+
+
+def _headline_reject_ids(store, caps, partition, folder, counts,
+                         report_listing_cache=None):
     """Headline-reject IDs for one folder, zero rule enforced.
 
-    Present log: read + parse it (1 Class B). Absent log: the
+    Present log: read + parse it (1 Class B), after proving
+    the standing log version pairs with the standing triage
+    report version (Data nit 1 on #371 -- report v1 + log v0
+    or log v1 + report v0 refuses
+    ``decision_index_disagreement``, like backfill/close; a
+    legacy log v0 with no report at all still stands).
+    Absent log: the
     triage report must positively declare zero rejects
     (empty ``reject_ids``) -- the +1 report read of design
     section 4 nit (a); no report, or a report declaring
@@ -472,6 +504,29 @@ def _headline_reject_ids(store, caps, partition, folder, counts):
     body = _get_bytes_optional(store, log_key, caps)
     counts["reject_logs"] += 1
     if body is not None:
+        log_version = folder.get("log_version")
+        if log_version is None:
+            log_version = 0
+        _report_key, report_version = _standing_triage_report(
+            store, caps, partition, run_id,
+            report_listing_cache, counts)
+        if report_version is None:
+            if log_version != 0:
+                raise DedupeActionsError(
+                    "decision_index_disagreement",
+                    "curated run folder %s/%s stands on headline "
+                    "log version %d with no triage report; "
+                    "superseding report/log must land as a pair"
+                    % (partition, run_id, log_version))
+        elif report_version != log_version:
+            raise DedupeActionsError(
+                "decision_index_disagreement",
+                "curated run folder %s/%s headline log version "
+                "%d does not pair with standing triage report "
+                "version %d; superseding report/log must land "
+                "as a pair, refusing to stand dedupe on one "
+                "side" % (partition, run_id, log_version,
+                          report_version))
         try:
             text = body.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -487,13 +542,9 @@ def _headline_reject_ids(store, caps, partition, folder, counts):
     # is missing_reject_log, and one declaring zero proves
     # zero even if pass 1 declared rejects. The report
     # listing is Class A, like the curated listing.
-    report_keys, _pages = _list_all_counted(
-        store, TRIAGE_REPORT_PREFIX + partition + "/", caps)
-    try:
-        selected_key, _version = select_triage_report_key(
-            report_keys, date_str=partition, run_id=run_id)
-    except DecisionIndexError as exc:
-        raise DedupeActionsError(exc.reason, exc.detail) from exc
+    selected_key, _version = _standing_triage_report(
+        store, caps, partition, run_id,
+        report_listing_cache, counts)
     if selected_key is None:
         selected_key = "%s%s/%s.json" % (
             TRIAGE_REPORT_PREFIX, partition, run_id)
@@ -521,7 +572,8 @@ def _headline_reject_ids(store, caps, partition, folder, counts):
 
 
 def _folder_triples(store, caps, locator, partition, folder,
-                    counts, manifest_key=None):
+                    counts, manifest_key=None,
+                    report_listing_cache=None):
     """Decision triples for one folder read in full.
 
     Headline rejects (log / zero rule) + brief/body-reject
@@ -533,7 +585,8 @@ def _folder_triples(store, caps, locator, partition, folder,
     """
     run_id = folder["run_id"]
     headline_ids = _headline_reject_ids(
-        store, caps, partition, folder, counts)
+        store, caps, partition, folder, counts,
+        report_listing_cache=report_listing_cache)
     for record_id in headline_ids:
         if record_id in folder["record_kinds"]:
             raise DedupeActionsError(
@@ -648,7 +701,9 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
 
     counts = {"index_objects": 0, "reject_logs": 0,
               "decision_manifests": 0, "triage_reports": 0,
+              "triage_report_listing_pages": 0,
               "current_manifest": current_reads}
+    report_listing_cache = {}
     curated_pages = 0
     curated_keys = 0
     run_folders = 0
@@ -756,7 +811,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             pending_work,
             key=lambda work: (work[0], work[1]["run_id"])):
         folder_triples, _pairs = _folder_triples(
-            store, caps, locator, partition, folder, counts)
+            store, caps, locator, partition, folder, counts,
+            report_listing_cache=report_listing_cache)
         triples.extend(folder_triples)
 
     for partition, folder, index_run in sorted(
@@ -764,7 +820,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             key=lambda work: (work[0], work[1]["run_id"])):
         actual_triples, pairs = _folder_triples(
             store, caps, locator, partition, folder, counts,
-            manifest_key=index_run["manifest_key"])
+            manifest_key=index_run["manifest_key"],
+            report_listing_cache=report_listing_cache)
         expected = sorted(
             [list(entry) for entry in index_run["entries"]])
         actual = sorted([list(entry)
@@ -803,7 +860,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     already_curated_by_kind = {
         kind: len(ids) for kind, ids in kind_ids.items()}
 
-    pages_total = curated_pages + locator.listing_pages
+    pages_total = curated_pages + locator.listing_pages \
+        + counts["triage_report_listing_pages"]
     reads_total = counts["index_objects"] \
         + counts["reject_logs"] + counts["decision_manifests"] \
         + counts["triage_reports"] + counts["current_manifest"]
@@ -850,6 +908,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             "curated_keys": curated_keys,
             "run_folders": run_folders,
             "manifest_listing_pages": locator.listing_pages,
+            "triage_report_listing_pages":
+                counts["triage_report_listing_pages"],
             "pages_total": pages_total,
         },
         "object_reads": {

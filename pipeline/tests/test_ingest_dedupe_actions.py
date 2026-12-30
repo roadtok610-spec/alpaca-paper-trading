@@ -234,12 +234,18 @@ class DedupeDispatchTests(unittest.TestCase):
         # keys = 2 pages at page_size 2, the rest 1 each = 5.
         # Manifest-location pages: current run only (sampled
         # manifest reads by stored key, no listing) = 1.
+        # Triage-report listing pages: 1 (sampled folder's
+        # date, listed once for report/log pairing, Data
+        # nit 1 on #371).
         self.assertEqual(report["enumeration"]["curated_pages"],
                          5)
         self.assertEqual(
             report["enumeration"]["manifest_listing_pages"], 1)
+        self.assertEqual(
+            report["enumeration"]
+            ["triage_report_listing_pages"], 1)
         self.assertEqual(report["enumeration"]["pages_total"],
-                         6)
+                         7)
         # Class B: 1 index (only the date with folders) +
         # sampled log + sampled manifest + current manifest.
         self.assertEqual(report["object_reads"], {
@@ -248,7 +254,7 @@ class DedupeDispatchTests(unittest.TestCase):
             "current_manifest": 1, "total": 4})
         # Class A = pages + 1 duplicate-guard claims listing.
         self.assertEqual(report["cap_usage"]["class_a_attempts"],
-                         7)
+                         8)
         self.assertEqual(report["cap_usage"]["class_b_attempts"],
                          4)
         self.assertEqual(report["cap_usage"]["put_attempts"], 0)
@@ -256,7 +262,7 @@ class DedupeDispatchTests(unittest.TestCase):
             report["duplicate_guard"]["status"],
             "no_existing_claim")
         # The store saw exactly the counted requests.
-        self.assertEqual(len(store.list_calls), 7)
+        self.assertEqual(len(store.list_calls), 8)
         self.assertEqual(len(store.get_calls), 4)
 
     def test_decision_outside_lookback_not_enumerated(self):

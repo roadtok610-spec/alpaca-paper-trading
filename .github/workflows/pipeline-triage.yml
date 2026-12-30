@@ -90,6 +90,11 @@ name: Pipeline headline triage (dormant, manual dispatch)
         required: false
         default: false
         type: boolean
+      supersede_partition:
+        description: "Explicit sanctioned second pass over an already-triaged manifest with a shifted partition: lands the next versioned superseding report + headline-log pair. Without it a shifted partition fails closed."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -136,9 +141,12 @@ jobs:
           TRIAGE_MODE: ${{ inputs.mode }}
           TRIAGE_WINDOW_KEY: ${{ inputs.window_key }}
           TRIAGE_FORCE_WINDOW: ${{ inputs.force_window }}
+          TRIAGE_SUPERSEDE_PARTITION: ${{ inputs.supersede_partition }}
         run: |
           FORCE_FLAG=""
           if [ "$TRIAGE_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
+          SUPERSEDE_FLAG=""
+          if [ "$TRIAGE_SUPERSEDE_PARTITION" = "true" ]; then SUPERSEDE_FLAG="--supersede-partition"; fi
           python3 -m pipeline.ingest.triage_actions \
             --run-id "$TRIAGE_RUN_ID" \
             --date "$TRIAGE_DATE" \
@@ -152,7 +160,7 @@ jobs:
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \
             --window-key "$TRIAGE_WINDOW_KEY" \
-            $FORCE_FLAG \
+            $FORCE_FLAG $SUPERSEDE_FLAG \
             --report pipeline-triage-report.json
           cat pipeline-triage-report.json
       - name: Step summary (report readout)

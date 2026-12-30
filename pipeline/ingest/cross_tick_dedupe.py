@@ -323,6 +323,17 @@ def classify_curated_key(key):
                 "accepted/ and rejected/ exist in the split "
                 "layout" % (key, folder))
     log_match = _SUPERSEDING_LOG_RE.match(name)
+    if name.startswith("rejects-headline") \
+            and name != HEADLINE_REJECT_LOG_NAME \
+            and not log_match:
+        # Malformed superseding log name (Data nit 2 on
+        # #371): refused here by name, never reinterpreted
+        # as a brief record with a nonsense article_id.
+        raise DedupeError(
+            "curated key %r carries a malformed headline-log "
+            "name; only rejects-headline.txt or "
+            "rejects-headline.superseding-<n>.txt (n>=1) "
+            "stand" % (key,))
     if name == HEADLINE_REJECT_LOG_NAME or log_match:
         if folder == "accepted":
             raise DedupeError(
