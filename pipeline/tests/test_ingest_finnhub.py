@@ -68,10 +68,10 @@ class FinnhubRegistryTestCase(unittest.TestCase):
         self.assertEqual(source["poll_interval_minutes"], 15)
         enabled = enabled_sources(self.registry)
         # Federal Reserve press releases joined Dec 29, 2026
-        # shadow q15, after Finnhub in registry order.
-        self.assertEqual(enabled[-1]["id"],
-                         "federal-reserve-press-releases")
-        self.assertEqual(len(enabled), 10)
+        # shadow q15, after Finnhub in registry order; OilPrice
+        # joined the same day shadow q30, last in registry order.
+        self.assertEqual(enabled[-1]["id"], "oilprice-main")
+        self.assertEqual(len(enabled), 11)
 
     def test_feed_url_carries_no_token(self):
         # The recorded feed_url must be safe to print in every
