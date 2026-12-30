@@ -32,11 +32,15 @@ storage class only.
     rehearsing cap-hit, auth-outage, and kill-switch drills.
 - `tests/test_mock_r2.py` — offline unittest suite for the mock.
 - `tests/e2e_harness.py` + `tests/test_e2e_golden.py` +
-  `tests/test_e2e_fault_injection.py` — hermetic E2E steps 1–3
+  `tests/test_e2e_fault_injection.py` +
+  `tests/test_e2e_phase_shadow.py` + `ingest/shadow_bands.py`
+  — hermetic E2E steps 1–4
   (Data report #ops ts 1798613232.484769, QA additions
   ts 1798613802.957419; step 2 closes Data's three #382 nits,
   step 3 the fault-injection set closing Data's two #386 nits
-  first): one stateful fake R2 transport backs the real
+  first, step 4 the phase matrix + shadow assertion bands on
+  synthetic fixtures only, conditional-writer fault scenarios
+  in scope closing Data's #388 nit): one stateful fake R2 transport backs the real
   writer/store paths so a scenario runs sequential ticks over
   shared state (ingest → triage → decide via the real close
   dispatch → re-ingest → dedupe, already_curated > 0, exact-cover
@@ -64,8 +68,20 @@ storage class only.
   repair and recovers by re-dispatching the sanctioned
   supersede, a differing log-ahead is refused unoverwritten,
   and a malformed headline-log name refuses both entry paths
-  with no writes. Per-source recorded-shape fixtures + phase
-  matrix and shadow assertion bands remain later steps.
+  with no writes; an injected Put 500 never masks or consumes
+  a conditional 412/400 refusal. Step 4 replays the real
+  ingest tick at :00/:15/:30/:45 over a q15 source plus the
+  q30 tick-phase offset-0/offset-15 pair: due exactly in
+  window, skipped counted `not_due_tick_phase` and unfetched
+  outside it, a not-due source's `first_seen` null with its
+  reason, never a false 0. `ingest/shadow_bands.py` is the
+  dormant pure shadow-band evaluator (named breaches,
+  `writes_attempted=0`, unbanded fetched source breaches,
+  malformed bands fail loud); it carries no production band
+  values and is wired to no workflow or alert path — live
+  wiring with bands from measured churn, per-source
+  recorded-shape fixtures, and the canary-checklist shrink
+  remain later steps.
 
 ## Running the tests
 

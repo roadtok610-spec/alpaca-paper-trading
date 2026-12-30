@@ -7,7 +7,9 @@ store honours conditional/HEAD semantics; step 3, Primary
 ordering #pipeline ts 1798650407.341049: fault injection
 on the fake store, closing Data's two #386 nits first --
 captured source="none" refused, weak/list ETag
-conditionals honoured with S3 comparison rules).
+conditionals honoured with S3 comparison rules; step 4
+closes Data's #388 nit: an injected Put 500 never masks or
+consumes a conditional 412/400 refusal).
 
 One stateful fake R2 transport backs the real writer/store
 code paths, so a scenario can run several sequential ticks
@@ -210,13 +212,19 @@ class FakeR2Transport:
                             "%a, %d %b %Y %H:%M:%S GMT")}
             return 200, meta, stored if method == "GET" else b""
         if method == "PUT":
+            # Conditional refusal first (Data #388 nit, closed
+            # in step 4): an injected 500 must not mask or
+            # consume a 412/400 refusal -- the refusal is the
+            # deterministic answer a conditional writer must
+            # see, and the injection stays armed for the next
+            # Put that would otherwise land.
+            refusal = self._conditional_refusal(key, headers)
+            if refusal is not None:
+                return refusal
             if self.put_failures.get(key, 0) > 0:
                 self.put_failures[key] -= 1
                 return 500, {}, (b"<Error><Code>InternalError"
                                  b"</Code></Error>")
-            refusal = self._conditional_refusal(key, headers)
-            if refusal is not None:
-                return refusal
             stored = bytes(body or b"")
             self.objects[key] = (stored, self.now)
             return 200, {"ETag": self._etag(stored)}, b""
