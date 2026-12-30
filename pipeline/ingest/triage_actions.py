@@ -98,7 +98,13 @@ pass sets the explicit ``supersede_partition`` flag and
 lands the next versioned superseding report + headline-log
 pair beside the preserved originals from the start (the
 standing pair must itself pair, else
-``decision_index_disagreement``). Invalid/conflicting =
+``decision_index_disagreement``; the one exception is a
+partial supersede landing -- log v(n+1) Put landed, report
+v(n+1) Put failed -- where re-dispatching the same
+sanctioned supersede completes the pair after verifying
+the standing log is byte-identical to the submitted log,
+never overwriting a log-ahead whose content differs).
+Invalid/conflicting =
 fail loud named. A
 new run_id cannot name the same manifest, so decisions
 cannot double-count under two runs.
@@ -525,6 +531,22 @@ def _standing_headline_log(store, caps, *, date_str, run_id):
             "decision_index_disagreement", str(exc)) from exc
 
 
+def _read_headline_log_body(store, caps, key):
+    """Standing headline-log bytes, or None when absent.
+
+    One Class B attempt reserved before the read, counted
+    even when absent (same counting as the standing-report
+    read). Used only to verify a log-ahead-by-one partial
+    supersede landing is this dispatch's own log before
+    completing the pair.
+    """
+    caps.reserve(class_b=1)
+    try:
+        return store.get_object(key)
+    except StoreObjectAbsent:
+        return None
+
+
 def _existing_body_content_hash(store, caps, date_str,
                                 article_id):
     """Stored bodies/ header content_hash, or None.
@@ -771,10 +793,18 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             # new version for the same partition.
             partition_version = standing_version
             report_key = standing_report_key
+            # Pairing check (curated-folder listing, Class A
+            # per page): a superseding report must pair with
+            # its log, and a v0 report must not be silently
+            # repaired under a log-ahead-by-one partial
+            # supersede (log v1 standing) -- that pair is
+            # completed only by re-dispatching the shifted
+            # partition with the supersede flag. A v0 report
+            # with no log (legacy) or a v0 log repairs as
+            # before.
+            log_entry = _standing_headline_log(
+                store, caps, date_str=date_str, run_id=run_id)
             if standing_version > 0:
-                log_entry = _standing_headline_log(
-                    store, caps, date_str=date_str,
-                    run_id=run_id)
                 if log_entry is None or \
                         log_entry["version"] != standing_version:
                     raise TriageActionsError(
@@ -784,6 +814,18 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         "superseding report/log must land as a "
                         "pair" % (standing_version, run_id))
                 rejects_key = log_entry["key"]
+            elif log_entry is not None and \
+                    log_entry["version"] != 0:
+                raise TriageActionsError(
+                    "decision_index_disagreement",
+                    "standing triage report version 0 for run "
+                    "%r stands under headline log version %d "
+                    "(partial supersede landing); refusing an "
+                    "identical-partition repair under the "
+                    "unpaired log -- re-dispatch the shifted "
+                    "partition with the supersede_partition "
+                    "flag to complete the pair"
+                    % (run_id, log_entry["version"]))
         elif not supersede_partition:
             # Data pin 2: fail closed. A success outcome here
             # is what let Dec 27 pool decisions land against
@@ -802,9 +844,39 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 % (run_id, standing_version,
                    standing_report_key, standing_version + 1))
         else:
+            # Curated-folder listing (Class A per page) to
+            # select the standing log before landing the
+            # next versioned pair.
             log_entry = _standing_headline_log(
                 store, caps, date_str=date_str, run_id=run_id)
-            if log_entry is None or \
+            if log_entry is not None and \
+                    log_entry["version"] == standing_version + 1:
+                # Partial supersede landing (Data nit on
+                # #373, binding before the first supersede
+                # dispatch): the log v(n+1) Put landed and
+                # the report v(n+1) Put failed. Completing
+                # is sanctioned only when the standing log
+                # is byte-identical to the submitted log --
+                # proof it is this dispatch's own landing,
+                # not another partition's. The log is then
+                # re-Put idempotently and the report lands
+                # beside it; a differing log-ahead refuses
+                # loud and is never overwritten to force a
+                # pair.
+                standing_log_body = _read_headline_log_body(
+                    store, caps, log_entry["key"])
+                if standing_log_body != log_body:
+                    raise TriageActionsError(
+                        "decision_index_disagreement",
+                        "headline log version %d for run %r "
+                        "stands ahead of triage report "
+                        "version %d but its content is not "
+                        "the submitted log; refusing to "
+                        "overwrite it or complete a pair "
+                        "against another partition's log"
+                        % (log_entry["version"], run_id,
+                           standing_version))
+            elif log_entry is None or \
                     log_entry["version"] != standing_version:
                 raise TriageActionsError(
                     "decision_index_disagreement",

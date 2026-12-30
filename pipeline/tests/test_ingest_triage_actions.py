@@ -18,6 +18,7 @@ from pipeline.ingest.fetcher import (  # noqa: E402
 )
 from pipeline.ingest.headline_triage import (  # noqa: E402
     TriageError,
+    build_headline_reject_log,
     audit_sample,
     validate_triage,
 )
@@ -804,6 +805,86 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
             "curated/2026-12-24/run-1/rejected/"
             "rejects-headline.txt", keys)
         self.assertEqual(report["scrape"]["scraped"], 1)
+
+    def seed_superseding_log(self, version, text):
+        path = os.path.join(
+            self.tmp.name,
+            "curated/2026-12-24/run-1/rejected/"
+            "rejects-headline.superseding-%d.txt" % version)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_partial_supersede_log_ahead_completes(self):
+        # Data nit on #373 (binding before first supersede
+        # dispatch): log v1 Put landed, report v1 Put failed,
+        # so report v0 + log v1 stand. Re-dispatching the same
+        # sanctioned supersede must complete the pair (re-Put
+        # the byte-identical log, land report v1), not refuse
+        # decision_index_disagreement with no retry path.
+        self.seed_existing_report()
+        self.seed_existing_log()
+        self.seed_superseding_log(
+            1, build_headline_reject_log([record(A2)], [A2]))
+        writer = NullWriter()
+        report = self.dispatch(
+            writer, reject_ids=[A2], survivor_ids=[A1],
+            already_curated_ids=[A3],
+            supersede_partition=True)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["partition_version"], 1)
+        self.assertEqual(
+            report["superseded_partition_version"], 0)
+        self.assertEqual(
+            report["rejects_key"],
+            "curated/2026-12-24/run-1/rejected/"
+            "rejects-headline.superseding-1.txt")
+        self.assertEqual(
+            report["triage_report_key"],
+            "curated-index/triage-reports/2026-12-24/"
+            "run-1.superseding-1.json")
+        keys = [o["key"] for o in writer.would_be]
+        self.assertEqual(keys[:2], [report["rejects_key"],
+                                    report["triage_report_key"]])
+
+    def test_partial_supersede_log_ahead_mismatch_refused(self):
+        # Log-ahead-by-one whose content is not the submitted
+        # log is not this dispatch's partial landing: refuse
+        # loud, never overwrite it to force the pair.
+        self.seed_existing_report()
+        self.seed_existing_log()
+        self.seed_superseding_log(
+            1, build_headline_reject_log([record(A3)], [A3]))
+        writer = NullWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(
+                writer, reject_ids=[A2], survivor_ids=[A1],
+                already_curated_ids=[A3],
+                supersede_partition=True)
+        self.assertEqual(
+            ctx.exception.reason,
+            "decision_index_disagreement")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
+
+    def test_identical_repair_with_log_ahead_refused(self):
+        # Standing report v0 + log v1 (partial supersede of a
+        # shifted partition): an identical-to-v0 repair must
+        # not silently re-Put the v0 pair under the unpaired
+        # v1 log; the sanctioned completion is re-dispatching
+        # the shifted partition with the flag.
+        self.seed_existing_report()
+        self.seed_existing_log()
+        self.seed_superseding_log(
+            1, build_headline_reject_log([record(A2)], [A2]))
+        writer = NullWriter()
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(writer)
+        self.assertEqual(
+            ctx.exception.reason,
+            "decision_index_disagreement")
+        self.assertEqual(writer.would_be, [])
+        self.assertEqual(self.transport.calls, [])
 
     def test_supersede_flag_without_standing_report_refused(self):
         writer = NullWriter()

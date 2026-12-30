@@ -769,7 +769,17 @@ terms reading).
   unless the explicit `supersede_partition` input lands
   the next versioned pair from the start; dedupe's
   present-log path likewise refuses unpaired standing
-  report/log versions.
+  report/log versions. Partial supersede landing (log
+  v(n+1) Put landed, report v(n+1) Put failed) is repaired
+  by re-dispatching the same sanctioned supersede: the
+  standing log must be byte-identical to the submitted log
+  (one counted Class B read; the curated-folder listing
+  that selects the standing log is Class A per page), then
+  the log re-Puts idempotently and the report lands; a
+  differing log-ahead refuses
+  `decision_index_disagreement` and is never overwritten,
+  and an identical-to-standing repair under a log-ahead
+  refuses the same way.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still
