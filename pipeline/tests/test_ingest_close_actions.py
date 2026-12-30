@@ -150,9 +150,10 @@ class CloseDispatchTestCase(unittest.TestCase):
         self.assertEqual(
             [o["key"] for o in report["would_be_objects"]],
             [index_key(DATE)])
-        # Own ledger: 1 listing page + 1 Put attempt Class A;
+        # Own ledger: curated listing + triage-report listing
+        # (standing-version selection) + 1 Put attempt Class A;
         # report + manifest + log + index-attempt Class B.
-        self.assertEqual(report["cap_usage"]["class_a_attempts"], 2)
+        self.assertEqual(report["cap_usage"]["class_a_attempts"], 3)
         self.assertEqual(report["cap_usage"]["put_attempts"], 1)
         self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
 

@@ -119,8 +119,10 @@ from .cross_tick_dedupe import (
     filter_already_curated,
     parse_headline_reject_log,
     resolve_decision_keys,
+    select_headline_log,
 )
 from .decision_index import (
+    TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
     classify_index_date,
     combine_decision_triples,
@@ -128,7 +130,7 @@ from .decision_index import (
     parse_index,
     parse_triage_report,
     probabilistic_sample_runs,
-    triage_report_key,
+    select_triage_report_key,
 )
 from .duplicate_guard import (
     DuplicateGuardError,
@@ -392,6 +394,7 @@ def _enumerate_date_folders(objects, partition):
             "brief_ids": [],
             "body_reject_ids": [],
             "log_key": None,
+            "log_entries": [],
             "layouts": set(),
             "record_kinds": {},
         })
@@ -409,14 +412,7 @@ def _enumerate_date_folders(objects, partition):
                 "refusing to merge two layouts silently"
                 % (partition, entry["run_id"], key))
         if entry["kind"] == "headline_log":
-            if folder["log_key"] is not None:
-                raise DedupeActionsError(
-                    "duplicate_decision_record",
-                    "curated run folder %s/%s holds two headline "
-                    "reject logs (%r and %r); refusing to pick "
-                    "one" % (partition, entry["run_id"],
-                             folder["log_key"], key))
-            folder["log_key"] = key
+            folder["log_entries"].append(entry)
         else:
             if entry["record_id"] in folder["record_kinds"]:
                 raise DedupeActionsError(
@@ -433,6 +429,17 @@ def _enumerate_date_folders(objects, partition):
                 entry["kind"]
             folder[entry["kind"] + "_ids"].append(
                 entry["record_id"])
+    for folder in folders.values():
+        # Standing log = highest superseding version, full
+        # chain required (same selection as close/backfill).
+        try:
+            selected = select_headline_log(folder["log_entries"])
+        except DedupeError as exc:
+            raise DedupeActionsError(
+                "duplicate_decision_record", str(exc)) from exc
+        folder["log_key"] = selected["key"] if selected else None
+        folder["log_version"] = (selected.get("version", 0)
+                                 if selected else None)
     return folders
 
 
@@ -474,8 +481,23 @@ def _headline_reject_ids(store, caps, partition, folder, counts):
                 % (log_key, exc))
         entries = parse_headline_reject_log(text, run_id=run_id)
         return [entry["record_id"] for entry in entries]
-    report_body = _get_bytes_optional(
-        store, triage_report_key(partition, run_id), caps)
+    # Zero proof reads the STANDING report (highest
+    # superseding version), never the base key alone: a
+    # superseding partition declaring rejects with no log
+    # is missing_reject_log, and one declaring zero proves
+    # zero even if pass 1 declared rejects. The report
+    # listing is Class A, like the curated listing.
+    report_keys, _pages = _list_all_counted(
+        store, TRIAGE_REPORT_PREFIX + partition + "/", caps)
+    try:
+        selected_key, _version = select_triage_report_key(
+            report_keys, date_str=partition, run_id=run_id)
+    except DecisionIndexError as exc:
+        raise DedupeActionsError(exc.reason, exc.detail) from exc
+    if selected_key is None:
+        selected_key = "%s%s/%s.json" % (
+            TRIAGE_REPORT_PREFIX, partition, run_id)
+    report_body = _get_bytes_optional(store, selected_key, caps)
     counts["triage_reports"] += 1
     if report_body is None:
         raise DedupeActionsError(

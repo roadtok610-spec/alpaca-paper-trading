@@ -689,6 +689,14 @@ terms reading).
   Dormant: dry-run holds no credentials, write needs
   `CURATION_WRITES_ENABLED` (Ben gate); running a backfill
   needs a Ben-authorized curation write window.
+  Superseding partitions (Dec 27, 2026 two-pass folder): a
+  versioned `<run-id>.superseding-<n>.json` triage report
+  plus `rejects-headline.superseding-<n>.txt` log beside the
+  preserved originals; backfill, close and dedupe all select
+  the highest version deterministically, require the full
+  0..n chain, and refuse unpaired report/log versions.
+  Landing a superseding pair is a Ben-authorized write
+  window; reader support alone writes nothing.
 - `headline_triage.py` — headline-first triage core (design record
   Dec 23, 2026, Ben direction via Primary: finish the GitHub Actions
   connections before Phase 3; scraper hold released, R2 writes still

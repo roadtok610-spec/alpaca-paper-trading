@@ -138,6 +138,7 @@ from .cross_tick_dedupe import (
     DedupeError,
     classify_curated_key,
     parse_headline_reject_log,
+    select_headline_log,
 )
 from .decision_index import (
     PENDING_AGE_BOUND_SECONDS,
@@ -148,7 +149,9 @@ from .decision_index import (
     index_key,
     parse_index,
     parse_triage_report,
+    parse_triage_report_key,
     pending_run_age_seconds,
+    select_triage_report_key,
     serialize_index,
 )
 from .triage_actions import LocalDirectoryStore
@@ -202,20 +205,38 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
     ``report_key`` is the listed triage-report key or None for a
     pre-report folder. Returns ``(run_entry, pre_report)``.
     """
-    brief_ids, body_ids, log_keys = [], [], []
+    brief_ids, body_ids, log_entries = [], [], []
     for entry in entries:
         if entry["kind"] == "brief":
             brief_ids.append(entry["record_id"])
         elif entry["kind"] == "body_reject":
             body_ids.append(entry["record_id"])
         elif entry["kind"] == "headline_log":
-            log_keys.append(entry["key"])
-    if len(log_keys) > 1:
+            log_entries.append(entry)
+    try:
+        log_entry = select_headline_log(log_entries)
+    except DedupeError as exc:
+        raise BackfillActionsError(
+            "decision_index_disagreement", str(exc)) from exc
+    log_keys = [log_entry["key"]] if log_entry else []
+    # Superseding pairing: report and log versions must
+    # agree, else one reader stands on pass 1 while another
+    # stands on the repair (Data pin, #pipeline
+    # ts 1798598783.906209).
+    report_version = None
+    if report_key is not None:
+        _r, report_version = parse_triage_report_key(
+            report_key, date_str=date_str)
+    if log_entry is not None and report_version is not None \
+            and log_entry.get("version", 0) != report_version:
         raise BackfillActionsError(
             "decision_index_disagreement",
-            "run %s folder lists %d headline logs (%s); "
-            "refusing to pick one"
-            % (run_id, len(log_keys), ", ".join(sorted(log_keys))))
+            "run %s headline log %r is version %d but the "
+            "standing triage report %r is version %d; "
+            "superseding report/log must land as a pair"
+            % (run_id, log_entry["key"],
+               log_entry.get("version", 0), report_key,
+               report_version))
 
     report = None
     if report_key is not None:
@@ -352,17 +373,30 @@ def _run_backfill(store, *, date_str, writer, dry_run, now, caps,
 
     report_prefix = TRIAGE_REPORT_PREFIX + date_str + "/"
     report_objects = _list_all_objects(store, report_prefix, caps)
-    report_keys = {}
-    for obj in report_objects:
-        name = obj["key"][len(report_prefix):]
-        if not name.endswith(".json") or "/" in name \
-                or len(name) <= len(".json"):
+    listed_report_keys = [obj["key"] for obj in report_objects]
+    report_runs = set()
+    for key in listed_report_keys:
+        try:
+            key_run, _v = parse_triage_report_key(
+                key, date_str=date_str)
+        except DecisionIndexError as exc:
             raise BackfillActionsError(
                 "triage_report_key_unrecognised",
-                "object %r under %r is not "
-                "<run-id>.json; refusing to guess which run "
-                "it reports" % (obj["key"], report_prefix))
-        report_keys[name[:-len(".json")]] = obj["key"]
+                "object %r under %r is not <run-id>.json or "
+                "<run-id>.superseding-<n>.json; refusing to "
+                "guess which run it reports: %s"
+                % (key, report_prefix, exc.detail)) from exc
+        report_runs.add(key_run)
+    report_keys = {}
+    for key_run in sorted(report_runs):
+        try:
+            selected, _version = select_triage_report_key(
+                listed_report_keys, date_str=date_str,
+                run_id=key_run)
+        except DecisionIndexError as exc:
+            raise BackfillActionsError(
+                exc.reason, exc.detail) from exc
+        report_keys[key_run] = selected
     orphan_reports = sorted(
         run_id for run_id in report_keys if run_id not in folders)
     if orphan_reports:

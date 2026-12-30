@@ -205,6 +205,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                          "test_ingest_dedupe_actions.py"),
             os.path.join(PIPELINE_DIR, "tests",
                          "test_ingest_r2_store.py"),
+            os.path.join(PIPELINE_DIR, "tests",
+                         "test_ingest_superseding_partition.py"),
         }
         # Read-api allowlist is the full curated-index/ prefix
         # read-only from slice 4, and the write routes keep

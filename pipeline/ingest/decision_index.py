@@ -205,6 +205,112 @@ def triage_report_key(date_str, run_id):
         _check_run_id(run_id))
 
 
+# Superseding partitions (Dec 27, 2026 two-pass folder,
+# #pipeline ts 1798597804.957399; Data pins
+# ts 1798598783.906209, QA concur ts 1798599469.903259): a
+# second curation pass over one manifest can land valid
+# decisions outside the persisted pass-1 partition. The
+# repair is a versioned superseding report (and matching
+# headline log) alongside the preserved originals -- never
+# an overwrite, never folder-side deletion. Version 0 is
+# the base ``<run-id>.json``; version n>=1 is
+# ``<run-id>.superseding-<n>.json``. Every reader selects
+# deterministically: highest version present, with the
+# full 0..n chain required -- a gap means an original was
+# lost, so selection fails loud instead of guessing which
+# partition stands.
+_SUPERSEDING_REPORT_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9._-]*)\.superseding-([1-9][0-9]*)"
+    r"\.json$")
+
+
+def superseding_triage_report_key(date_str, run_id, version):
+    """Key of superseding triage report ``version`` (>=1)."""
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 1:
+        raise _corrupt(
+            "superseding version %r is not a positive int"
+            % (version,))
+    return "%s%s/%s.superseding-%d.json" % (
+        TRIAGE_REPORT_PREFIX, _check_date(date_str),
+        _check_run_id(run_id), version)
+
+
+def parse_triage_report_key(key, *, date_str=None):
+    """(run_id, version) for a triage-report key, else corrupt.
+
+    Version 0 is the base report. Anything under the prefix
+    that is neither shape is corruption, never ignored: an
+    unrecognised report ignored is a partition resurrected.
+    """
+    prefix = TRIAGE_REPORT_PREFIX
+    if date_str is not None:
+        prefix += _check_date(date_str) + "/"
+    if not isinstance(key, str) or not key.startswith(prefix):
+        raise _corrupt(
+            "triage report key %r is outside %r" % (key, prefix))
+    rest = key[len(prefix):]
+    if date_str is None:
+        parts = rest.split("/")
+        if len(parts) != 2:
+            raise _corrupt(
+                "triage report key %r is not "
+                "curated-index/triage-reports/<date>/<name>"
+                % (key,))
+        _check_date(parts[0])
+        rest = parts[1]
+    if "/" in rest:
+        raise _corrupt(
+            "triage report key %r nests below its date" % (key,))
+    match = _SUPERSEDING_REPORT_RE.match(rest)
+    if match:
+        return _check_run_id(match.group(1)), int(match.group(2))
+    if ".superseding-" in rest:
+        raise _corrupt(
+            "triage report key %r carries a malformed "
+            "superseding version" % (key,))
+    if rest.endswith(".json") and len(rest) > len(".json"):
+        return _check_run_id(rest[:-len(".json")]), 0
+    raise _corrupt(
+        "triage report key %r is not <run-id>.json or "
+        "<run-id>.superseding-<n>.json" % (key,))
+
+
+def select_triage_report_key(keys, *, date_str, run_id):
+    """(key, version) of the standing report for one run.
+
+    ``keys`` is a listing of triage-report keys for the date
+    (other runs' keys are ignored, malformed keys are not).
+    Returns (None, None) when the run has no report. The
+    0..max chain must be complete: a superseding report
+    without its preserved originals is refused loud.
+    """
+    _check_run_id(run_id)
+    versions = {}
+    for key in keys:
+        key_run, version = parse_triage_report_key(
+            key, date_str=date_str)
+        if key_run != run_id:
+            continue
+        if version in versions:
+            raise _corrupt(
+                "run %s lists triage report version %d twice "
+                "(%r, %r)" % (run_id, version,
+                              versions[version], key))
+        versions[version] = key
+    if not versions:
+        return None, None
+    top = max(versions)
+    missing = [v for v in range(top + 1) if v not in versions]
+    if missing:
+        raise _corrupt(
+            "run %s triage reports %s lack version(s) %s; a "
+            "superseding partition without its preserved "
+            "originals cannot be trusted to stand"
+            % (run_id, sorted(versions.values()), missing))
+    return versions[top], top
+
+
 _TRIAGE_REPORT_KEYS_V1 = frozenset({
     "schema", "run_id", "date", "manifest_key", "reject_ids",
     "survivor_ids", "already_curated_ids", "counts",

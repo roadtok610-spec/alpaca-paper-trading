@@ -70,18 +70,21 @@ from .cross_tick_dedupe import (
     DedupeError,
     classify_curated_key,
     parse_headline_reject_log,
+    select_headline_log,
 )
 from .decision_index import (
     PENDING_AGE_BOUND_SECONDS,
+    TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
     build_closed_run,
     index_key,
     merge_run,
     parse_index,
     parse_triage_report,
+    parse_triage_report_key,
     pending_run_age_seconds,
+    select_triage_report_key,
     serialize_index,
-    triage_report_key,
 )
 from .headline_triage import TriageError, curated_rejects_key
 from .triage_actions import LocalDirectoryStore
@@ -322,22 +325,46 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             "no curated/%s/%s/ folder is listed; the run was "
             "never triaged, so there is nothing to close"
             % (date_str, run_id))
-    brief_ids, body_ids, log_keys = [], [], []
+    brief_ids, body_ids, log_entries = [], [], []
     for entry, _obj in folders[run_id]:
         if entry["kind"] == "brief":
             brief_ids.append(entry["record_id"])
         elif entry["kind"] == "body_reject":
             body_ids.append(entry["record_id"])
         elif entry["kind"] == "headline_log":
-            log_keys.append(entry["key"])
-    if len(log_keys) > 1:
+            log_entries.append(entry)
+    try:
+        log_entry = select_headline_log(log_entries)
+    except DedupeError as exc:
+        raise CloseActionsError(
+            "decision_index_disagreement", str(exc)) from exc
+    log_keys = [log_entry["key"]] if log_entry else []
+
+    # Standing triage report: highest superseding version
+    # present, full chain required -- same selection as
+    # backfill/dedupe, never a direct base-key read that
+    # would resurrect the pass-1 partition.
+    report_objects = _list_all_objects(
+        store, TRIAGE_REPORT_PREFIX + date_str + "/", caps)
+    try:
+        report_key, report_version = select_triage_report_key(
+            [obj["key"] for obj in report_objects],
+            date_str=date_str, run_id=run_id)
+    except DecisionIndexError as exc:
+        raise CloseActionsError(exc.reason, exc.detail) from exc
+    if report_key is None:
+        report_key = "%s%s/%s.json" % (
+            TRIAGE_REPORT_PREFIX, date_str, run_id)
+    if log_entry is not None and report_version is not None \
+            and log_entry.get("version", 0) != report_version:
         raise CloseActionsError(
             "decision_index_disagreement",
-            "run %s folder lists %d headline logs (%s); "
-            "refusing to pick one"
-            % (run_id, len(log_keys), ", ".join(sorted(log_keys))))
-
-    report_key = triage_report_key(date_str, run_id)
+            "run %s headline log %r is version %d but the "
+            "standing triage report %r is version %d; "
+            "superseding report/log must land as a pair"
+            % (run_id, log_entry["key"],
+               log_entry.get("version", 0), report_key,
+               report_version))
     report_body = _get_bytes(store, report_key, caps)
     if report_body is None:
         raise CloseActionsError(
