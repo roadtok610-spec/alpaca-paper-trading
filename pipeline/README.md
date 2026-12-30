@@ -323,6 +323,24 @@ terms reading).
   validation pins the q15 floor. Scheduled ticks are dry-run,
   writes Ben-gated, and no write dispatch may include Federal
   Reserve records until storing them is explicitly accepted.
+- OilPrice **enabled Dec 29, 2026 shadow-first at q30
+  tick-phase offset 15** (`oilprice-main`, Ben assignment via
+  Primary; noon Dec 30 shadow-source target). Main RSS
+  (`oilprice.com/rss/main`, 15 items spanning ~14h at probe):
+  guid classes `oilprice-news-<n>` / `oilprice-article-<n>`
+  stay distinct identities, description is a ~550-char
+  summary so no body is stamped and bodies land via the
+  scraper; a sampled article fetched full server-rendered
+  text with no paywall, and `robots.txt`'s `*` group
+  disallows neither the feed nor article paths (named
+  AI-training crawlers are disallowed separately; the ingest
+  UA is not one). Terms as written are personal-use with no
+  copies without permission (read via search index, not
+  firsthand); Ben's assignment is the recorded reading for
+  this paper project, revisit before real money. Scheduled
+  ticks are dry-run, writes Ben-gated, and no write dispatch
+  may include OilPrice records until storing them is
+  explicitly accepted.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks **enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15**,
