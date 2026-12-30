@@ -1317,6 +1317,25 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "next_page_token_present":
                         next_page_token_present,
                 }
+                if entry["family"] in ("benzinga", "zero-hedge",
+                                        "business-insider"):
+                    # Shadow unstamped-rate evidence (Data nit
+                    # on #389): the feed-body stamp is
+                    # length-floored on extracted text, so
+                    # count stamped vs unstamped parsed
+                    # records per tick -- if genuine items
+                    # routinely drop the stamp to a publisher
+                    # fetch, the rate shows it in the report
+                    # instead of hiding in triage failures.
+                    # Parsed (pre-dedupe) records are the
+                    # denominator; a Business Insider
+                    # summary-fallback entry counts unstamped.
+                    stamped = sum(
+                        1 for obs in parsed_records
+                        if obs.body_source)
+                    source_entry["feed_body_stamped"] = stamped
+                    source_entry["feed_body_unstamped"] = (
+                        len(parsed_records) - stamped)
                 if tracker is not None:
                     source_entry["pagination"] = tracker.block(
                         stop_reason=pagination_stop,

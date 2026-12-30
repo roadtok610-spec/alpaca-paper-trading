@@ -482,9 +482,12 @@ terms reading).
   Dec 29 the terms don't bar this paper/non-commercial use,
   reading recorded in the registry, revisit before any
   real-money move; extracted content is stamped
-  `body_source=business-insider-atom-full-text` and triage
-  materializes a `bodies/` entry from the record, the
-  Benzinga feed-body mechanism; all-sections feed, so
+  `body_source=business-insider-atom-full-text` (length-floored
+  at 1000 extracted chars since Dec 30, 2026, same
+  `FEED_BODY_MIN_CHARS` as Benzinga/Zero Hedge — teaser-length
+  content stamps nothing and triage fetches the publisher)
+  and triage materializes a `bodies/` entry from the record,
+  the Benzinga feed-body mechanism; all-sections feed, so
   headline triage carries the load and marginal yield after
   dedupe is what the shadow measures)
   (Ben source-expansion ruling
@@ -516,7 +519,12 @@ terms reading).
   2026 neither does a teaser-length one: the stamp is
   length-floored at 1000 extracted chars, `FEED_BODY_MIN_CHARS`
   in `rss.py`, closing Data's #380 nit — table cells also
-  extract separated, `td`/`th` are block tags), stamped
+  extract separated, `td`/`th` are block tags; the same floor
+  covers Zero Hedge and, since Dec 30, 2026, the Business
+  Insider Atom stamp, and each tick report counts
+  `feed_body_stamped`/`feed_body_unstamped` over parsed
+  records for those three families so the shadow unstamped
+  rate is measured), stamped
   `body_source=benzinga-rss-full-text`, and triage materializes a
   `bodies/` entry from the record
   for ranked-pool items instead of fetching Benzinga (bot-wall
