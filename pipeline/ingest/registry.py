@@ -46,7 +46,8 @@ SECRET_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
                    "nasdaq", "investing", "seeking-alpha",
                    "business-insider", "yahoo-finance",
-                   "federal-reserve", "oilprice")
+                   "federal-reserve", "oilprice",
+                   "thestreet")
 # Pinned feed kind per outlet family: every outlet feed is RSS
 # 2.0 except Business Insider, whose custom/all feed is Atom
 # (probed live Dec 29, 2026). A kind flip would dispatch the
@@ -307,6 +308,11 @@ def validate_registry(data):
                             # offset 15; 15-item window spanned
                             # ~14h at probe, so q30 loses nothing).
                             "oilprice": 30,
+                            # TheStreet q30 Dec 30, 2026
+                            # (shadow, offset 0; 50-item window
+                            # spanned ~16h at probe, so q30
+                            # loses nothing).
+                            "thestreet": 30,
                             # Yahoo registered DISABLED Dec 29,
                             # 2026 (recheck: feed-host robots
                             # disallow-all, terms bar automated
