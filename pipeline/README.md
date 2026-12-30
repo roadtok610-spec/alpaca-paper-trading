@@ -375,6 +375,36 @@ terms reading).
   money. Scheduled ticks are dry-run, writes Ben-gated, and no
   write dispatch may include TheStreet records until storing
   them is explicitly accepted.
+- BBC Business and AP News **not registered Dec 30, 2026**
+  (QA verdict retry, Primary assignment #pipeline
+  ts 1798632491.535919; Ben bonus-source assignment via
+  Primary Dec 29). BBC: the official Business RSS
+  (`feeds.bbci.co.uk/news/business/rss.xml`) is reported
+  live by independent Dec 2026 feed checks (~54 items),
+  but QA could not verify feed shape, body access, or
+  paywall firsthand -- every BBC URL (feed, robots,
+  terms, homepage) was refused by the probe browser's
+  own policy before loading, which is non-evidence
+  about the BBC, not a BBC block. BBC `robots.txt`/terms
+  as reported in search-index mirrors go further than
+  a generic scraping bar: no scraping/systematic
+  extraction, no AI/RAG/agentic use, no summaries, no
+  business use without permission -- squarely the use
+  this pipeline would make of it. Registering BBC
+  therefore needs an explicit Ben terms ruling (the
+  Business Insider pattern) plus a firsthand feed/body
+  probe from a permitted route; until then it stays
+  unregistered and nothing polls it. AP: no working
+  official feed -- `apnews.com/robots.txt` (read
+  firsthand Dec 30) disallows `/*.rss` for `*` and
+  disallows `/` for 14 named AI crawlers, and
+  `apnews.com/index.rss` and the homepage both stopped
+  at a Cloudflare human-verification challenge (not
+  interacted with). Third-party AP routes (Flipboard
+  magazines, Google News `site:` search) are not the
+  AP wire and Google News is already a source, so AP
+  stays unregistered with no Ben decision needed
+  unless he wants a third-party route taken anyway.
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15 and
