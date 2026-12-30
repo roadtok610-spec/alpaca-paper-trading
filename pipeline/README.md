@@ -405,6 +405,38 @@ terms reading).
   AP wire and Google News is already a source, so AP
   stays unregistered with no Ben decision needed
   unless he wants a third-party route taken anyway.
+- CNBC Top News **enabled Dec 30, 2026 shadow-first at q30
+  tick-phase offset 15** (`cnbc-top-news`, Ben-queued feed
+  check via Data #pipeline ts 1798581128.078689). Verdict:
+  add Top News, keep Finance, skip Business News. Firsthand
+  probe Dec 30, 2026: Top News (`id/100003114`, ttl=60) 30
+  items with 11 dated that day, while Finance (`id/10000664`)
+  had 0 that day (newest Dec 29, oldest Dec 9 -- a slow
+  curated section feed, ~1/day) and Business News
+  (`id/10001147`) only 1 that day (oldest Dec 15), so
+  Business News is not registered. Descriptions are
+  ~100-170-char summaries, so no body is stamped and bodies
+  land via the scraper; the feed mixes in CNBC Pro/Investing
+  Club items whose bodies may be premium (counted failures,
+  never circumvented). `robots.txt`'s `*` group disallows
+  neither `/id/` RSS paths nor dated article paths (a large
+  named AI/data-crawler group is disallowed everything
+  except `/select/`; the ingest UA is not named), no
+  Crawl-delay, and a sampled same-day article loaded full
+  body text with no paywall. Terms as written (CNBC
+  supplemental terms + Versant ToS, read firsthand Dec 30,
+  2026) are personal/non-commercial with a data-extraction
+  bar and no RSS carve-out -- same family as `cnbc-finance`;
+  Ben's assignment is the recorded reading for this paper
+  project, revisit before real money. Offset 15 staggers it
+  opposite `cnbc-finance` :00/:30 so `www.cnbc.com` is hit
+  at most once per tick window; record_id is family-level,
+  so an article in both feeds is one record. Scheduled ticks
+  are dry-run and writes Ben-gated; storage of this new feed
+  is **not** covered by Ben's Dec 29, 2026 ruling, so no
+  write dispatch may include `cnbc-top-news` records until
+  he explicitly accepts storing them (exclude or disable it
+  if the writes flip comes first).
 - Outlet RSS (Phase 6a/6b): CNBC Finance and Benzinga **enabled
   Dec 26, 2026 shadow-first at q30**, Nasdaq Stocks enabled
   Dec 28, 2026 shadow-first at q30 tick-phase offset 15 and

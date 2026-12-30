@@ -80,7 +80,8 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
                           "federal-reserve-press-releases",
                           "oilprice-main",
                           "thestreet-full",
-                          "zero-hedge-feed"])
+                          "zero-hedge-feed",
+                          "cnbc-top-news"])
 
     def test_feed_url(self):
         self.assertEqual(
