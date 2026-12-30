@@ -47,7 +47,7 @@ OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
                    "nasdaq", "investing", "seeking-alpha",
                    "business-insider", "yahoo-finance",
                    "federal-reserve", "oilprice",
-                   "thestreet")
+                   "thestreet", "zero-hedge")
 # Pinned feed kind per outlet family: every outlet feed is RSS
 # 2.0 except Business Insider, whose custom/all feed is Atom
 # (probed live Dec 29, 2026). A kind flip would dispatch the
@@ -313,6 +313,11 @@ def validate_registry(data):
                             # spanned ~16h at probe, so q30
                             # loses nothing).
                             "thestreet": 30,
+                            # Zero Hedge q30 Dec 30, 2026
+                            # (shadow, offset 15; 25-item
+                            # FeedBurner window spanned ~13h
+                            # at probe, so q30 loses nothing).
+                            "zero-hedge": 30,
                             # Yahoo registered DISABLED Dec 29,
                             # 2026 (recheck: feed-host robots
                             # disallow-all, terms bar automated

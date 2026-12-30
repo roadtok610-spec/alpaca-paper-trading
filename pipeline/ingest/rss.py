@@ -143,10 +143,17 @@ def parse_rss(feed_bytes, source_id):
         # triage materializes into bodies/ as text/plain, and
         # markup-only descriptions extract to blank and stamp
         # nothing. Other outlets' descriptions stay verbatim.
-        if source_id == "benzinga":
+        # Zero Hedge (Dec 30, 2026 probe, Primary's slice of
+        # Ben's noon shadow-source target): same shape -- no
+        # content:encoded, description is the full article
+        # HTML (4.4-19.5k chars, byline-terminated), stamped
+        # zero-hedge-rss-full-text. Premium teasers, if they
+        # ever enter the feed, would stamp on presence alone:
+        # the same known bound as Benzinga, watched in shadow.
+        if source_id in ("benzinga", "zero-hedge"):
             description = html_to_text(description)
-        body_source = ("benzinga-rss-full-text"
-                       if source_id == "benzinga"
+        body_source = ("%s-rss-full-text" % source_id
+                       if source_id in ("benzinga", "zero-hedge")
                        and description.strip() else "")
         result.records.append(RawObservation(
             source_native_id=guid or link,

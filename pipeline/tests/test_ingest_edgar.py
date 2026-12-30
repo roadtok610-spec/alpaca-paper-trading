@@ -83,7 +83,8 @@ class EdgarRegistryTestCase(unittest.TestCase):
                           "finnhub-general",
                           "federal-reserve-press-releases",
                           "oilprice-main",
-                          "thestreet-full"])
+                          "thestreet-full",
+                          "zero-hedge-feed"])
 
     def test_edgar_feed_url(self):
         # Exact URLs pinned (Data packet nit: pin the EDGAR URL
