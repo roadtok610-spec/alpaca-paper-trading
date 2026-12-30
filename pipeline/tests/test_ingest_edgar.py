@@ -79,7 +79,6 @@ class EdgarRegistryTestCase(unittest.TestCase):
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
-                          "nasdaq-stocks",
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",

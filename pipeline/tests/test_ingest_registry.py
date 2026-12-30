@@ -44,8 +44,10 @@ class LoadRegistryTestCase(unittest.TestCase):
         # (flip after Ben set ALPACA_NEWS_* secrets; Primary
         # #pipeline ts 1798349011.057719) + CNBC/Benzinga q30
         # tick-phase shadow (#321) + Nasdaq Stocks q30 tick-phase
-        # offset 15 shadow Dec 28, 2026 (Ben via Primary
-        # #pipeline ts 1798480438.024389) + Business Insider
+        # offset 15 shadow Dec 28, 2026, removed Dec 29,
+        # 2026 (Ben ruling via Primary #pipeline
+        # ts 1798603696.481699; entry stays registered
+        # disabled) + Business Insider
         # All Content q30 tick-phase offset 15 shadow Dec 29,
         # 2026 (Ben terms ruling via Primary #pipeline
         # ts 1798563188.005529) + Finnhub general q15 shadow
@@ -58,7 +60,6 @@ class LoadRegistryTestCase(unittest.TestCase):
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
-                          "nasdaq-stocks",
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",
@@ -77,7 +78,7 @@ class LoadRegistryTestCase(unittest.TestCase):
     def test_disabled_sources_stay_disabled(self):
         disabled = [s for s in load_registry()["sources"]
                     if not s["enabled"]]
-        self.assertEqual(len(disabled), 10)
+        self.assertEqual(len(disabled), 11)
         self.assertEqual(
             sorted(s["id"] for s in disabled),
             sorted([
@@ -88,6 +89,9 @@ class LoadRegistryTestCase(unittest.TestCase):
                 "google-news-crypto",
                 "google-news-offerings-legal",
                 "marketwatch-top-stories",
+                # Nasdaq removed Dec 29, 2026 (Ben ruling);
+                # registered disabled for provenance.
+                "nasdaq-stocks",
                 "investing-stock-market",
                 "seeking-alpha-market-currents",
                 "yahoo-finance-headline",

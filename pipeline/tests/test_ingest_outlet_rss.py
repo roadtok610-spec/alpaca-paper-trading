@@ -94,14 +94,13 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.outlets = [s for s in self.registry["sources"]
                         if s["family"] in OUTLET_FAMILIES]
 
-    def test_outlets_registered_cnbc_benzinga_nasdaq_enabled_q30(self):
+    def test_outlets_registered_cnbc_benzinga_enabled_q30(self):
         self.assertEqual(sorted(s["id"] for s in self.outlets),
                          sorted(EXPECTED))
         for source in self.outlets:
             family, host, url = EXPECTED[source["id"]]
             live = source["id"] in ("cnbc-finance",
                                     "benzinga-top-stories",
-                                    "nasdaq-stocks",
                                     "business-insider-all",
                                     "federal-reserve-press-releases",
                                     "oilprice-main")
@@ -129,9 +128,15 @@ class OutletRegistryTestCase(unittest.TestCase):
             self.assertEqual(feed_url(source), url)
             self.assertEqual(source["reconciliation"],
                              "statistical-only")
-            self.assertEqual(source["terms_status"],
-                             "verified" if live
-                             else "pending-verification")
+            # Nasdaq's terms reading was verified Dec 28,
+            # 2026 and stays recorded after its Dec 29
+            # removal; every other disabled outlet is still
+            # pending verification.
+            self.assertEqual(
+                source["terms_status"],
+                "verified" if live or
+                source["id"] == "nasdaq-stocks"
+                else "pending-verification")
             self.assertTrue(source["outlet_name"].strip())
             self.assertTrue(source["outlet_url"].startswith("https://"))
         enabled = enabled_sources(self.registry)
@@ -142,11 +147,25 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "edgar-8k", "edgar-6k",
                           "alpaca-news", "cnbc-finance",
                           "benzinga-top-stories",
-                          "nasdaq-stocks",
                           "business-insider-all",
                           "finnhub-general",
                           "federal-reserve-press-releases",
                           "oilprice-main"])
+
+    def test_nasdaq_removed_registered_disabled(self):
+        # Ben ruling Dec 29, 2026 via Primary (#pipeline
+        # ts 1798603696.481699): remove Nasdaq from sources
+        # (tarpit from our hosts + canary body-fetch 403s).
+        # The entry stays registered disabled for provenance
+        # of records already ingested; nothing polls it.
+        nasdaq = [s for s in self.outlets
+                  if s["id"] == "nasdaq-stocks"]
+        self.assertEqual(len(nasdaq), 1)
+        self.assertFalse(nasdaq[0]["enabled"])
+        self.assertIn("1798603696.481699", nasdaq[0]["notes"])
+        self.assertNotIn(
+            "nasdaq-stocks",
+            [s["id"] for s in enabled_sources(self.registry)])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
