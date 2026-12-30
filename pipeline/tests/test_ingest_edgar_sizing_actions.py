@@ -89,6 +89,41 @@ class MeasureTests(unittest.TestCase):
             self.assertIn(CONTACT, headers["User-Agent"])
         self.assertNotIn(CONTACT, json.dumps(report))
 
+    def test_role_pair_accessions_recorded_paired(self):
+        # Two entries, one filing (13D role-pair shape): the
+        # atom() helper mints a distinct accession per entry,
+        # so build the paired feed by hand.
+        entry = (
+            "<entry><title>SCHEDULE 13D - Example Co "
+            "(0000000001) (%s)</title>"
+            "<link href=\"https://www.sec.gov/x/1\"/>"
+            "<id>urn:tag:sec.gov,2026:accession-number="
+            "0000000001-26-000007</id>"
+            "<category term=\"SCHEDULE 13D\"/>"
+            "<updated>%s</updated>"
+            "<summary>Accession Number: "
+            "0000000001-26-000007</summary></entry>")
+        feed = ("<?xml version=\"1.0\"?>"
+                "<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                + entry % ("Filer", iso(2))
+                + entry % ("Subject", iso(2))
+                + "</feed>").encode()
+        report, calls, sleeps = self.run_measure(
+            feeds={"SCHEDULE 13D": feed})
+        form = report["forms"][3]
+        self.assertEqual(form["entries"], 2)
+        self.assertEqual(form["entries_recorded"], [
+            {"updated": iso(2),
+             "accession": "0000000001-26-000007"},
+            {"updated": iso(2),
+             "accession": "0000000001-26-000007"}])
+        summary = form["summary"]
+        self.assertEqual(summary["unique_accessions"], 1)
+        self.assertEqual(
+            summary["entries_per_unique_accession"], 2.0)
+        self.assertEqual(
+            summary["unique_accessions_in_window"], 1)
+
     def test_post_close_sample_is_form4_only_no_sleep(self):
         report, calls, sleeps = self.run_measure(
             sample="post_close_form4")

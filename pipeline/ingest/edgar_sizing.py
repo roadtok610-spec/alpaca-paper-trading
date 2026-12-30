@@ -59,6 +59,21 @@ Definitions pinned here so every recompute agrees:
   fresh_per_window as a lower bound with exact=False; it
   never extrapolates a rate from the page span. Span is
   reported as evidence, not converted into a filing count.
+- Entries are not filings: the Dec 29 daytime sample's
+  SCHEDULE 13D page carried 100 entries over 50 unique
+  timestamps, each twice (role-pair entries per filing), so
+  an entry count read as a filing count overstates volume
+  2x while page-slot depth is still priced in entries.
+  When the caller records each entry's accession number
+  (``entry_accessions``, parallel to the stamps), the
+  summary also pins unique_accessions,
+  entries_per_unique_accession, duplicate_entries, and
+  unique_accessions_in_window -- Data's pin before any 13D
+  depth reliance (#prs ts 1798584386.212059). Without
+  recorded accessions those fields are None, never guessed
+  from duplicate timestamps; an entry with no accession
+  makes the unique counts inexact (lower bounds), counted
+  in missing_accessions.
 """
 import math
 from datetime import datetime, timedelta, timezone
@@ -95,7 +110,8 @@ def _parse_stamp(value):
 
 def summarize_page(form_type, fetched_at, entry_timestamps,
                    window_minutes=DEFAULT_WINDOW_MINUTES,
-                   page_size=DEFAULT_PAGE_SIZE):
+                   page_size=DEFAULT_PAGE_SIZE,
+                   entry_accessions=None):
     """Summarize one recorded page-1 fetch for one form.
 
     ``entry_timestamps`` are the page's entry stamps as recorded
@@ -105,6 +121,12 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
     for pagination page-full detection. Callers who recorded
     only exact-form entries must say so via a smaller
     ``page_size`` or the censoring flag will understate.
+
+    ``entry_accessions`` optionally records each entry's
+    accession number in the same order (None/blank where the
+    entry carried none). It must be parallel to
+    ``entry_timestamps``; a length mismatch is a caller bug
+    and raises, never a silently truncated identity list.
 
     Returns a plain dict (JSON-shaped, ISO strings) so the
     recorded fields and the summary can sit side by side in a
@@ -139,7 +161,56 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
                     and oldest > window_start)
     exact = (not censored and unparseable == 0
              and future_dated == 0)
-    return {
+
+    # Unique-accession identity (entries != filings). Only
+    # computed from recorded accessions; duplicate timestamps
+    # alone prove nothing about identity.
+    if entry_accessions is None:
+        accession_identity = {
+            "accession_identity_recorded": False,
+            "unique_accessions": None,
+            "duplicate_entries": None,
+            "entries_per_unique_accession": None,
+            "unique_accessions_in_window": None,
+            "missing_accessions": None,
+            "unique_accessions_exact": False,
+        }
+    else:
+        if len(entry_accessions) != entries:
+            raise ValueError(
+                "entry_accessions must be parallel to "
+                "entry_timestamps (%d != %d)"
+                % (len(entry_accessions), entries))
+        identified = []
+        missing = 0
+        unique_in_window = set()
+        for value, raw_accession in zip(entry_timestamps,
+                                        entry_accessions):
+            accession = (raw_accession.strip()
+                         if isinstance(raw_accession, str)
+                         else None)
+            if not accession:
+                missing += 1
+                continue
+            identified.append(accession)
+            stamp = _parse_stamp(value)
+            if stamp is not None and window_start < stamp <= fetched:
+                unique_in_window.add(accession)
+        unique = len(set(identified))
+        accession_identity = {
+            "accession_identity_recorded": True,
+            "unique_accessions": unique,
+            "duplicate_entries": len(identified) - unique,
+            "entries_per_unique_accession": (
+                len(identified) / unique if unique else None),
+            "unique_accessions_in_window": len(unique_in_window),
+            "missing_accessions": missing,
+            # Exact only when the entry count itself is exact
+            # and every entry carried an identity; otherwise
+            # the unique counts are lower bounds.
+            "unique_accessions_exact": exact and missing == 0,
+        }
+    summary = {
         "form_type": form_type,
         "fetched_at": fetched.isoformat(),
         "window_minutes": window_minutes,
@@ -160,6 +231,8 @@ def summarize_page(form_type, fetched_at, entry_timestamps,
         "fresh_per_window": in_window,
         "fresh_per_window_exact": exact,
     }
+    summary.update(accession_identity)
+    return summary
 
 
 def pages_needed(summary, page_size=DEFAULT_PAGE_SIZE,

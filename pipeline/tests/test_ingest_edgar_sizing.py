@@ -105,6 +105,75 @@ class SummarizePageTestCase(unittest.TestCase):
             summarize_page("4", datetime(2026, 12, 29, 21, 30), [])
 
 
+class UniqueAccessionTestCase(unittest.TestCase):
+    # Data pin (#prs ts 1798584386.212059): 13D page entries
+    # are role pairs per filing, so unique accessions and
+    # entries-per-unique must be pinned before depth reliance.
+    def test_role_pair_entries_count_once_per_filing(self):
+        # 100 entries / 50 filings, each accession twice, all
+        # in window: the Dec 29 daytime 13D shape.
+        page = stamps(*[i / 10 for i in range(50)] * 2)
+        accessions = ["0000000001-26-%06d" % i
+                      for i in range(50)] * 2
+        summary = summarize_page("SCHEDULE 13D", FETCHED, page,
+                                 entry_accessions=accessions)
+        self.assertTrue(summary["accession_identity_recorded"])
+        self.assertEqual(summary["entries"], 100)
+        self.assertEqual(summary["unique_accessions"], 50)
+        self.assertEqual(summary["duplicate_entries"], 50)
+        self.assertEqual(
+            summary["entries_per_unique_accession"], 2.0)
+        self.assertEqual(
+            summary["unique_accessions_in_window"], 50)
+        self.assertEqual(summary["missing_accessions"], 0)
+
+    def test_unique_in_window_uses_paired_stamps(self):
+        # Same filing straddling the window start counts once
+        # in-window; a filing only outside does not.
+        summary = summarize_page(
+            "SCHEDULE 13D", FETCHED, stamps(20, 5, 30),
+            entry_accessions=["0000000001-26-000001",
+                              "0000000001-26-000001",
+                              "0000000001-26-000002"])
+        self.assertEqual(summary["unique_accessions"], 2)
+        self.assertEqual(
+            summary["unique_accessions_in_window"], 1)
+        self.assertTrue(summary["unique_accessions_exact"])
+
+    def test_missing_accession_makes_unique_inexact(self):
+        summary = summarize_page(
+            "4", FETCHED, stamps(1, 2, 3),
+            entry_accessions=["0000000001-26-000001", None, "  "])
+        self.assertEqual(summary["unique_accessions"], 1)
+        self.assertEqual(summary["missing_accessions"], 2)
+        self.assertFalse(summary["unique_accessions_exact"])
+        # Entry count itself stays exact; only identity is not.
+        self.assertTrue(summary["fresh_per_window_exact"])
+
+    def test_no_accessions_recorded_is_none_never_guessed(self):
+        # Duplicate timestamps alone prove no identity.
+        summary = summarize_page("SCHEDULE 13D", FETCHED,
+                                 stamps(1, 1))
+        self.assertFalse(summary["accession_identity_recorded"])
+        self.assertIsNone(summary["unique_accessions"])
+        self.assertIsNone(
+            summary["entries_per_unique_accession"])
+        self.assertFalse(summary["unique_accessions_exact"])
+
+    def test_accession_length_mismatch_raises(self):
+        with self.assertRaises(ValueError):
+            summarize_page("4", FETCHED, stamps(1, 2),
+                           entry_accessions=[
+                               "0000000001-26-000001"])
+
+    def test_empty_page_unique_is_zero_not_division(self):
+        summary = summarize_page("4", FETCHED, [],
+                                 entry_accessions=[])
+        self.assertEqual(summary["unique_accessions"], 0)
+        self.assertIsNone(
+            summary["entries_per_unique_accession"])
+
+
 class PagesNeededTestCase(unittest.TestCase):
     def test_depth_from_exact_rate(self):
         summary = summarize_page("4", FETCHED, stamps(1) * 250,

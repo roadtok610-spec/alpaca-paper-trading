@@ -198,7 +198,14 @@ terms reading).
   sleep waits at most 225s, first fetch never sleeps) and
   allocates pages round-robin across forms so truncation cannot
   starve the last form, naming any starved form and any form
-  whose need is only a lower bound. It fetches nothing itself.
+  whose need is only a lower bound. Entries are not filings
+  (the Dec 29 daytime 13D page was 100 entries over 50 filings,
+  role-pair entries): when each entry's accession is recorded
+  alongside its stamp, the summary also pins unique accessions,
+  entries-per-unique-accession, and unique-in-window, with a
+  missing accession making the unique counts inexact; without
+  recorded accessions those fields are `None`, never guessed
+  from duplicate timestamps. It fetches nothing itself.
 - `edgar_sizing_actions.py` + `.github/workflows/
   pipeline-edgar-sizing.yml` — dispatch-only page-1 sizing
   measurement (Dec 29, 2026, QA; Primary #prs
@@ -210,7 +217,10 @@ terms reading).
   value never in the report). The report carries the raw
   entry timestamps per form (spill included) in the run log
   and as an artifact for Data's independent recompute, plus
-  exact-form/spill counts and the `edgar_sizing` summary.
+  each entry's accession paired with its stamp
+  (`entries_recorded`, feed order) for unique-accession
+  recompute, exact-form/spill counts and the `edgar_sizing`
+  summary.
   Measurement only: registry untouched, nothing registered/
   enabled/polled/stored, `writes_attempted` 0.
 - `alpaca_news.py` — Alpaca News API JSON parser (Phase 5b;
