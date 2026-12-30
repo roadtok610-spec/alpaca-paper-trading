@@ -128,7 +128,8 @@ from .seen_set import (
     url_hash,
     validate_prior_report,
 )
-from .rss import FeedParseError, parse_outlet_atom, parse_rss
+from .rss import (FEED_BODY_FAMILIES, FeedParseError,
+                  parse_outlet_atom, parse_rss)
 from .duplicate_guard import (
     DuplicateGuardError,
     check_and_claim,
@@ -1317,8 +1318,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "next_page_token_present":
                         next_page_token_present,
                 }
-                if entry["family"] in ("benzinga", "zero-hedge",
-                                        "business-insider"):
+                if entry["family"] in FEED_BODY_FAMILIES:
                     # Shadow unstamped-rate evidence (Data nit
                     # on #389): the feed-body stamp is
                     # length-floored on extracted text, so
@@ -1330,6 +1330,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     # Parsed (pre-dedupe) records are the
                     # denominator; a Business Insider
                     # summary-fallback entry counts unstamped.
+                    # Read an aggregated rate as a per-tick
+                    # window rate (window-weighted, parse
+                    # failures excluded), not a fresh-item
+                    # rate -- a fresh denominator binds before
+                    # the counter is cited as storage evidence
+                    # (Data nit on #390).
                     stamped = sum(
                         1 for obs in parsed_records
                         if obs.body_source)
