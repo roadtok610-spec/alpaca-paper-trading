@@ -203,7 +203,12 @@ terms reading).
   role-pair entries): when each entry's accession is recorded
   alongside its stamp, the summary also pins unique accessions,
   entries-per-unique-accession, and unique-in-window, with a
-  missing accession making the unique counts inexact; without
+  missing accession making the unique counts inexact and
+  withholding the duplicate/ratio fields (`None`, never
+  identified-only values dressed as page facts); exactness is
+  split page-scope vs window-scope
+  (`unique_accessions_exact_for_page` ignores censoring,
+  `unique_accessions_exact_for_window` folds it in); without
   recorded accessions those fields are `None`, never guessed
   from duplicate timestamps. It fetches nothing itself.
 - `edgar_sizing_actions.py` + `.github/workflows/
@@ -218,7 +223,8 @@ terms reading).
   entry timestamps per form (spill included) in the run log
   and as an artifact for Data's independent recompute, plus
   each entry's accession paired with its stamp
-  (`entries_recorded`, feed order) for unique-accession
+  (`entries_recorded`, feed order; link selected by
+  `parse_atom`'s own rel rule) for unique-accession
   recompute, exact-form/spill counts and the `edgar_sizing`
   summary.
   Measurement only: registry untouched, nothing registered/
