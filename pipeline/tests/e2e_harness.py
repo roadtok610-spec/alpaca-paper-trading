@@ -3,7 +3,11 @@ ts 1798613232.484769; QA additions ts 1798613802.957419;
 step 2 closes Data's three #382 nits, #prs thread
 ts 1798638268.001649: provenance contents validated, the
 decide step runs the real close dispatch, and the fake
-store honours conditional/HEAD semantics).
+store honours conditional/HEAD semantics; step 3, Primary
+ordering #pipeline ts 1798650407.341049: fault injection
+on the fake store, closing Data's two #386 nits first --
+captured source="none" refused, weak/list ETag
+conditionals honoured with S3 comparison rules).
 
 One stateful fake R2 transport backs the real writer/store
 code paths, so a scenario can run several sequential ticks
@@ -107,7 +111,7 @@ def validate_provenance_stamp(fixture_name, stamp):
     if parsed.isoformat() != capture_date:
         refuse("capture_date %r is not YYYY-MM-DD"
                % (capture_date,))
-    for field in ("capture_vantage", "terms_reading"):
+    for field in ("source", "capture_vantage", "terms_reading"):
         if stamp[field].strip().lower().startswith("none"):
             refuse("captured fixture %s reads %r; 'none' is "
                    "only honest for a synthetic fixture"
@@ -137,12 +141,18 @@ class FakeR2Transport:
     the 1000-key page); a prefix matching more keys than
     that fails loud here rather than silently truncating.
 
-    Fidelity (Data #382 nit 3): conditional writes are
-    honoured -- ``If-None-Match`` / ``If-Match`` against the
-    stored ETag (content MD5, S3-shaped) refuse with 412
-    and leave the object untouched, so a future create-only
-    writer cannot pass here while overwriting in R2. HEAD
-    answers existence without a body. DELETE stays S3-
+    Fidelity (Data #382 nit 3, #386 nit 2): conditional
+    writes are honoured -- ``If-None-Match`` / ``If-Match``
+    against the stored ETag (content MD5, S3-shaped) refuse
+    with 412 and leave the object untouched, so a future
+    create-only writer cannot pass here while overwriting
+    in R2. Comparison follows S3: ``If-None-Match`` is a
+    weak comparison (``W/"x"`` matches ``"x"``) over a
+    comma-separated list or ``*``; ``If-Match`` is strong
+    (a weak tag never matches) over a list or ``*``. A
+    malformed conditional refuses 400 rather than landing.
+    HEAD answers existence without a body, absent included.
+    DELETE stays S3-
     faithful (204 whether or not the key existed) but the
     outcome is recorded in ``delete_outcomes`` so a scenario
     can tell a real deletion from a no-op. Today's writer
@@ -154,6 +164,22 @@ class FakeR2Transport:
         self.objects = {}  # key -> (body bytes, last_modified)
         self.calls = []    # (method, key-or-prefix), no headers
         self.delete_outcomes = []  # (key, existed) per DELETE
+        self.put_failures = {}  # key -> remaining injected 500s
+
+    def fail_next_put(self, key, times=1):
+        """Inject a 500 on the next ``times`` PUTs of ``key``.
+
+        Fault injection (step 3): the object is untouched,
+        as a server-side Put failure leaves it, so a scenario
+        can strand a multi-Put dispatch mid-landing (e.g. log
+        landed, report Put failed) and then re-dispatch the
+        recovery over the same shared state.
+        """
+        if not isinstance(times, int) or isinstance(times, bool) \
+                or times < 1:
+            raise ValueError("times must be a positive int")
+        self.put_failures[key] = \
+            self.put_failures.get(key, 0) + times
 
     def keys(self, prefix=""):
         return sorted(k for k in self.objects
@@ -171,7 +197,10 @@ class FakeR2Transport:
         self.calls.append((method, key))
         if method in ("GET", "HEAD"):
             if key not in self.objects:
-                return 404, {}, (b"<Error><Code>NoSuchKey</Code>"
+                # HEAD never carries a body, error included
+                # (Data #386 nit 2); GET keeps the S3 error.
+                return 404, {}, (b"" if method == "HEAD" else
+                                 b"<Error><Code>NoSuchKey</Code>"
                                  b"</Error>")
             stored, modified = self.objects[key]
             meta = {"ETag": self._etag(stored),
@@ -181,6 +210,10 @@ class FakeR2Transport:
                             "%a, %d %b %Y %H:%M:%S GMT")}
             return 200, meta, stored if method == "GET" else b""
         if method == "PUT":
+            if self.put_failures.get(key, 0) > 0:
+                self.put_failures[key] -= 1
+                return 500, {}, (b"<Error><Code>InternalError"
+                                 b"</Code></Error>")
             refusal = self._conditional_refusal(key, headers)
             if refusal is not None:
                 return refusal
@@ -197,25 +230,62 @@ class FakeR2Transport:
     def _etag(body):
         return '"%s"' % hashlib.md5(body).hexdigest()
 
+    @staticmethod
+    def _parse_etag_list(value):
+        """ETag list -> [(weak, opaque)] / "*" / None malformed.
+
+        S3 conditional headers carry ``*`` or a comma-
+        separated list of entity tags, each ``"opaque"`` or
+        weak ``W/"opaque"``. Anything else is malformed and
+        must refuse, never silently land as no-match.
+        """
+        text = str(value).strip()
+        if text == "*":
+            return "*"
+        tags = []
+        for token in text.split(","):
+            token = token.strip()
+            weak = token.startswith("W/")
+            if weak:
+                token = token[2:]
+            if len(token) < 2 or token[0] != '"' \
+                    or token[-1] != '"' or '"' in token[1:-1]:
+                return None
+            tags.append((weak, token))
+        return tags or None
+
     def _conditional_refusal(self, key, headers):
-        """412 response if a conditional PUT must not land."""
+        """412/400 response if a conditional PUT must not land."""
         lowered = {str(name).lower(): value
                    for name, value in (headers or {}).items()}
         exists = key in self.objects
         current = self._etag(self.objects[key][0]) if exists \
             else None
         if_none = lowered.get("if-none-match")
-        if if_none is not None and exists and (
-                if_none.strip() == "*"
-                or if_none.strip() == current):
-            return self._precondition_failed()
+        if if_none is not None:
+            tags = self._parse_etag_list(if_none)
+            if tags is None:
+                return self._malformed_conditional()
+            # Weak comparison: W/"x" matches stored "x".
+            if exists and (tags == "*" or any(
+                    opaque == current for _weak, opaque in tags)):
+                return self._precondition_failed()
         if_match = lowered.get("if-match")
-        if if_match is not None and (
-                not exists
-                or (if_match.strip() != "*"
-                    and if_match.strip() != current)):
-            return self._precondition_failed()
+        if if_match is not None:
+            tags = self._parse_etag_list(if_match)
+            if tags is None:
+                return self._malformed_conditional()
+            # Strong comparison: a weak tag never matches.
+            if not exists or not (tags == "*" or any(
+                    not weak and opaque == current
+                    for weak, opaque in tags)):
+                return self._precondition_failed()
         return None
+
+    @staticmethod
+    def _malformed_conditional():
+        return 400, {}, (b"<Error><Code>InvalidArgument"
+                         b"</Code></Error>")
 
     @staticmethod
     def _precondition_failed():
