@@ -31,10 +31,12 @@ storage class only.
     `fail_next_puts_auth(n)`, `set_kill_switch_unreadable()` for
     rehearsing cap-hit, auth-outage, and kill-switch drills.
 - `tests/test_mock_r2.py` — offline unittest suite for the mock.
-- `tests/e2e_harness.py` + `tests/test_e2e_golden.py` — hermetic
-  E2E steps 1–2 (Data report #ops ts 1798613232.484769, QA
-  additions ts 1798613802.957419; step 2 closes Data's three
-  #382 nits): one stateful fake R2 transport backs the real
+- `tests/e2e_harness.py` + `tests/test_e2e_golden.py` +
+  `tests/test_e2e_fault_injection.py` — hermetic E2E steps 1–3
+  (Data report #ops ts 1798613232.484769, QA additions
+  ts 1798613802.957419; step 2 closes Data's three #382 nits,
+  step 3 the fault-injection set closing Data's two #386 nits
+  first): one stateful fake R2 transport backs the real
   writer/store paths so a scenario runs sequential ticks over
   shared state (ingest → triage → decide via the real close
   dispatch → re-ingest → dedupe, already_curated > 0, exact-cover
@@ -44,12 +46,26 @@ storage class only.
   fixture needs a provenance stamp in the harness whose contents
   validate (kind / source / capture date / vantage / terms
   reading; only an explicitly synthetic stamp may lack a capture
-  date); no article-body fixture is captured or replayed until
-  Ben rules, and feed-payload fixtures need their per-source
-  terms check before capture. The fake honours conditional PUT
-  (412, object untouched), HEAD, and records delete outcomes.
-  Fault injection, per-source recorded-shape fixtures + phase
-  matrix, and shadow assertion bands remain later steps.
+  date, and a captured stamp's source / vantage / terms may not
+  read "none"); no article-body fixture is captured or replayed
+  until Ben rules, and feed-payload fixtures need their
+  per-source terms check before capture. The fake honours
+  conditional PUT with S3 comparison rules (If-None-Match weak
+  over a list or `*`, If-Match strong; 412, object untouched;
+  malformed conditional 400), HEAD (no body, absent included),
+  records delete outcomes, and injects per-key Put 500s
+  (`fail_next_put`) so a multi-Put dispatch can be stranded
+  mid-landing. Fault injection covers, over shared fake state:
+  shifted partition without the supersede flag fails closed
+  (no Put, no scrape), with the flag lands the v1 report+log
+  pair beside the preserved originals and close exact-covers
+  against v1, a partial supersede landing (log v1 landed,
+  report Put injected-500) refuses an identical-partition
+  repair and recovers by re-dispatching the sanctioned
+  supersede, a differing log-ahead is refused unoverwritten,
+  and a malformed headline-log name refuses both entry paths
+  with no writes. Per-source recorded-shape fixtures + phase
+  matrix and shadow assertion bands remain later steps.
 
 ## Running the tests
 
