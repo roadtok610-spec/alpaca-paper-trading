@@ -270,7 +270,8 @@ class DecisionIndexDesignNoteTestCase(unittest.TestCase):
                           "federal-reserve-press-releases",
                           "oilprice-main",
                           "thestreet-full",
-                          "zero-hedge-feed"])
+                          "zero-hedge-feed",
+                          "cnbc-top-news"])
 
     def test_readme_links_the_note_and_numbers(self):
         with open(README_PATH, encoding="utf-8") as fh:

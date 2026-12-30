@@ -18,6 +18,12 @@ sampled bodies premium teasers -- see registry notes); Zacks
 (also 6b in the plan) is deliberately NOT registered: no clear
 public Zacks feed URL was found -- a guessed URL would be fake
 coverage. Nothing polls
+CNBC Top News enabled Dec 30, 2026 shadow-first q30
+tick-phase offset 15 (Ben-queued feed check via Data:
+cnbc-finance is a slow curated section feed, Top News churns,
+Business News is slow curated too and stays unregistered;
+storage not covered by Ben's Dec 29 ruling, shadow-only).
+Nothing polls
 them: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
@@ -92,6 +98,9 @@ EXPECTED = {
     "zero-hedge-feed": (
         "zero-hedge", "feeds.feedburner.com",
         "https://feeds.feedburner.com/zerohedge/feed"),
+    "cnbc-top-news": (
+        "cnbc", "www.cnbc.com",
+        "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
 }
 
 
@@ -117,7 +126,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "federal-reserve-press-releases",
                                     "oilprice-main",
                                     "thestreet-full",
-                                    "zero-hedge-feed")
+                                    "zero-hedge-feed",
+                                    "cnbc-top-news")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -166,7 +176,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "federal-reserve-press-releases",
                           "oilprice-main",
                           "thestreet-full",
-                          "zero-hedge-feed"])
+                          "zero-hedge-feed",
+                          "cnbc-top-news"])
 
     def test_nasdaq_removed_registered_disabled(self):
         # Ben ruling Dec 29, 2026 via Primary (#pipeline
@@ -182,6 +193,32 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertNotIn(
             "nasdaq-stocks",
             [s["id"] for s in enabled_sources(self.registry)])
+
+    def test_cnbc_top_news_added_finance_kept_business_skipped(self):
+        # Ben-queued CNBC feed check (Data #pipeline
+        # ts 1798581128.078689), probed firsthand Dec 30,
+        # 2026: Top News 30 items / 11 dated that day vs
+        # Finance 0 that day (newest Dec 29) and Business
+        # News 1 that day (oldest Dec 15). Top News is added,
+        # Finance kept (family-level record_id dedupes the
+        # overlap), Business News deliberately not registered.
+        by_id = {s["id"]: s for s in self.outlets}
+        self.assertNotIn("cnbc-business-news", by_id)
+        top = by_id["cnbc-top-news"]
+        finance = by_id["cnbc-finance"]
+        self.assertTrue(top["enabled"] and finance["enabled"])
+        self.assertEqual(top["family"], finance["family"])
+        # Same host, opposite tick-phase offsets: www.cnbc.com
+        # is hit at most once per tick window.
+        self.assertEqual(top["host"], finance["host"])
+        self.assertEqual(
+            (finance["phase_offset_minutes"],
+             top["phase_offset_minutes"]), (0, 15))
+        # Storage is NOT covered by Ben's Dec 29, 2026 ruling
+        # (then-current sources + Finnhub/Yahoo): shadow-only
+        # until he explicitly accepts this feed.
+        self.assertIn("STORAGE NOT COVERED", top["notes"])
+        self.assertIn("1798581128.078689", top["notes"])
 
     def test_enabling_without_terms_verification_rejected(self):
         # Every outlet, 6a and 6b alike: no terms verification,
@@ -281,7 +318,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                      10),
                                     ("oilprice-main", 15),
                                     ("thestreet-full", 15),
-                                    ("zero-hedge-feed", 15)):
+                                    ("zero-hedge-feed", 15),
+                                    ("cnbc-top-news", 15)):
             bad = copy.deepcopy(self.registry)
             for source in bad["sources"]:
                 if source["id"] == outlet_id:
