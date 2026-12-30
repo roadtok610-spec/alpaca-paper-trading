@@ -26,6 +26,12 @@ them, not aggregates alone. Prefix spill occupies page
 slots, so raw stamps cover every entry on the page;
 exact-form record / filtered_form_mismatch / failure counts
 ride alongside from parse_atom with the exact-form filter.
+Each entry's accession number is recorded paired with its
+stamp (``entries_recorded``, feed order): the Dec 29 daytime
+13D page was 100 entries over 50 filings (role-pair entries),
+so unique-accession counting -- not duplicate timestamps --
+is the identity evidence Data pinned before 13D depth
+reliance (#prs ts 1798584386.212059).
 
 Fail-closed shapes: missing/blank/malformed
 USER_AGENT_CONTACT refuses before any fetch (same preflight
@@ -46,7 +52,9 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from pipeline.ingest import edgar_sizing, registry
-from pipeline.ingest.edgar import FeedParseError, parse_atom
+from pipeline.ingest.edgar import (ACCESSION_RE,
+                                   FeedParseError,
+                                   parse_atom)
 from pipeline.ingest.fetcher import (FetchError, UrllibTransport,
                                      fetch_feed)
 
@@ -95,6 +103,48 @@ def entry_timestamps(feed_bytes):
                 break
         stamps.append(updated)
     return stamps
+
+
+def _child_text(entry, name):
+    for child in entry:
+        if _localname(child.tag) == name:
+            return (child.text or "").strip()
+    return ""
+
+
+def entry_accessions(feed_bytes):
+    """Accession number per entry, feed order; None if absent.
+
+    Same identity source order as parse_atom (entry <id>,
+    then summary, then link href), so the sizing identity
+    agrees with the records the ingest parser would key on.
+    Every entry counts, spill included: spill occupies page
+    slots. A missing accession yields None, which
+    summarize_page counts as missing identity -- never
+    dropped or guessed from a duplicate timestamp.
+    """
+    try:
+        root = ET.fromstring(feed_bytes)
+    except ET.ParseError as exc:
+        raise FeedParseError("feed is not well-formed XML: %s" % exc)
+    if _localname(root.tag) != "feed":
+        raise FeedParseError("feed root is %r, expected <feed>"
+                             % _localname(root.tag))
+    accessions = []
+    for entry in root:
+        if _localname(entry.tag) != "entry":
+            continue
+        link = ""
+        for child in entry:
+            if _localname(child.tag) == "link" and child.get("href"):
+                link = child.get("href").strip()
+                break
+        match = (ACCESSION_RE.search(_child_text(entry, "id"))
+                 or ACCESSION_RE.search(
+                     _child_text(entry, "summary"))
+                 or ACCESSION_RE.search(link))
+        accessions.append(match.group(0) if match else None)
+    return accessions
 
 
 def _sorted_stamps(stamps):
@@ -171,15 +221,23 @@ def measure(sample, *, environ=None, fetch=None, sleep=None,
             status, body = fetch(url, headers)
             fetched_at = clock()
             stamps = entry_timestamps(body)
+            accessions = entry_accessions(body)
             parsed = parse_atom(body, expected_form_type=form_type)
             summary = edgar_sizing.summarize_page(
-                form_type, fetched_at, stamps, page_size=PAGE_SIZE)
+                form_type, fetched_at, stamps, page_size=PAGE_SIZE,
+                entry_accessions=accessions)
             record.update({
                 "ok": True,
                 "http_status": status,
                 "fetched_at": summary["fetched_at"],
                 "entries": summary["entries"],
                 "entry_timestamps_sorted": _sorted_stamps(stamps),
+                # Paired identity+stamp per entry, feed order,
+                # so unique-accession recompute is independent
+                # (sorted stamps alone lose the pairing).
+                "entries_recorded": [
+                    {"updated": stamp, "accession": accession}
+                    for stamp, accession in zip(stamps, accessions)],
                 "exact_form_records": len(parsed.records),
                 "filtered_form_mismatch":
                     parsed.filtered_form_mismatch,
