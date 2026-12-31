@@ -65,6 +65,11 @@ name: Pipeline headline triage (dormant, manual dispatch)
         required: false
         default: ""
         type: string
+      pre_tie_break_ranked_pool_ids:
+        description: "Ranked pool IDs in pre-tie-break-prior order (same set as ranked_pool_ids). Required when a proven-unfetchable-domain item (proven-unfetchable-domains/v1) is in the pool, so rank before/after the prior lands in the triage report."
+        required: false
+        default: ""
+        type: string
       prior_undecided_ids:
         description: "Prior cycle below-pool + unscraped remainder IDs for the resurface count."
         required: false
@@ -146,6 +151,7 @@ jobs:
           TRIAGE_RANKED_POOL_IDS: ${{ inputs.ranked_pool_ids }}
           TRIAGE_BELOW_POOL_IDS: ${{ inputs.below_pool_ids }}
           TRIAGE_RANK_TIE_BREAK: ${{ inputs.rank_tie_break }}
+          TRIAGE_PRE_TIE_BREAK_RANKED_POOL_IDS: ${{ inputs.pre_tie_break_ranked_pool_ids }}
           TRIAGE_PRIOR_UNDECIDED_IDS: ${{ inputs.prior_undecided_ids }}
           TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
           TRIAGE_USE_DEDUPE_BLOCK: ${{ inputs.use_dedupe_block }}
@@ -169,6 +175,7 @@ jobs:
             --ranked-pool-ids "$TRIAGE_RANKED_POOL_IDS" \
             --below-pool-ids "$TRIAGE_BELOW_POOL_IDS" \
             --rank-tie-break "$TRIAGE_RANK_TIE_BREAK" \
+            --pre-tie-break-ranked-pool-ids "$TRIAGE_PRE_TIE_BREAK_RANKED_POOL_IDS" \
             --prior-undecided-ids "$TRIAGE_PRIOR_UNDECIDED_IDS" \
             --already-curated-ids "$TRIAGE_ALREADY_CURATED_IDS" \
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \

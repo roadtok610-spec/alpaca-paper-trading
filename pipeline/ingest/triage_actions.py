@@ -167,6 +167,22 @@ succeeded, dispatch dedupe manually, hand-carry the
 bucket). Index gaps named in the block keep the Dec 30
 tolerant semantics and surface in the report. Without the
 flag the hand-carried bucket path is unchanged.
+
+Unfetchable-domain flag (triage-report/v5, Primary
+assignment #curation ts 1798747578.422909): the dispatch
+derives proven-unfetchable-domain flags from the run records
+(publisher domain, proven-unfetchable-domains/v1) for every
+flagged item in the ranked pool (remainder included) or
+below-pool, and persists them with pool rank and rank
+before/after the tie-break prior. The before-rank comes from
+the operator-submitted ``pre_tie_break_ranked_pool_ids``
+(same pool set, pre-prior order); a flagged pool item
+without it fails closed before any Put
+(``rank_before_tie_break_required``, writes 0, redispatch
+with the pre-prior order) -- the cycle-13 copper-Reuters
+miss was exactly a carry trigger that lived in memory
+instead of the artifact. No ranking semantics change: code
+flags and logs, Data still ranks.
 """
 import argparse
 import json
@@ -191,9 +207,11 @@ from .cross_tick_dedupe import (
 )
 from .decision_index import (
     TRIAGE_REPORT_PREFIX,
+    UNFETCHABLE_DOMAIN_LIST_VERSION,
     DecisionIndexError,
     build_scrape_results,
     build_triage_report,
+    derive_unfetchable_domain_flags,
     parse_scrape_results,
     parse_triage_report,
     select_triage_report_key,
@@ -783,6 +801,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         ranked_pool_ids=None, below_pool_ids=(),
                         already_curated_ids=(),
                         rank_tie_break=None,
+                        pre_tie_break_ranked_pool_ids=None,
                         prior_undecided_ids=None,
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
@@ -814,6 +833,23 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         ranked_pool_ids = survivor_ids if survivor_ids is not None \
             else ()
     ranked_pool_ids = list(ranked_pool_ids)
+    if pre_tie_break_ranked_pool_ids is not None:
+        pre_tie_break_ranked_pool_ids = list(
+            pre_tie_break_ranked_pool_ids)
+        if sorted(pre_tie_break_ranked_pool_ids) != \
+                sorted(ranked_pool_ids) or len(
+                    set(pre_tie_break_ranked_pool_ids)) != len(
+                        pre_tie_break_ranked_pool_ids):
+            raise TriageActionsError(
+                "pre_tie_break_pool_mismatch",
+                "pre_tie_break_ranked_pool_ids is not the "
+                "ranked pool in a different order (%d IDs, "
+                "%d unique, pool %d); rank before the "
+                "tie-break prior must come from the same "
+                "pool set"
+                % (len(pre_tie_break_ranked_pool_ids),
+                   len(set(pre_tie_break_ranked_pool_ids)),
+                   len(ranked_pool_ids)))
     below_pool_ids = list(below_pool_ids)
     reject_ids = list(reject_ids)
     already_curated_ids = list(already_curated_ids)
@@ -972,6 +1008,24 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "against a partial record set"
             % (sorted(set(item_ids) - set(by_id)),
                sorted(set(by_id) - set(item_ids))))
+    unfetchable_flags = derive_unfetchable_domain_flags(
+        by_id, ranked_pool_ids, below_pool_ids,
+        pre_tie_break_ranked_pool_ids)
+    flagged_pool = [f for f in unfetchable_flags
+                    if f["bucket"] == "ranked_pool"]
+    if flagged_pool and pre_tie_break_ranked_pool_ids is None:
+        raise TriageActionsError(
+            "rank_before_tie_break_required",
+            "proven-unfetchable-domain item(s) %s in the "
+            "ranked pool (%s) but no "
+            "pre_tie_break_ranked_pool_ids submitted; rank "
+            "before/after the tie-break prior must land in "
+            "the triage report, not prose. Nothing written; "
+            "redispatch with the pre-prior pool order."
+            % (", ".join(
+                "%s rank %d" % (f["record_id"], f["pool_rank"])
+                for f in flagged_pool),
+               UNFETCHABLE_DOMAIN_LIST_VERSION))
     log_text = build_headline_reject_log(records, reject_ids)
     log_body = log_text.encode("utf-8")
     # Slice 2a: build + serialize the persisted triage report
@@ -1001,7 +1055,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 already_curated_ids=already_curated_ids,
                 rank_tie_break=rank_tie_break,
                 audit_sample_size=audit_sample_size,
-                partition_version=version)
+                partition_version=version,
+                unfetchable_domain_flags=unfetchable_flags,
+                pre_tie_break_ranked_pool_ids=(
+                    pre_tie_break_ranked_pool_ids))
         except DecisionIndexError as exc:
             raise TriageActionsError(
                 exc.reason, exc.detail) from exc
@@ -1486,6 +1543,11 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "scrape_results_key": results_key,
         "scrape_results_status": scrape_results_status,
         "scrape_results": scrape_results_obj,
+        "unfetchable_domain_list_version":
+            submitted_report[
+                "unfetchable_domain_list_version"],
+        "unfetchable_domain_flags":
+            submitted_report["unfetchable_domain_flags"],
         "audit_sample_ids":
             list(submitted_report["audit_sample_ids"]),
         "audit_sample_below_pool_ids": list(
@@ -1534,6 +1596,13 @@ def main(argv=None):
                              "headline merit (priors "
                              "tiebreak-only). Required with a "
                              "non-empty pool.")
+    parser.add_argument(
+        "--pre-tie-break-ranked-pool-ids", default="",
+        help="Ranked pool IDs in pre-tie-break-prior order "
+             "(same set as --ranked-pool-ids). Required when "
+             "a proven-unfetchable-domain item is in the "
+             "pool, so rank before/after the prior lands in "
+             "the triage report.")
     parser.add_argument("--prior-undecided-ids", default="",
                         help="Prior cycle below-pool + "
                              "unscraped remainder IDs, for "
@@ -1590,6 +1659,8 @@ def main(argv=None):
         survivor_ids = parse_id_list(args.survivor_ids)
         ranked_pool_ids = parse_id_list(args.ranked_pool_ids)
         below_pool_ids = parse_id_list(args.below_pool_ids)
+        pre_tie_break_ids = parse_id_list(
+            args.pre_tie_break_ranked_pool_ids)
         prior_undecided_ids = parse_id_list(
             args.prior_undecided_ids)
         already_curated_ids = parse_id_list(
@@ -1642,6 +1713,10 @@ def main(argv=None):
             below_pool_ids=below_pool_ids,
             already_curated_ids=already_curated_ids,
             rank_tie_break=args.rank_tie_break or None,
+            pre_tie_break_ranked_pool_ids=(
+                pre_tie_break_ids
+                if args.pre_tie_break_ranked_pool_ids.strip()
+                else None),
             prior_undecided_ids=(
                 prior_undecided_ids
                 if args.prior_undecided_ids.strip() else None),
