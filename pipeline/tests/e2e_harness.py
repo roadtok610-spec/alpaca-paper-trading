@@ -129,7 +129,12 @@ FAKE_ENV = {
     "R2_SECRET_ACCESS_KEY": "fake-secret-key-for-tests-only",
 }
 
-ARTICLE_BODY = ("<html><body><article><p>" + "word " * 80
+# Body text shares distinctive tokens with the fixture feed
+# titles (earnings/guidance/quarter) so the headline/body
+# mismatch guard reads it as the right page, as a real article
+# body would.
+ARTICLE_BODY = ("<html><body><article><p>"
+                + "earnings guidance quarter word " * 20
                 + "</p></article></body></html>")
 
 

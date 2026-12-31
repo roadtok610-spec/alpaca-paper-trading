@@ -463,10 +463,14 @@ def _edgar_fallback_counts(entries):
 # _robots_for decide the fail-closed cases (401/403, 5xx).
 
 class RobotsRules:
-    def __init__(self, groups):
+    def __init__(self, groups, fetch_status=None):
         # groups: list of (agents set, [(allow_bool, pattern)],
-        # delay, invalid_delay)
+        # delay, invalid_delay). fetch_status is the HTTP status
+        # the robots.txt fetch itself returned (None when parsed
+        # from text directly), so a rule denial can be told apart
+        # from a refused rules fetch in the scrape report.
         self._groups = groups
+        self.fetch_status = fetch_status
 
     def _group_for(self, token):
         """(rules, delay, invalid_delay) for token.
@@ -502,21 +506,30 @@ class RobotsRules:
             return exact["rules"], star["delay"], star["invalid"]
         return star["rules"], star["delay"], star["invalid"]
 
-    def allowed(self, url, token=ROBOTS_TOKEN):
+    def matched_rule(self, url, token=ROBOTS_TOKEN):
+        """(allow_bool, pattern) of the governing rule, or None
+        when no rule matches (allowed by default). Longest match
+        wins, Allow wins a tie (RFC 9309). The pattern rides the
+        scrape report on a denial, so rule-denied is never
+        inferred from a bare reason."""
         parsed = urllib.parse.urlparse(url)
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
         rules, _, _ = self._group_for(token)
-        best_len, best_allow = -1, True
+        best_len, best = -1, None
         for allow, pattern in rules:
             if not pattern:
                 continue
             if _robots_pattern_matches(pattern, path):
                 if len(pattern) > best_len or (
                         len(pattern) == best_len and allow):
-                    best_len, best_allow = len(pattern), allow
-        return best_allow
+                    best_len, best = len(pattern), (allow, pattern)
+        return best
+
+    def allowed(self, url, token=ROBOTS_TOKEN):
+        matched = self.matched_rule(url, token)
+        return matched is None or matched[0]
 
     def crawl_delay(self, token=ROBOTS_TOKEN):
         return self._group_for(token)[1]
@@ -537,7 +550,7 @@ def _robots_pattern_matches(pattern, path):
     return re.match(regex, path) is not None
 
 
-def parse_robots(text):
+def parse_robots(text, fetch_status=None):
     groups = []
     agents, rules, delay, invalid_delay = [], [], None, False
     seen_rule = False
@@ -579,7 +592,7 @@ def parse_robots(text):
                 delay = parsed_delay if delay is None else \
                     max(delay, parsed_delay)
     flush()
-    return RobotsRules(groups)
+    return RobotsRules(groups, fetch_status=fetch_status)
 
 
 # --- extraction -----------------------------------------------------
@@ -870,6 +883,37 @@ def scrape_budget(caps):
                       CLASS_A_PER_RUN - usage["class_a_attempts"]))
 
 
+_HEADLINE_STOPWORDS = frozenset(
+    "the a an and or of to in on for with at by from as is are "
+    "was were be its it this that after before over under new "
+    "says said will has have had not but more than into out up "
+    "down per via inc corp co ltd plc shares stock stocks".split())
+
+
+def _headline_token_overlap(title, text, outlet=None):
+    """(distinctive headline tokens, how many appear in text).
+
+    Distinctive = alphanumeric tokens of length >= 3, not purely
+    numeric, not stopwords/generic market words, and not the
+    outlet's own name tokens (a Google News title suffix naming
+    the outlet must not save a wrong body). Missing/short titles
+    check zero tokens and never block a scrape.
+    """
+    if not isinstance(title, str):
+        return 0, 0
+    outlet_tokens = set(re.findall(
+        r"[a-z0-9]+", (outlet or "").lower()))
+    headline = {
+        token for token in re.findall(r"[a-z0-9]+", title.lower())
+        if len(token) >= 3 and not token.isdigit()
+        and token not in _HEADLINE_STOPWORDS
+        and token not in outlet_tokens}
+    if not headline:
+        return 0, 0
+    body = set(re.findall(r"[a-z0-9]+", text.lower()))
+    return len(headline), len(headline & body)
+
+
 class _Scraper:
     def __init__(self, transport, writer, *, now, timeout,
                  sleep=time.sleep, clock=time.monotonic,
@@ -888,7 +932,7 @@ class _Scraper:
         self.timeout = timeout
         self.sleep = sleep
         self.clock = clock
-        self.robots_cache = {}  # origin -> RobotsRules | reason str
+        self.robots_cache = {}  # origin -> RobotsRules | (reason, status)
         self.robots_fetches = 0
         self.article_fetches = 0
         self.decode_attempted = 0
@@ -914,19 +958,25 @@ class _Scraper:
         return self.transport.get(url, headers, self.timeout)
 
     def _robots_for(self, url):
-        """RobotsRules for url's origin, or a failure-reason string.
+        """RobotsRules for url's origin, or (reason, fetch_status).
 
-        2xx: parse. 401/403: disallow everything (RFC 9309 -- the
-        host is refusing even the rules file). Other 4xx (incl. 404):
-        no restrictions. 5xx / transport error / redirect loop:
-        fail closed as robots_unavailable; the article is not
-        fetched on a guess.
+        2xx: parse. 401/403: fail closed as
+        robots_fetch_forbidden (RFC 9309 disallow-everything --
+        the host is refusing even the rules file), named apart
+        from a parsed Disallow rule: the Dec 31 Reuters case
+        (4/4 robots_disallowed, articles never fetched) could
+        not be told apart from rule-denied in the log. Other 4xx
+        (incl. 404): no restrictions. 5xx / transport error /
+        redirect loop: fail closed as robots_unavailable; the
+        article is not fetched on a guess. fetch_status is the
+        robots fetch's own HTTP status, or None when no response
+        was received.
         """
         origin = _origin(url)
         if origin in self.robots_cache:
             return self.robots_cache[origin]
         current = origin + "/robots.txt"
-        result = "robots_unavailable"
+        result = ("robots_unavailable", None)
         for _ in range(MAX_REDIRECTS + 1):
             self.robots_fetches += 1
             try:
@@ -950,13 +1000,17 @@ class _Scraper:
             if 200 <= status < 300:
                 body_bytes = _response_body_bytes(body)
                 if body_bytes is None:
+                    result = ("robots_unavailable", status)
                     break
                 result = parse_robots(
-                    body_bytes.decode("utf-8", errors="replace"))
+                    body_bytes.decode("utf-8", errors="replace"),
+                    fetch_status=status)
             elif status in (401, 403):
-                result = parse_robots("User-agent: *\nDisallow: /\n")
+                result = ("robots_fetch_forbidden", status)
             elif 400 <= status < 500:
-                result = parse_robots("")
+                result = parse_robots("", fetch_status=status)
+            else:
+                result = ("robots_unavailable", status)
             break
         self.robots_cache[origin] = result
         return result
@@ -1040,11 +1094,16 @@ class _Scraper:
         for _hop in range(MAX_REDIRECTS + 1):
             result["final_url"] = current
             rules = self._robots_for(current)
-            if isinstance(rules, str):
-                result["reason"] = rules
+            if isinstance(rules, tuple):
+                result["reason"], status = rules
+                result["robots_fetch_status"] = status
                 return result
             if not rules.allowed(current):
                 result["reason"] = "robots_disallowed"
+                matched = rules.matched_rule(current)
+                result["robots_matched_rule"] = (
+                    matched[1] if matched else None)
+                result["robots_fetch_status"] = rules.fetch_status
                 return result
             if rules.crawl_delay_invalid():
                 result["reason"] = "crawl_delay_invalid"
@@ -1083,7 +1142,8 @@ class _Scraper:
                     return result
                 current = target
                 continue
-            return self._finish(result, current, status, headers, body)
+            return self._finish(result, current, status, headers,
+                                body, title=survivor.get("title"))
         result["reason"] = "too_many_redirects"
         return result
 
@@ -1103,7 +1163,8 @@ class _Scraper:
                 self.sleep(wait)
         self._last_request_at[origin] = self.clock()
 
-    def _finish(self, result, final_url, status, headers, body):
+    def _finish(self, result, final_url, status, headers, body,
+                title=None):
         result["final_url"] = final_url
         if status in (429, 503):
             # Host throttling is counted, never retried in-run and
@@ -1179,6 +1240,22 @@ class _Scraper:
                 else "extraction_too_short"
             result["extracted_chars"] = len(text)
             return result
+        if not result.get("edgar_submission_url"):
+            # Wrong-content guard (PENN headline, Pluang body,
+            # Dec 31 curation cycle 1): a fetched page whose
+            # extracted text shares no distinctive headline token
+            # is a named failure, never stored under the wrong
+            # article_id for Data to discover by reading. EDGAR
+            # submissions are exempt: the filing text need not
+            # repeat the feed headline's wording.
+            checked, matched = _headline_token_overlap(
+                title, text, outlet=result.get("outlet"))
+            if checked >= 3 and matched == 0:
+                result["reason"] = "headline_body_mismatch"
+                result["headline_tokens_checked"] = checked
+                result["headline_tokens_matched"] = matched
+                result["extracted_chars"] = len(text)
+                return result
         fetched_at = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
         key = body_key(self.now.strftime("%Y-%m-%d"),
                        result["article_id"])

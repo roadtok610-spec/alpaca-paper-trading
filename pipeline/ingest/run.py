@@ -75,7 +75,8 @@ throttled_skip with partial pages discarded, a later-page parse
 failure is the isolated source_failed outcome above (partial
 pages discarded, never a complete fetch). The page token is in-memory only and is
 redacted from failure details. Merging enables no source, no
-cadence, and no write; Phase 4 stays Ben-gated.
+cadence, and no write. (Phase 4 recurring writes went live
+Dec 30, 2026 on Ben's go; this contract is unchanged by it.)
 
 Storage acceptance (Dec 30, 2026, Primary queue #pipeline
 ts 1798672093.592329): acceptance is the registry's

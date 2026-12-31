@@ -237,11 +237,16 @@ class ScrapeRunTestCase(unittest.TestCase):
         self.assertEqual(report["scraped"], 1)
 
     def test_robots_403_disallows_everything(self):
+        # Fail-closed unchanged (article never fetched); the
+        # reason is now named robots_fetch_forbidden, apart
+        # from a parsed Disallow rule (Dec 31 Reuters case).
         routes = ok_routes()
         routes["https://example.com/robots.txt"] = (403, {}, "")
         report, transport = self.scrape([survivor()], routes)
         self.assertEqual(report["results"][0]["reason"],
-                         "robots_disallowed")
+                         "robots_fetch_forbidden")
+        self.assertEqual(
+            report["results"][0]["robots_fetch_status"], 403)
         self.assertNotIn("https://example.com/story",
                          transport.requested)
 
