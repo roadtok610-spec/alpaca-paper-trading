@@ -306,53 +306,85 @@ class DedupeDispatchTests(unittest.TestCase):
         self.assertEqual(report["projection"]["pending_reads"],
                          2)
 
-    def test_old_folder_without_index_is_missing(self):
+    def test_old_folder_without_index_is_counted_gap(self):
+        # Ben Dec 30, 2026 tolerant dedupe: a missing index
+        # drops that date's filtration loud+counted, never
+        # fails the tick and never reads as already_curated.
         objects = seed_objects()
         del objects[index_key("2026-12-24")]
         ages = {key: NOW - timedelta(hours=3)
                 for key in objects
                 if key.startswith("curated/2026-12-24/")}
         store = FakeReadOnlyStore(objects, ages=ages)
-        with self.assertRaises(DecisionIndexError) as ctx:
-            run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25", now=NOW)
-        self.assertEqual(ctx.exception.reason,
-                         "decision_index_missing")
+        report = run_dedupe_dispatch(
+            store, run_id="run-now", date_str="2026-12-25",
+            now=NOW)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["already_curated"], 0)
+        self.assertEqual(report["new_ids"],
+                         [rid(1), rid(2), rid(3), rid(4)])
+        gaps = report["decision_index"]["index_gaps"]
+        self.assertEqual(report["decision_index"]
+                         ["index_gap_count"], 1)
+        self.assertEqual(
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-24", "run-prior",
+              "decision_index_missing")])
 
-    def test_old_pending_with_index_is_expired(self):
+    def test_old_pending_with_index_is_gap_survivors_filter(self):
         objects = seed_objects()
         key = ("curated/2026-12-24/run-stuck/"
                "rejects-headline.txt")
         objects[key] = ""
         store = FakeReadOnlyStore(
             objects, ages={key: NOW - timedelta(hours=3)})
-        with self.assertRaises(DecisionIndexError) as ctx:
-            run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25", now=NOW)
-        self.assertEqual(ctx.exception.reason,
-                         "decision_index_pending_expired")
+        report = run_dedupe_dispatch(
+            store, run_id="run-now", date_str="2026-12-25",
+            now=NOW)
+        # Indexed survivor still filters; expired run gapped.
+        self.assertEqual(report["already_curated_ids"],
+                         [rid(1), rid(2)])
+        gaps = report["decision_index"]["index_gaps"]
+        self.assertEqual(
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-24", "run-stuck",
+              "decision_index_pending_expired")])
 
-    def test_pending_age_missing_fails_whole_tick(self):
+    def test_pending_age_missing_is_gap_not_tick_failure(self):
         objects = seed_objects()
         key = ("curated/2026-12-25/run-pending/"
                "rejects-headline.txt")
         objects[key] = ""
         store = FakeReadOnlyStore(objects, ages={key: None})
-        with self.assertRaises(DecisionIndexError) as ctx:
-            run_dedupe_dispatch(store, run_id="run-now",
-                                date_str="2026-12-25", now=NOW)
+        report = run_dedupe_dispatch(
+            store, run_id="run-now", date_str="2026-12-25",
+            now=NOW)
+        self.assertEqual(report["already_curated_ids"],
+                         [rid(1), rid(2)])
+        gaps = report["decision_index"]["index_gaps"]
         self.assertEqual(
-            ctx.exception.reason,
-            "decision_index_pending_age_missing")
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-25", "run-pending",
+              "decision_index_pending_age_missing")])
 
-    def test_listing_disagreement_with_index_fails_loud(self):
+    def test_listing_disagreement_gaps_run_dec29_shape(self):
+        # Dec 29 shape: a decision file the index does not
+        # know (outside-pool retry upload) -- that run drops
+        # from filtration loud+counted, tick proceeds.
         objects = seed_objects()
         objects["curated/2026-12-24/run-prior/%s.txt"
                 % rid(9)] = "brief"
-        with self.assertRaises(DecisionIndexError) as ctx:
-            self.dispatch(objects)
-        self.assertEqual(ctx.exception.reason,
-                         "decision_index_disagreement")
+        _store, report = self.dispatch(objects)
+        self.assertEqual(report["already_curated"], 0)
+        gaps = report["decision_index"]["index_gaps"]
+        self.assertEqual(
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-24", "run-prior",
+              "decision_index_disagreement")])
 
     def test_sampled_reconciliation_disagreement_fails_loud(self):
         # Headline entries are the part the listing cannot
@@ -368,18 +400,37 @@ class DedupeDispatchTests(unittest.TestCase):
             "%s | Headline I | Example Wire | "
             "Thu, 24 Dec 2026 11:00:00 GMT | REJECT-HEADLINE\n"
             % rid(9))
-        with self.assertRaises(DecisionIndexError) as ctx:
-            self.dispatch(objects)
-        self.assertEqual(ctx.exception.reason,
-                         "decision_index_disagreement")
+        _store, report = self.dispatch(objects)
+        # Sampled disagreement drops the whole run's triples:
+        # an index that does not reconcile filters nothing.
+        self.assertEqual(report["already_curated"], 0)
+        gaps = report["decision_index"]["index_gaps"]
+        self.assertEqual(
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-24", "run-prior",
+              "decision_index_disagreement")])
 
-    def test_corrupt_index_fails_loud(self):
+    def test_corrupt_index_is_date_gap_all_gapped_proceeds(self):
+        # Malformed (agent-written) index: date gapped loud+
+        # counted; with every index gapped the tick still
+        # proceeds with zero filtration, never fail-closed.
         objects = seed_objects()
         objects[index_key("2026-12-24")] = b"not json"
-        with self.assertRaises(DecisionIndexError) as ctx:
-            self.dispatch(objects)
-        self.assertEqual(ctx.exception.reason,
-                         "decision_index_corrupt")
+        _store, report = self.dispatch(objects)
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["already_curated"], 0)
+        self.assertEqual(report["new_ids"],
+                         [rid(1), rid(2), rid(3), rid(4)])
+        gaps = report["decision_index"]["index_gaps"]
+        self.assertEqual(
+            [(g["date"], g["run_id"], g["reason"])
+             for g in gaps],
+            [("2026-12-24", None, "decision_index_corrupt")])
+        states = {d["date"]: d
+                  for d in report["decision_index"]["dates"]}
+        self.assertEqual(states["2026-12-24"]["state"],
+                         "decision_index_gap")
 
     def test_missing_reject_log_fails_loud(self):
         # Sampled run, log absent, no triage report proving

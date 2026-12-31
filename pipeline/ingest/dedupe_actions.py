@@ -95,12 +95,29 @@ read-only claims check recorded in the report; dedupe lands
 no claim because it writes nothing.
 
 Merging this slice enables nothing by itself: no schedule, no
-writes, no variable change. It changes what a manually
-dispatched dedupe reads, so a window whose dates have old
-unindexed folders will now fail loud named
-(``decision_index_missing`` / ``..._pending_expired``) until
-close/backfill index them inside a Ben-authorized curation
-write window -- that fail-loud is the design, not a fallback.
+writes, no variable change.
+
+Missing-index tolerance (Ben Dec 30, 2026): curation is
+agent-based, so missing/malformed indexes will recur; dedupe
+adapts instead of failing closed. Per date, a malformed
+index object gaps the whole date, and per run a missing /
+expired / disagreeing / age-unprovable index entry gaps that
+run -- in both cases the entry drops from filtration, the
+gap is loud and counted in the report
+(``decision_index.index_gaps`` / ``index_gap_count``, each
+``{date, run_id, reason, detail}``; run_id null for a whole
+date), surviving indexes still filter, and already_curated
+is computed from survivors, never zeroed by a gap. If every
+index gaps, the tick proceeds with zero filtration and the
+counted gaps -- re-curating is recoverable, a blocked
+curation night is not. Sampled-reconciliation disagreement
+gaps that run the same way (its triples are dropped).
+Repair stays close/backfill inside a Ben-authorized write
+window; tolerance never falls back to unbounded folder
+reads. What still fails loud: the current run's own
+manifest, cap projection, listing malformation, and a
+pending/sampled folder whose own log/manifest cannot be
+read -- those are this tick's inputs, not index entries.
 """
 import argparse
 import json
@@ -710,7 +727,10 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     date_states = []
     pending_work = []   # (partition, folder)
     sampled_work = []   # (partition, folder, index run)
+    # (partition, run_id, entry): per-run so a sampled
+    # disagreement can drop exactly that run's triples.
     triples = []
+    index_gaps = []
     decision_runs = []
     for partition in dates:
         objects, pages = _list_all_objects_counted(
@@ -726,15 +746,34 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
                 "date": partition, "state": "empty",
                 "index_present": False, "indexed_run_ids": [],
                 "pending_runs": [], "sampled_run_ids": [],
-                "sample_seed": None})
+                "sample_seed": None, "gap_runs": []})
             continue
         index_body = _get_bytes_optional(
             store, index_key(partition), caps)
         counts["index_objects"] += 1
         index = None
         if index_body is not None:
-            index = parse_index(index_body,
-                                expected_date=partition)
+            try:
+                index = parse_index(index_body,
+                                    expected_date=partition)
+            except DecisionIndexError as exc:
+                # Malformed index: gap the whole date loud+
+                # counted, filter from surviving dates only.
+                index_gaps.append({
+                    "date": partition, "run_id": None,
+                    "reason": exc.reason,
+                    "detail": exc.detail})
+                date_states.append({
+                    "date": partition,
+                    "state": "decision_index_gap",
+                    "index_present": True,
+                    "indexed_run_ids": [],
+                    "pending_runs": [], "sampled_run_ids": [],
+                    "sample_seed": None,
+                    "gap_runs": [{
+                        "run_id": None, "reason": exc.reason,
+                        "detail": exc.detail}]})
+                continue
         classification = classify_index_date(
             date_str=partition, index=index,
             listed_runs=[{
@@ -743,13 +782,21 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
                 "brief_ids": folder["brief_ids"],
                 "body_reject_ids": folder["body_reject_ids"],
             } for folder in folders.values()],
-            now=now)
+            now=now, tolerant=True)
+        for gap in classification["gap_runs"]:
+            index_gaps.append({"date": partition, **gap})
         indexed_runs = {}
         if index is not None:
+            surviving = set(classification["indexed_run_ids"])
             indexed_runs = {run["run_id"]: run
-                            for run in index["runs"]}
+                            for run in index["runs"]
+                            if run["run_id"] in surviving}
             for run in index["runs"]:
-                triples.extend(run["entries"])
+                if run["run_id"] not in surviving:
+                    continue
+                triples.extend(
+                    (partition, run["run_id"], entry)
+                    for entry in run["entries"])
                 decision_runs.append(
                     {"date": partition, "run_id": run["run_id"],
                      "state": "indexed"})
@@ -775,6 +822,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             "pending_runs": classification["pending_runs"],
             "sampled_run_ids": sample["sampled_run_ids"],
             "sample_seed": sample["seed"],
+            "gap_runs": classification["gap_runs"],
             "age_bound_seconds":
                 classification["age_bound_seconds"],
             "age_provenance": classification["age_provenance"],
@@ -813,7 +861,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
         folder_triples, _pairs = _folder_triples(
             store, caps, locator, partition, folder, counts,
             report_listing_cache=report_listing_cache)
-        triples.extend(folder_triples)
+        triples.extend((partition, folder["run_id"], entry)
+                       for entry in folder_triples)
 
     for partition, folder, index_run in sorted(
             sampled_work,
@@ -831,17 +880,37 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             + index_run["below_pool_count"] \
             + index_run["pool_undecided_count"]
         if actual != expected or footing != len(pairs):
-            raise DecisionIndexError(
-                "decision_index_disagreement",
-                "sampled run %s/%s does not reconcile with "
-                "the index: folder entries %s vs index "
-                "entries %s; entries + already_curated_count "
-                "+ below_pool_count + pool_undecided_count "
-                "= %d vs %d manifest records"
-                % (partition, folder["run_id"], actual,
-                   expected, footing, len(pairs)))
+            # Tolerant: an index run that does not reconcile
+            # drops from filtration loud+counted; survivors
+            # still filter.
+            index_gaps.append({
+                "date": partition,
+                "run_id": folder["run_id"],
+                "reason": "decision_index_disagreement",
+                "detail": "sampled run %s/%s does not "
+                          "reconcile with the index: folder "
+                          "entries %s vs index entries %s; "
+                          "entries + already_curated_count + "
+                          "below_pool_count + "
+                          "pool_undecided_count = %d vs %d "
+                          "manifest records; run dropped from "
+                          "filtration"
+                          % (partition, folder["run_id"],
+                             actual, expected, footing,
+                             len(pairs))})
+            triples = [t for t in triples
+                       if t[0] != partition
+                       or t[1] != folder["run_id"]]
+            decision_runs = [
+                r for r in decision_runs
+                if r["date"] != partition
+                or r["run_id"] != folder["run_id"]
+                or r["state"] != "indexed"]
 
-    combined = combine_decision_triples(None, triples)
+    index_gaps.sort(key=lambda g: (g["date"],
+                                   g["run_id"] or ""))
+    combined = combine_decision_triples(
+        None, [entry for _d, _r, entry in triples])
     filtered = filter_already_curated(
         current_records,
         [tuple(pair) for pair in combined["pairs"]])
@@ -893,6 +962,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
                                       work[1]["run_id"]))],
             "duplicate_pairs_collapsed":
                 combined["duplicate_pairs_collapsed"],
+            "index_gaps": index_gaps,
+            "index_gap_count": len(index_gaps),
         },
         "projection": {
             "listing_pages_p": pages_total,
