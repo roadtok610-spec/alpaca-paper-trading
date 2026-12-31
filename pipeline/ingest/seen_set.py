@@ -48,7 +48,21 @@ Rules, all fixture-testable without a live artifact:
 - Per source: a throttled / cadence-skipped / auth-failed /
   parse-failed source carries its seen entries forward
   untouched and reports new = null with the named reason; other
-  sources still compute. ``last_successful_fetch_ts`` and
+  sources still compute. A source the seen-set was never seeded
+  for -- not fetched on the prior_missing seed tick (cadence-
+  skipped or throttled that tick), so it has neither carried
+  entries nor a ``last_successful_fetch_ts`` in the prior --
+  reports first_seen = null named
+  ``seen_set_unseeded_for_source:...`` on its first fetched
+  tick after the seed, never its whole window as all-new
+  (measured 2026-12-30: the 23:15 UTC http_404 tick made
+  23:30 UTC the seed tick, and the q30 sources not due that
+  tick read first_seen 20/20, 15/15, 25/25, 28/30 at 23:45 UTC;
+  Google, throttled on the seed tick, read 100/100 at
+  00:00 UTC). That tick seeds the source, so the next fetched
+  tick computes normally; duplicate evidence likewise excludes
+  an unseeded source from its denominator.
+  ``last_successful_fetch_ts`` and
   ``gap_seconds`` ride along so a rate over a gap is never
   silently read as a 15-minute rate. A source absent from the
   prior report (registry addition) reports null with
@@ -414,6 +428,13 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
         prior_sources = {}
         if not prior_missing_reason:
             prior_missing_reason = "no_prior_report"
+    # Coverage snapshot before this tick mutates last_success:
+    # a source with neither carried entries nor a prior
+    # last_successful_fetch_ts was never seeded into this
+    # seen-set (not fetched on the seed tick), so a first_seen
+    # diff for it would read its whole window as all-new.
+    prior_entry_sources = {item["source"] for item in entries}
+    prior_last_success = set(last_success)
     by_id = {item["record_id"]: item for item in entries}
     prior_ids = set(by_id)
     prior_url_hashes = {item["url_hash"] for item in entries}
@@ -467,12 +488,25 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
                 # Prior tick did not fetch this source; its
                 # record_ids are empty by construction, so a
                 # diff would read as all-new. first_seen against
-                # the carried seen-set still computes.
+                # the carried seen-set still computes -- unless
+                # the seen-set was never seeded for this source
+                # (below), when there is nothing carried to
+                # diff against.
                 info["null_reason"] = \
                     "prior_source_not_fetched:%s" % (
                         source_null_reason(prior_entry)
                         or "unknown")
-            info["first_seen"] = len(set(ids) - prior_ids)
+            if name in prior_entry_sources \
+                    or name in prior_last_success:
+                info["first_seen"] = len(set(ids) - prior_ids)
+            else:
+                # Unseeded source: null, never all-new. This
+                # tick's fetch seeds it (below), so the next
+                # fetched tick computes against real coverage.
+                info["null_reason"] = \
+                    "seen_set_unseeded_for_source:%s" % (
+                        source_null_reason(prior_entry)
+                        or "not_fetched_on_seed_tick")
         if info["new_vs_previous"] is not None:
             totals["new_vs_previous_tick"] += \
                 info["new_vs_previous"]
@@ -487,7 +521,12 @@ def build_tick_state(sources, *, tick_ts, prior_report=None,
         if source_fetched_ok(entry) and aligned:
             last_success[name] = tick_ts
             info["last_successful_fetch_ts"] = tick_ts
-            if prior_ok and name in prior_sources:
+            if prior_ok and name in prior_sources and (
+                    name in prior_entry_sources
+                    or name in prior_last_success):
+                # An unseeded source has no carried hashes to
+                # match against; counting it would dilute the
+                # duplicate rate with guaranteed non-matches.
                 for rid, url, head in zip(ids, urls, heads):
                     duplicates["denominator"] += 1
                     if rid in prior_ids:
