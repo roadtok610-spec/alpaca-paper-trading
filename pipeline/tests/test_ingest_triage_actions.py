@@ -137,18 +137,19 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(keys[1], report["triage_report_key"])
         self.assertIn("bodies/2026-12-24/%s.txt" % A2, keys)
         # One ledger: log Put + triage-report Put + 2 body
-        # Puts; manifest listing + triage-report listing +
-        # duplicate-guard claims listing Class A (dry-run
-        # puts no claim), manifest + batch reads Class B.
-        self.assertEqual(report["cap_usage"]["put_attempts"], 4)
+        # Puts + scrape-results Put; manifest listing +
+        # triage-report listing + duplicate-guard claims
+        # listing Class A (dry-run puts no claim).
+        self.assertEqual(report["cap_usage"]["put_attempts"], 5)
         self.assertEqual(
-            report["cap_usage"]["class_a_attempts"], 3 + 4)
+            report["cap_usage"]["class_a_attempts"], 3 + 5)
         self.assertEqual(
             report["duplicate_guard"]["status"],
             "no_existing_claim_dry_run")
-        # Manifest + batch + existing-triage-report read attempt
-        # (absent counts, #312 BLOCK fix).
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
+        # Manifest + batch + existing-triage-report +
+        # standing scrape-results read attempts (absent
+        # counts, #312 BLOCK fix).
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
 
     def test_feed_body_pool_materializes_without_fetch(self):
         # Benzinga full text + Alpaca summary (Ben Dec 27):
@@ -574,8 +575,9 @@ class CurationCliGateTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["outcome"], "success")
         # Duplicate-guard claim Put + reject log + triage
-        # report (no survivors in this CLI fixture).
-        self.assertEqual(report["writes_attempted"], 3)
+        # report + scrape results (attempted-0 still Puts;
+        # no survivors in this CLI fixture).
+        self.assertEqual(report["writes_attempted"], 4)
         self.assertEqual(
             report["duplicate_guard"]["status"], "claimed")
         self.assertEqual(calls, [("writer", "write", True),
@@ -934,8 +936,11 @@ class TriageReportPersistenceTestCase(unittest.TestCase):
 
         self.dispatch(CapturingWriter())
         self.dispatch(CapturingWriter())
-        self.assertEqual(len(bodies), 2)
-        self.assertEqual(bodies[0], bodies[1])
+        # Triage report + scrape results per dispatch
+        # (dry-run writes nothing to the store, so the
+        # second dispatch re-derives both byte-identically).
+        self.assertEqual(len(bodies), 4)
+        self.assertEqual(bodies[:2], bodies[2:])
         # A new run_id cannot name the same manifest, so its
         # decisions cannot double-count under a second run.
         with self.assertRaises(TriageActionsError) as ctx:

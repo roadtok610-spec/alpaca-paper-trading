@@ -29,9 +29,12 @@ from pipeline.ingest.cross_tick_dedupe import (
 )
 from pipeline.ingest.decision_index import (
     DecisionIndexError,
+    build_scrape_results,
     build_triage_report,
     parse_triage_report_key,
     select_triage_report_key,
+    scrape_results_key,
+    serialize_scrape_results,
     serialize_triage_report,
     superseding_triage_report_key,
     triage_report_key,
@@ -81,6 +84,31 @@ def log_body(ids):
         "REJECT-HEADLINE\n" % (rid(i), i) for i in ids).encode()
 
 
+
+def scrape_results_object(pool_ids, *, version=0,
+                          report_key=None):
+    return serialize_scrape_results(build_scrape_results(
+        run_id=RUN, date_str=DATE, manifest_key=MANIFEST_KEY,
+        partition_version=version,
+        triage_report_key=report_key or triage_report_key(
+            DATE, RUN),
+        scrape={"target_scraped": 12,
+                "stop_reason": "pool_exhausted",
+                "results": [{
+                    "article_id": article_id,
+                    "rank": rank, "tranche": 1,
+                    "status": "scraped", "reason": None,
+                    "outlet": "Outlet",
+                    "final_url": "https://example.com/a",
+                    "key": "bodies/%s/%s.txt"
+                    % (DATE, article_id),
+                    "size": 100,
+                    "fetched_at": "2026-12-27T17:00:00Z",
+                    "extractor": "test",
+                    "extracted_chars": 500,
+                } for rank, article_id in enumerate(
+                    pool_ids, start=1)]}))
+
 def two_pass_objects(*, superseding=True, log_version=1,
                      report_version=1):
     """Scaled Dec 27 shape: manifest 1..6.
@@ -106,6 +134,8 @@ def two_pass_objects(*, superseding=True, log_version=1,
             ranked_pool_ids=[rid(4)],
             already_curated_ids=[rid(5), rid(6)],
             rank_tie_break="headline_merit_only"))
+    objects[scrape_results_key(DATE, RUN)] = \
+        scrape_results_object([rid(4)])
     folder = "curated/%s/%s" % (DATE, RUN)
     objects[folder + "/rejected/rejects-headline.txt"] = \
         log_body((1, 2, 3))
@@ -121,7 +151,14 @@ def two_pass_objects(*, superseding=True, log_version=1,
                 reject_ids=[rid(1), rid(3)],
                 ranked_pool_ids=[rid(2), rid(4)],
                 already_curated_ids=[rid(5), rid(6)],
-                rank_tie_break="headline_merit_only"))
+                rank_tie_break="headline_merit_only",
+                partition_version=report_version))
+        objects[scrape_results_key(
+            DATE, RUN, report_version)] = \
+            scrape_results_object(
+                [rid(2), rid(4)], version=report_version,
+                report_key=superseding_triage_report_key(
+                    DATE, RUN, report_version))
         objects["%s/rejected/%s" % (
             folder, superseding_headline_log_name(log_version))] \
             = log_body((1, 3))

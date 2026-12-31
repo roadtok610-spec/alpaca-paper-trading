@@ -22,10 +22,13 @@ from pipeline.ingest.close_actions import (
 )
 from pipeline.ingest.decision_index import (
     build_index,
+    build_scrape_results,
     build_triage_report,
     index_key,
     parse_index,
+    scrape_results_key,
     serialize_index,
+    serialize_scrape_results,
     serialize_triage_report,
     triage_report_key,
 )
@@ -86,6 +89,32 @@ class FakeRealWriter:
         return {"key": key, "size": len(body)}
 
 
+def scrape_results_object(pool_ids, *, version=0,
+                          report_key=None):
+    """Persisted scrape-results for a seeded v4 report."""
+    return serialize_scrape_results(build_scrape_results(
+        run_id=RUN, date_str=DATE, manifest_key=MANIFEST_KEY,
+        partition_version=version,
+        triage_report_key=report_key or triage_report_key(
+            DATE, RUN),
+        scrape={"target_scraped": 12,
+                "stop_reason": "pool_exhausted",
+                "results": [{
+                    "article_id": article_id,
+                    "rank": rank, "tranche": 1,
+                    "status": "scraped", "reason": None,
+                    "outlet": "Outlet",
+                    "final_url": "https://example.com/a",
+                    "key": "bodies/%s/%s.txt"
+                    % (DATE, article_id),
+                    "size": 100,
+                    "fetched_at": "2026-12-25T11:00:00Z",
+                    "extractor": "test",
+                    "extracted_chars": 500,
+                } for rank, article_id in enumerate(
+                    pool_ids, start=1)]}))
+
+
 def seed(*, reject_ids=(1, 2), survivor_ids=(3, 4),
          already_ids=(5, 6), brief_ids=(3,), body_ids=(4,),
          log_ids=(1, 2), report=True, manifest=True,
@@ -109,6 +138,9 @@ def seed(*, reject_ids=(1, 2), survivor_ids=(3, 4),
                 reject_ids=[rid(i) for i in reject_ids],
                 survivor_ids=[rid(i) for i in survivor_ids],
                 already_curated_ids=[rid(i) for i in already_ids]))
+        objects[scrape_results_key(DATE, RUN)] = \
+            scrape_results_object(
+                [rid(i) for i in survivor_ids])
     folder = "curated/%s/%s" % (DATE, RUN)
     if log_ids is not None:
         objects[folder + "/rejected/rejects-headline.txt"] = (
@@ -152,10 +184,11 @@ class CloseDispatchTestCase(unittest.TestCase):
             [index_key(DATE)])
         # Own ledger: curated listing + triage-report listing
         # (standing-version selection) + 1 Put attempt Class A;
-        # report + manifest + log + index-attempt Class B.
+        # report + scrape-results + manifest + log +
+        # index-attempt Class B.
         self.assertEqual(report["cap_usage"]["class_a_attempts"], 3)
         self.assertEqual(report["cap_usage"]["put_attempts"], 1)
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 5)
 
     def test_write_mode_single_put_round_trips(self):
         writer = FakeRealWriter()
@@ -207,8 +240,9 @@ class CloseDispatchTestCase(unittest.TestCase):
                             survivor_ids=(3, 4),
                             already_ids=(1, 2, 5, 6)))
         self.assertEqual(report["counts"]["headline_reject"], 0)
-        # No log read spent.
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 3)
+        # No log read spent (report + scrape-results +
+        # manifest + index attempt).
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
 
     def test_absent_log_with_rejects_fails_loud(self):
         with self.assertRaises(CloseActionsError) as ctx:

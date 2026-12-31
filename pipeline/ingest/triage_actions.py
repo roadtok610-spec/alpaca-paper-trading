@@ -61,10 +61,12 @@ anything; Ben gates enablement.
 Caps: store listings reserve one Class A attempt per page and
 object reads one Class B attempt each, reserve-before-request
 on the same counter the writer charges Puts to, so the reject
-log's Put, the triage report's Put and the scraper's body
-budget share one ledger (log + report are put first, so on a
-fresh counter at most 78 bodies scrape in a triage dispatch --
-the arithmetic is in the report's cap_usage, not hidden).
+log's Put, the triage report's Put, the scrape-results Put
+and the scraper's body budget share one ledger (log + report
+are put first and the results Put is reserved pre-scrape, so
+on a fresh counter at most 77 bodies scrape in a triage
+dispatch -- the arithmetic is in the report's cap_usage, not
+hidden).
 
 Decision-index slice 2a (Primary slicing ruling #pipeline
 ts 1798214721.744649 item 5): after the reject log, the
@@ -165,9 +167,12 @@ from .cross_tick_dedupe import (
 from .decision_index import (
     TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
+    build_scrape_results,
     build_triage_report,
+    parse_scrape_results,
     parse_triage_report,
     select_triage_report_key,
+    serialize_scrape_results,
     serialize_triage_report,
     superseding_triage_report_key,
     triage_report_key,
@@ -571,6 +576,178 @@ def _existing_body_content_hash(store, caps, date_str,
     return None
 
 
+def _read_scrape_results(store, caps, key, *, report,
+                         report_key):
+    """Validated standing scrape-results object, or None.
+
+    One Class B attempt reserved before the read, counted
+    even when absent (same counting as the standing-report
+    read). A present but invalid object fails loud named --
+    never treated as absent, which would let a rerun
+    overwrite it with a fresh scrape.
+    """
+    caps.reserve(class_b=1)
+    try:
+        body = store.get_object(key)
+    except StoreObjectAbsent:
+        return None
+    try:
+        return parse_scrape_results(
+            body, triage_report=report,
+            expected_triage_report_key=report_key)
+    except DecisionIndexError as exc:
+        raise TriageActionsError(
+            exc.reason,
+            "standing scrape results %r are invalid (%s); "
+            "refusing to overwrite them or proceed as if "
+            "absent" % (key, exc.detail)) from exc
+
+
+def _verify_scrape_result_bodies(store, caps, results_obj):
+    """Every claimed body key present by listing, or loud.
+
+    Data condition on skip-if-valid repair: a valid results
+    object pointing at a missing body fails loud at repair
+    (force re-scrape is the remedy), never returns persisted
+    results as if complete. QA edge: a post-deletion-move
+    repair accepts the bodies-rejected/ equivalent for a
+    claimed bodies/ key, so the legitimate move does not
+    force a duplicate re-scrape. Listing pages are Class A
+    per page on the dispatch ledger (reserve-before-request
+    in _list_all), one listing per claimed body date per
+    prefix.
+    """
+    claimed = [entry["body_key"] for entry in
+               results_obj["results"] if entry["body_key"]]
+    if not claimed:
+        return
+    present = set()
+    for body_date in sorted({key.split("/")[1]
+                             for key in claimed}):
+        present.update(_list_all(
+            store, "bodies/%s/" % body_date, caps))
+        present.update(_list_all(
+            store, "bodies-rejected/%s/" % body_date, caps))
+    missing = []
+    for key in claimed:
+        rejected_equivalent = "bodies-rejected/" + \
+            key[len("bodies/"):]
+        if key not in present \
+                and rejected_equivalent not in present:
+            missing.append(key)
+    if missing:
+        raise TriageActionsError(
+            "scrape_results_body_missing",
+            "standing scrape results %r claim body key(s) %s "
+            "absent from bodies/ and bodies-rejected/ "
+            "listings; refusing to return persisted results "
+            "as complete -- force re-scrape is the remedy"
+            % (results_obj["scrape_results_key"], missing))
+
+
+def _scrape_report_from_results(results_obj, caps, writer):
+    """Scrape report reconstructed from persisted results.
+
+    Skip-if-valid repair returns the persisted record, not a
+    re-scrape: counts/tranches recompute from the entries.
+    Decode/robots fetch counters were dispatch-local and are
+    named not_recorded rather than fabricated.
+    """
+    entries = results_obj["results"]
+    summary = results_obj["summary"]
+    tranches = []
+    tranche_numbers = sorted({e["tranche"] for e in entries})
+    for number in tranche_numbers:
+        rows = [e for e in entries if e["tranche"] == number]
+        attempted = [e for e in rows if e["status"] in
+                     ("scraped", "failed")
+                     and e["reason"] != "feed_body_too_short"]
+        by_reason = {}
+        for row in rows:
+            if row["status"] == "failed":
+                by_reason[row["reason"]] = \
+                    by_reason.get(row["reason"], 0) + 1
+        scraped_rows = sum(
+            1 for e in rows if e["status"] == "scraped")
+        materialized_rows = sum(
+            1 for e in rows
+            if e["status"] == "body_materialized")
+        existing_rows = sum(
+            1 for e in rows
+            if e["status"] == "body_materialized_existing")
+        tranches.append({
+            "tranche": number,
+            "rank_from": rows[0]["rank"],
+            "rank_to": rows[-1]["rank"],
+            "pool": len(rows),
+            "attempted": len(attempted),
+            "stored": scraped_rows + materialized_rows,
+            "failed": sum(
+                1 for e in rows if e["status"] == "failed"),
+            "failed_by_reason": by_reason,
+            "deferred_cap": sum(
+                1 for e in rows
+                if e["status"] == "deferred_cap"),
+            "not_attempted_target_reached": sum(
+                1 for e in rows if e["status"]
+                == "not_attempted_target_reached"),
+            "not_attempted_time_budget": sum(
+                1 for e in rows if e["status"]
+                == "not_attempted_time_budget"),
+            "scraped": scraped_rows,
+            "body_materialized": materialized_rows,
+            "body_materialized_existing": existing_rows,
+            "body_in_record":
+                materialized_rows + existing_rows,
+            "fetchable": scraped_rows + materialized_rows
+            + existing_rows,
+            "fetch_rate": (
+                round(scraped_rows / len(attempted), 4)
+                if attempted else None),
+        })
+    failures_by_outlet = {}
+    for entry in entries:
+        if entry["status"] == "failed":
+            failures_by_outlet[entry["outlet"]] = \
+                failures_by_outlet.get(entry["outlet"], 0) + 1
+    return {
+        "dry_run": False,
+        "reconstructed_from_scrape_results": True,
+        "scrape_results_key":
+            results_obj["scrape_results_key"],
+        "survivors": len(entries),
+        "scraped": summary["scraped"],
+        "body_materialized": summary["body_materialized"],
+        "body_materialized_existing":
+            summary["body_materialized_existing"],
+        "body_in_record": summary["body_materialized"]
+        + summary["body_materialized_existing"],
+        "bodies_stored": summary["bodies_stored"],
+        "fetchable_bodies": summary["fetchable_bodies"],
+        "failed": summary["failed"],
+        "deferred_cap": summary["deferred_cap"],
+        "attempted": summary["attempted"],
+        "not_attempted_target_reached":
+            summary["not_attempted_target_reached"],
+        "not_attempted_time_budget":
+            summary["not_attempted_time_budget"],
+        "target_scraped": summary["target_scraped"],
+        "stop_reason": summary["stop_reason"],
+        "pool_exhausted": summary["pool_exhausted"],
+        "target_reached": summary["target_reached"],
+        "tranches": tranches,
+        "complete": True,
+        "robots_fetches": None,
+        "article_fetches": None,
+        "decode": {"status": "not_recorded_in_scrape_results"},
+        "failures_by_outlet": failures_by_outlet,
+        "failures_by_reason": summary["failed_by_reason"],
+        "cap_usage": caps.usage(),
+        "writes_attempted": writer.writes_attempted,
+        "results": entries,
+    }
+
+
 def run_triage_dispatch(store, transport, *, run_id, date_str,
                         reject_ids, survivor_ids=None,
                         ranked_pool_ids=None, below_pool_ids=(),
@@ -713,20 +890,32 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # before writing either, never strand a reject log whose
     # already_curated list exists nowhere persisted.
     report_key = triage_report_key(date_str, run_id)
-    try:
-        submitted_report = build_triage_report(
-            run_id=run_id, date_str=date_str,
-            manifest_key=manifest_key, reject_ids=reject_ids,
-            ranked_pool_ids=(None if legacy_alias
-                             else ranked_pool_ids),
-            survivor_ids=(ranked_pool_ids if legacy_alias
-                          else None),
-            below_pool_ids=below_pool_ids,
-            already_curated_ids=already_curated_ids,
-            rank_tie_break=rank_tie_break,
-            audit_sample_size=audit_sample_size)
-    except DecisionIndexError as exc:
-        raise TriageActionsError(exc.reason, exc.detail) from exc
+
+    def candidate_report(version):
+        # v4 report names the scrape-results key for its
+        # partition version, so the candidate is rebuilt at
+        # the standing version for the repair comparison and
+        # at standing+1 for a sanctioned supersede -- the
+        # buckets/audit sample are identical either way.
+        try:
+            return build_triage_report(
+                run_id=run_id, date_str=date_str,
+                manifest_key=manifest_key,
+                reject_ids=reject_ids,
+                ranked_pool_ids=(None if legacy_alias
+                                 else ranked_pool_ids),
+                survivor_ids=(ranked_pool_ids if legacy_alias
+                              else None),
+                below_pool_ids=below_pool_ids,
+                already_curated_ids=already_curated_ids,
+                rank_tie_break=rank_tie_break,
+                audit_sample_size=audit_sample_size,
+                partition_version=version)
+        except DecisionIndexError as exc:
+            raise TriageActionsError(
+                exc.reason, exc.detail) from exc
+
+    submitted_report = candidate_report(0)
     report_body = serialize_triage_report(submitted_report)
     # The persisted report is the single source for the audit
     # sample (Data acceptance ts 1798706771.405239): stdout
@@ -803,12 +992,17 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 % (standing_report_key,
                    existing_report["manifest_key"],
                    manifest_key))
-        if existing_report == submitted_report:
+        if existing_report == candidate_report(
+                standing_version):
             # Repair of the standing pair: deterministic
             # keys/content at the standing version, never a
             # new version for the same partition.
             partition_version = standing_version
             report_key = standing_report_key
+            submitted_report = candidate_report(
+                standing_version)
+            report_body = serialize_triage_report(
+                submitted_report)
             # Pairing check (curated-folder listing, Class A
             # per page): a superseding report must pair with
             # its log, and a v0 report must not be silently
@@ -906,12 +1100,41 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                        "version %d" % log_entry["version"]))
             superseded_partition_version = standing_version
             partition_version = standing_version + 1
+            submitted_report = candidate_report(
+                partition_version)
+            report_body = serialize_triage_report(
+                submitted_report)
             report_key = superseding_triage_report_key(
                 date_str, run_id, partition_version)
             rejects_key = "%s/%s" % (
                 log_entry["key"].rsplit("/", 1)[0],
                 superseding_headline_log_name(
                     partition_version))
+    # Scrape-results standing check (Data ruling option A):
+    # read/validate the object this partition's v4 report
+    # names before the first Put or fetch. Valid standing
+    # results + every claimed body present by listing
+    # (bodies-rejected/ equivalents accepted) = skip-if-valid
+    # repair, no duplicate publisher fetches. Force is the
+    # explicit re-scrape attestation. Absent = this dispatch
+    # owes the results Put after scrape (attempted-0 too).
+    results_key = submitted_report["scrape_results_key"]
+    standing_results = _read_scrape_results(
+        store, caps, results_key, report=submitted_report,
+        report_key=report_key)
+    skip_scrape = False
+    if standing_results is not None and not force_window:
+        _verify_scrape_result_bodies(
+            store, caps, standing_results)
+        skip_scrape = True
+        scrape_results_status = "standing_valid_skip_rescrape"
+    elif standing_results is not None:
+        scrape_results_status = "force_rescrape_attested"
+    else:
+        scrape_results_status = "to_be_put_after_scrape"
+    # Puts owed by this dispatch: log + report, plus the
+    # results object unless a valid standing one is kept.
+    owed_puts = 2 if skip_scrape else 3
     claimed_at = (now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ") if now is not None else None)
     if dry_run:
@@ -937,15 +1160,20 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         # First dispatch, pre-guard repair (report, no claim),
         # or crashed/partial (claim, no report -- check_and_
         # claim fails loud unless force, superseded recorded).
-        # Project claim + log + report before the claim Put
-        # so a cap refusal strands no claim.
-        if caps.class_a_attempts + 3 > CLASS_A_PER_RUN \
-                or caps.put_attempts + 3 > PUT_PER_RUN:
+        # Project claim + log + report + scrape-results
+        # before the claim Put so a cap refusal strands no
+        # claim (results Put reserved pre-scrape, body
+        # budget drops by that 1 Put).
+        if caps.class_a_attempts + 1 + owed_puts \
+                > CLASS_A_PER_RUN \
+                or caps.put_attempts + 1 + owed_puts \
+                > PUT_PER_RUN:
             raise CapExceeded(
                 "cap projection refuses before the claim Put: "
-                "claim + reject log + triage report (3 Class "
-                "A / 3 Put) do not fit the remaining ledger %s"
-                % (caps.usage(),))
+                "claim + reject log + triage report + "
+                "scrape results (%d Class A / %d Put) do not "
+                "fit the remaining ledger %s"
+                % (1 + owed_puts, 1 + owed_puts, caps.usage()))
         duplicate_guard = check_and_claim(
             store, writer, caps, workflow="triage",
             window_key=window_key, run_id=run_id,
@@ -962,15 +1190,24 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 (claimed_at or "unknown").replace("-", "")
                 .replace(":", ""),
                 uuid.uuid4().hex[:8]))
-    if caps.class_a_attempts + 2 > CLASS_A_PER_RUN \
-            or caps.put_attempts + 2 > PUT_PER_RUN \
+    # Results-object byte estimate for the projection: at
+    # most 24 entries of whitelisted fields; 64 KiB is a
+    # generous bound, checked before the first Put so the
+    # post-scrape Put cannot strand on bytes either.
+    results_bytes_estimate = 0 if skip_scrape else 65536
+    if caps.class_a_attempts + owed_puts > CLASS_A_PER_RUN \
+            or caps.put_attempts + owed_puts > PUT_PER_RUN \
             or caps.bytes_written + len(log_body) \
-            + len(report_body) > BYTES_PER_RUN:
+            + len(report_body) + results_bytes_estimate \
+            > BYTES_PER_RUN:
         raise CapExceeded(
             "cap projection refuses before the first Put: "
-            "reject log + triage report (2 Class A / 2 Put / "
-            "%d bytes) do not fit the remaining ledger %s"
-            % (len(log_body) + len(report_body), caps.usage()))
+            "reject log + triage report + scrape results "
+            "(%d Class A / %d Put / %d bytes) do not fit "
+            "the remaining ledger %s"
+            % (owed_puts, owed_puts,
+               len(log_body) + len(report_body)
+               + results_bytes_estimate, caps.usage()))
     writer.put(rejects_key, log_body,
                content_type="text/plain")
     try:
@@ -1002,45 +1239,114 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # wrong source, summary-only, and pre-stamp records scrape
     # as before (next ingest tick stamps fresh Benzinga
     # records; old manifests are not retro-claimed full text).
-    scrape_now = now or datetime.now(timezone.utc)
-    survivors = []
-    for article_id in ranked_pool_ids:
-        record = by_id[article_id]
-        provenance = record.get("provenance") or {}
-        body_source = provenance.get("body_source")
-        feed_body = (
-            (record.get("source"), body_source) in (
-                ("benzinga", "benzinga-rss-full-text"),
-                ("zero-hedge", "zero-hedge-rss-full-text"),
-                ("business-insider",
-                 "business-insider-atom-full-text"),
-                ("alpaca-news", "alpaca-include-content"))
-            and body_source in FEED_BODY_DEPTHS
-            and bool((record.get("snippet") or "").strip()))
-        survivors.append({
-            "article_id": article_id,
-            # Title rides along for the scraper's wrong-content
-            # guard (headline_body_mismatch); without it a
-            # fetched wrong page stores under the wrong id.
-            "title": record.get("title"),
-            "canonical_url": record.get("canonical_url"),
-            "outlet_name": provenance.get("outlet_name"),
-            "feed_body_text": (record.get("snippet")
-                               if feed_body else None),
-            "body_source": body_source,
-            "content_hash": record.get("content_hash"),
-        })
-    scrape = scrape_survivors(
-        survivors, transport, writer=writer, dry_run=dry_run,
-        now=scrape_now, user_agent_contact=user_agent_contact,
-        target_scraped=TARGET_FETCHABLE,
-        tranche_sizes=WAVE_TRANCHES,
-        time_budget_seconds=WAVE_TIME_BUDGET_SECONDS,
+    if skip_scrape:
+        # Skip-if-valid repair: no publisher fetch, the
+        # persisted results are the record (bodies verified
+        # present by listing above).
+        scrape = _scrape_report_from_results(
+            standing_results, caps, writer)
+        scrape["dry_run"] = dry_run
+        scrape_results_obj = standing_results
+    else:
+        scrape_now = now or datetime.now(timezone.utc)
+        survivors = []
+        for article_id in ranked_pool_ids:
+            record = by_id[article_id]
+            provenance = record.get("provenance") or {}
+            body_source = provenance.get("body_source")
+            feed_body = (
+                (record.get("source"), body_source) in (
+                    ("benzinga", "benzinga-rss-full-text"),
+                    ("zero-hedge", "zero-hedge-rss-full-text"),
+                    ("business-insider",
+                     "business-insider-atom-full-text"),
+                    ("alpaca-news", "alpaca-include-content"))
+                and body_source in FEED_BODY_DEPTHS
+                and bool((record.get("snippet") or "").strip()))
+            survivors.append({
+                "article_id": article_id,
+                # Title rides along for the scraper's wrong-content
+                # guard (headline_body_mismatch); without it a
+                # fetched wrong page stores under the wrong id.
+                "title": record.get("title"),
+                "canonical_url": record.get("canonical_url"),
+                "outlet_name": provenance.get("outlet_name"),
+                "feed_body_text": (record.get("snippet")
+                                   if feed_body else None),
+                "body_source": body_source,
+                "content_hash": record.get("content_hash"),
+            })
+        scrape = scrape_survivors(
+            survivors, transport, writer=writer, dry_run=dry_run,
+            now=scrape_now, user_agent_contact=user_agent_contact,
+            target_scraped=TARGET_FETCHABLE,
+            tranche_sizes=WAVE_TRANCHES,
+            time_budget_seconds=WAVE_TIME_BUDGET_SECONDS,
+            reserved_puts=1,
         existing_body_lookup=lambda article_id:
-            _existing_body_content_hash(
-                store, caps,
-                scrape_now.astimezone(timezone.utc)
-                .strftime("%Y-%m-%d"), article_id))
+                _existing_body_content_hash(
+                    store, caps,
+                    scrape_now.astimezone(timezone.utc)
+                    .strftime("%Y-%m-%d"), article_id))
+        # Persist per-item results as their own object
+        # (option A): Put once after scrape, even when
+        # attempted-0, so close strictness is uniform. A
+        # Put failure fails the dispatch loud; bodies
+        # already stored stay (article_id keys, idempotent)
+        # and same-run_id repair completes the pair.
+        try:
+            scrape_results_obj = build_scrape_results(
+                run_id=run_id, date_str=date_str,
+                manifest_key=manifest_key,
+                partition_version=partition_version,
+                triage_report_key=report_key, scrape=scrape)
+        except DecisionIndexError as exc:
+            raise TriageActionsError(
+                exc.reason, exc.detail) from exc
+        if standing_results is not None:
+            # Force re-scrape attestation: the standing
+            # object is never overwritten with different
+            # content. Substantively identical results
+            # (fetched_at/size aside -- a re-fetch restamps
+            # both) keep the standing object; a substantive
+            # difference fails loud and the superseding
+            # partition is the sanctioned path.
+            def substantive(obj):
+                return (obj["summary"], [
+                    {k: v for k, v in entry.items()
+                     if k not in ("fetched_at", "size")}
+                    for entry in obj["results"]])
+            if substantive(scrape_results_obj) != \
+                    substantive(standing_results):
+                raise TriageActionsError(
+                    "scrape_results_conflict",
+                    "force re-scrape of run %r produced "
+                    "results differing substantively from "
+                    "standing %r; refusing to overwrite it "
+                    "-- re-dispatch with the supersede_"
+                    "partition flag to land a new versioned "
+                    "pair" % (run_id, results_key))
+            scrape_results_obj = standing_results
+            scrape_results_status = \
+                "force_rescrape_standing_results_kept"
+        else:
+            try:
+                writer.put(
+                    results_key,
+                    serialize_scrape_results(
+                        scrape_results_obj),
+                    content_type="application/json")
+            except Exception as exc:
+                raise TriageActionsError(
+                    "scrape_results_put_failed",
+                    "scrape results Put to %r failed after "
+                    "scrape (%s: %s); bodies already stored "
+                    "stay, rerun the same run_id to repair "
+                    "(the standing report/results keys are "
+                    "deterministic)"
+                    % (results_key, type(exc).__name__, exc)) \
+                    from exc
+            scrape_results_status = "put_after_scrape"
     items_seen = completeness["items_seen"]
     yield_report = {
         "items_seen": items_seen,
@@ -1083,6 +1389,9 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "superseded_partition_version":
             superseded_partition_version,
         "triage_report": submitted_report,
+        "scrape_results_key": results_key,
+        "scrape_results_status": scrape_results_status,
+        "scrape_results": scrape_results_obj,
         "audit_sample_ids":
             list(submitted_report["audit_sample_ids"]),
         "audit_sample_below_pool_ids": list(

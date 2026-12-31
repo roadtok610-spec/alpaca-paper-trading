@@ -57,10 +57,15 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   concurrency group makes the race rare; detection is the
   guarantee, serialization is only hygiene.
 - Own caps ledger (design nit d): listing pages Class A, reads
-  Class B (report + manifest + log-if-present + index attempt,
-  counted even when absent), one Put; cap projection for the
-  Put is checked before it, and an idempotent no-op spends no
-  Put at all.
+  Class B (report + scrape-results-if-named + manifest +
+  log-if-present + index attempt, counted even when absent),
+  one Put; cap projection for the Put is checked before it,
+  and an idempotent no-op spends no Put at all.
+- A v4 triage report names its scrape-results object
+  (scrape-results/v1, Data ruling option A): missing
+  (``scrape_results_missing``) or invalid fails loud, nothing
+  indexed; legacy v1-v3 reports close with scrape-results
+  state ``not_recorded_legacy_schema``.
 """
 import argparse
 import json
@@ -89,6 +94,7 @@ from .decision_index import (
     index_key,
     merge_run,
     parse_index,
+    parse_scrape_results,
     parse_triage_report,
     parse_triage_report_key,
     pending_run_age_seconds,
@@ -388,6 +394,38 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             expected_run_id=run_id)
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
+    # Scrape-results strictness (Data ruling option A): a
+    # v4 report names the results object its triage dispatch
+    # owed; missing/invalid fails loud and nothing is
+    # indexed. Legacy v1-v3 reports proceed with the state
+    # named not_recorded_legacy_schema, never upgraded.
+    scrape_results_key = report["scrape_results_key"]
+    scrape_results_status = report["scrape_results_status"]
+    scrape_results_summary = None
+    if scrape_results_key is not None:
+        results_body = _get_bytes(
+            store, scrape_results_key, caps)
+        if results_body is None:
+            raise CloseActionsError(
+                "scrape_results_missing",
+                "triage report %r names scrape results %r "
+                "but no object stands there; the per-item "
+                "scrape record is owed before close can "
+                "index -- rerun the triage dispatch for "
+                "run %r to repair, nothing is indexed"
+                % (report_key, scrape_results_key, run_id))
+        try:
+            results_obj = parse_scrape_results(
+                results_body, triage_report=report,
+                expected_triage_report_key=report_key)
+        except DecisionIndexError as exc:
+            raise CloseActionsError(
+                exc.reason,
+                "scrape results %r are invalid (%s); "
+                "refusing to index against an unvalidated "
+                "scrape record"
+                % (scrape_results_key, exc.detail)) from exc
+        scrape_results_summary = results_obj["summary"]
     manifest_key = report["manifest_key"]
     pairs = _load_manifest_pairs(
         store, manifest_key, caps, run_id=run_id,
@@ -574,6 +612,9 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             "pool_undecided": run_entry["pool_undecided_count"],
         },
         "entries": len(run_entry["entries"]),
+        "scrape_results_key": scrape_results_key,
+        "scrape_results_status": scrape_results_status,
+        "scrape_results_summary": scrape_results_summary,
         "runs_in_index": merge_report["runs"],
         "pending_other_runs": pending_others,
         "index_gap": index_gap,
