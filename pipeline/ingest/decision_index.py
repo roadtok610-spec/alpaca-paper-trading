@@ -1221,7 +1221,8 @@ def pending_run_age_seconds(listing_objects, *, now, run_id=None):
     return age
 
 
-def classify_index_date(*, date_str, index, listed_runs, now):
+def classify_index_date(*, date_str, index, listed_runs, now,
+                        tolerant=False):
     """Partition one date's listed folders: indexed vs pending.
 
     ``listed_runs`` is what the slice-4 listing proved, one dict
@@ -1243,8 +1244,15 @@ def classify_index_date(*, date_str, index, listed_runs, now):
     ``decision_index_pending_expired`` (index present, a pending
     folder past the bound), ``decision_index_disagreement``
     (indexed run no longer listed, or listing brief/body-reject
-    keys disagreeing with the index), and the pending-age
-    reasons from :func:`pending_run_age_seconds`.
+    keys disagreeing), and the pending-age reasons -- unless
+    ``tolerant`` (Ben Dec 30, 2026: curation is agent-based, so
+    missing/malformed indexes will recur and dedupe must adapt
+    rather than fail closed): then each such run is dropped
+    from filtration and returned in ``gap_runs`` loud and
+    counted (``{run_id, reason, detail}``), surviving indexed
+    and young-pending runs classify normally, and ``state`` is
+    ``decision_index_gap`` when gaps are all that remains.
+    Strict mode is unchanged for repair/close callers.
     """
     _check_date(date_str)
     parsed = None
@@ -1296,63 +1304,116 @@ def classify_index_date(*, date_str, index, listed_runs, now):
     # brief/body-reject keys match the index entries of those
     # kinds. Headline rejects are the sampled part -- the listing
     # cannot check them, reconciliation does.
-    for run_id, run in sorted(indexed.items()):
+    gap_runs = []
+
+    def _gap_or_raise(run_id, reason, detail):
+        if not tolerant:
+            raise DecisionIndexError(reason, detail)
+        gap_runs.append({"run_id": run_id, "reason": reason,
+                         "detail": detail})
+
+    for run_id, run in sorted(list(indexed.items())):
         if run_id not in folders:
-            raise DecisionIndexError(
-                "decision_index_disagreement",
+            _gap_or_raise(
+                run_id, "decision_index_disagreement",
                 "indexed run %s is no longer listed under "
                 "curated/%s/; the index and the folders disagree"
                 % (run_id, date_str))
+            del indexed[run_id]
+            continue
         for kind, field in (("brief", "brief_ids"),
                             ("body_reject", "body_reject_ids")):
             indexed_ids = {t[0] for t in run["entries"]
                            if t[2] == kind}
             listed_ids = set(folders[run_id][field])
             if indexed_ids != listed_ids:
-                raise DecisionIndexError(
-                    "decision_index_disagreement",
+                _gap_or_raise(
+                    run_id, "decision_index_disagreement",
                     "run %s %s keys in the listing %s disagree "
                     "with the index %s"
                     % (run_id, kind, sorted(listed_ids),
                        sorted(indexed_ids)))
+                del indexed[run_id]
+                break
+    gapped_ids = {g["run_id"] for g in gap_runs}
     pending = []
-    for run_id in sorted(set(folders) - set(indexed)):
-        age = pending_run_age_seconds(
-            folders[run_id]["objects"], now=now, run_id=run_id)
+    for run_id in sorted(set(folders) - set(indexed)
+                         - gapped_ids):
+        try:
+            age = pending_run_age_seconds(
+                folders[run_id]["objects"], now=now,
+                run_id=run_id)
+        except DecisionIndexError as exc:
+            _gap_or_raise(run_id, exc.reason, exc.detail)
+            continue
         pending.append({
             "run_id": run_id,
             "age_seconds": age,
             "age_bound_seconds": PENDING_AGE_BOUND_SECONDS,
             "within_bound": age <= PENDING_AGE_BOUND_SECONDS,
         })
-    expired = [p["run_id"] for p in pending if not p["within_bound"]]
+    expired = [p["run_id"] for p in pending
+               if not p["within_bound"]]
     if expired and parsed is None:
-        raise DecisionIndexError(
-            "decision_index_missing",
-            "run folders %s are listed for %s past the %ds pending "
-            "bound but no index object exists; a missing index "
-            "must never read as nothing curated yet -- repair is "
-            "backfill, not a fallback to folder reads"
-            % (expired, date_str, PENDING_AGE_BOUND_SECONDS))
+        if not tolerant:
+            raise DecisionIndexError(
+                "decision_index_missing",
+                "run folders %s are listed for %s past the %ds "
+                "pending bound but no index object exists; a "
+                "missing index must never read as nothing "
+                "curated yet -- repair is backfill, not a "
+                "fallback to folder reads"
+                % (expired, date_str,
+                   PENDING_AGE_BOUND_SECONDS))
+        for run_id in expired:
+            gap_runs.append({
+                "run_id": run_id,
+                "reason": "decision_index_missing",
+                "detail": "run folder %s is listed for %s past "
+                          "the %ds pending bound but no index "
+                          "object exists; dropped from "
+                          "filtration, repair is backfill"
+                          % (run_id, date_str,
+                             PENDING_AGE_BOUND_SECONDS)})
+    elif expired:
+        if not tolerant:
+            raise DecisionIndexError(
+                "decision_index_pending_expired",
+                "pending run(s) %s for %s are past the %ds "
+                "pending bound; treated as abandoned until "
+                "Data closes them or backfill re-derives the "
+                "date" % (expired, date_str,
+                          PENDING_AGE_BOUND_SECONDS))
+        for run_id in expired:
+            gap_runs.append({
+                "run_id": run_id,
+                "reason": "decision_index_pending_expired",
+                "detail": "pending run %s for %s is past the "
+                          "%ds pending bound; dropped from "
+                          "filtration until Data closes it or "
+                          "backfill re-derives the date"
+                          % (run_id, date_str,
+                             PENDING_AGE_BOUND_SECONDS)})
     if expired:
-        raise DecisionIndexError(
-            "decision_index_pending_expired",
-            "pending run(s) %s for %s are past the %ds pending "
-            "bound; treated as abandoned until Data closes them "
-            "or backfill re-derives the date"
-            % (expired, date_str, PENDING_AGE_BOUND_SECONDS))
-    if not folders:
+        pending = [p for p in pending if p["within_bound"]]
+    gap_runs.sort(key=lambda g: g["run_id"])
+    if not folders and not gap_runs:
         state = "empty"
     elif pending:
         state = "decision_index_pending"
-    else:
+    elif indexed:
         state = "indexed"
+    elif gap_runs:
+        state = "decision_index_gap"
+    else:
+        state = "empty"
     return {
         "date": date_str,
         "state": state,
         "index_present": parsed is not None,
         "indexed_run_ids": sorted(indexed),
         "pending_runs": pending,
+        "gap_runs": gap_runs,
         "age_bound_seconds": PENDING_AGE_BOUND_SECONDS,
         "age_provenance": AGE_PROVENANCE,
     }

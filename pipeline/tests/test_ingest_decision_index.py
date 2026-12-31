@@ -370,6 +370,55 @@ class ClassifyTestCase(unittest.TestCase):
         self.assertEqual(ctx.exception.reason,
                          "decision_index_disagreement")
 
+    def test_tolerant_expired_and_missing_become_gap_runs(self):
+        # Ben Dec 30, 2026: missing/malformed indexes adapt --
+        # the gapped run is dropped loud+counted, survivors
+        # still classify. Strict mode above still raises.
+        old = PENDING_AGE_BOUND_SECONDS + 1
+        report = classify_index_date(
+            date_str=DATE, index=index_a(),
+            listed_runs=[
+                folder(RUN_A, brief_ids=[rid(3)],
+                       body_reject_ids=[rid(4)]),
+                folder(RUN_B, age_seconds=old)],
+            now=NOW, tolerant=True)
+        self.assertEqual(report["indexed_run_ids"], [RUN_A])
+        self.assertEqual(report["pending_runs"], [])
+        self.assertEqual(
+            [(g["run_id"], g["reason"])
+             for g in report["gap_runs"]],
+            [(RUN_B, "decision_index_pending_expired")])
+        report = classify_index_date(
+            date_str=DATE, index=None,
+            listed_runs=[folder(RUN_B, age_seconds=old)],
+            now=NOW, tolerant=True)
+        self.assertEqual(report["indexed_run_ids"], [])
+        self.assertEqual(report["state"], "decision_index_gap")
+        self.assertEqual(
+            [(g["run_id"], g["reason"])
+             for g in report["gap_runs"]],
+            [(RUN_B, "decision_index_missing")])
+
+    def test_tolerant_disagreement_and_age_become_gap_runs(self):
+        report = classify_index_date(
+            date_str=DATE, index=index_a(), listed_runs=[],
+            now=NOW, tolerant=True)
+        self.assertEqual(report["indexed_run_ids"], [])
+        self.assertEqual(
+            [(g["run_id"], g["reason"])
+             for g in report["gap_runs"]],
+            [(RUN_A, "decision_index_disagreement")])
+        objects = [{"key": "curated/%s/%s/rejects-headline.txt"
+                           % (DATE, RUN_B), "size": 3}]
+        report = classify_index_date(
+            date_str=DATE, index=None,
+            listed_runs=[folder(RUN_B, objects=objects)],
+            now=NOW, tolerant=True)
+        self.assertEqual(
+            [(g["run_id"], g["reason"])
+             for g in report["gap_runs"]],
+            [(RUN_B, "decision_index_pending_age_missing")])
+
     def test_missing_age_fails_whole_classification(self):
         objects = [{"key": "curated/%s/%s/rejects-headline.txt"
                            % (DATE, RUN_B), "size": 3}]

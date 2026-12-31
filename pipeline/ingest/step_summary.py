@@ -55,6 +55,11 @@ Contract, pinned by tests:
   pagination line (pages, cap hits, truncated sources,
   stop_reason counts) so market-hours truncation is observable
   against first_seen in the same readout.
+- Dedupe/close index gaps render as counts + reasons only
+  (``index_gap_count``, ``degraded_zero_filtration``, close
+  ``index_gap`` reason/run count), never gap details or IDs,
+  so a degraded zero-filtration tick cannot read as clean
+  success in the capped summary the overnight watcher scans.
 - The CLI never fails the job: a missing, unreadable, or malformed
   report renders a named fallback line, and the process exits 0.
   The summary is a readout, not a gate; the dispatch step's own
@@ -149,6 +154,65 @@ def _duplicate_guard_line(report):
             and status != "forced":
         line += " existing_claims=%d" % len(existing)
     return line
+
+
+def _index_gap_lines(report):
+    """Dedupe/close index-gap visibility, counts/reasons only.
+
+    Gap ``detail`` strings and run IDs never render (detail is
+    not clean by construction); reasons are sanitized/capped.
+    """
+    lines = []
+    decision_index = report.get("decision_index")
+    if isinstance(decision_index, dict):
+        gap_count = decision_index.get("index_gap_count")
+        gaps = decision_index.get("index_gaps")
+        if not _is_count(gap_count) and isinstance(gaps, list):
+            gap_count = len(gaps)
+        if _is_count(gap_count):
+            degraded = decision_index.get(
+                "degraded_zero_filtration")
+            if not isinstance(degraded, bool):
+                degraded = report.get("degraded_zero_filtration")
+            line = "- index_gap_count: %d" % gap_count
+            if isinstance(degraded, bool):
+                line += " degraded_zero_filtration=%s" % (
+                    "true" if degraded else "false")
+            surviving = decision_index.get(
+                "surviving_decision_triples")
+            if _is_count(surviving):
+                line += (" surviving_decision_triples=%d"
+                         % surviving)
+            if isinstance(gaps, list) and gaps:
+                reasons = {}
+                for gap in gaps:
+                    if isinstance(gap, dict) and isinstance(
+                            gap.get("reason"), str):
+                        reason = _clean(gap["reason"], 60)
+                        reasons[reason] = reasons.get(reason, 0) + 1
+                if reasons:
+                    line += " reasons: " + ", ".join(
+                        "%s=%d" % (reason, reasons[reason])
+                        for reason in sorted(reasons))
+            lines.append(line)
+    elif isinstance(report.get("degraded_zero_filtration"), bool):
+        lines.append(
+            "- degraded_zero_filtration: %s" % (
+                "true" if report["degraded_zero_filtration"]
+                else "false"))
+    close_gap = report.get("index_gap")
+    if isinstance(close_gap, dict):
+        line = "- close_index_gap: present"
+        reason = close_gap.get("reason")
+        if isinstance(reason, str) and reason:
+            line += " reason=%s" % _clean(reason, 60)
+        run_ids = close_gap.get("run_ids")
+        if isinstance(run_ids, list):
+            line += " run_count=%d" % len(run_ids)
+        lines.append(line)
+    elif close_gap is None and "index_gap" in report:
+        lines.append("- close_index_gap: none")
+    return lines
 
 
 def _completeness_line(report):
@@ -773,6 +837,7 @@ def render_summary(report, title, previous=None):
     line = _completeness_line(report)
     if line:
         lines.append(line)
+    lines.extend(_index_gap_lines(report))
     audit = report.get("audit_sample_ids")
     if isinstance(audit, list):
         lines.append("- audit_sample_size: %d" % len(audit))

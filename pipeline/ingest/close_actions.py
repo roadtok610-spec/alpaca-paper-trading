@@ -25,6 +25,15 @@ Ben-authorized curation write window as any other curation
 write. Slice 4 (dedupe read-path switch) is not built here: the
 merged R + D dedupe path stands until it merges.
 
+Index tolerance (Ben Dec 30, 2026): a missing index with an
+older folder, or a malformed existing index, no longer kills
+close -- it writes this run's index and reports ``index_gap``
+loud and counted; dedupe gaps the unindexed folders until
+backfill re-derives the date. The exact cover for this run
+still fails loud: that is this run's own proof, not an index
+entry (the Dec 29 outside-pool shape repairs via the
+superseding partition, then close).
+
 Rules enforced, all fail-loud named, nothing indexed on failure:
 
 - The persisted triage report (slice 2a) is the only source of
@@ -34,12 +43,12 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   positively declares zero (empty reject_ids); otherwise
   ``missing_reject_log``. A present log must agree with the
   report's reject_ids exactly (``decision_index_disagreement``).
-- First close of a date may create an absent index only when
-  every other listed run folder is young pending within the 2h
-  bound (age from the R2-adapter listing's last_modified, the
-  slice-1 provenance pin); an older folder refuses
-  ``decision_index_missing`` -- the repair is backfill (slice 3),
-  never a fresh index that silently shrinks the decided set.
+- First close of a date creating an absent index: young
+  pending folders (within the 2h bound, age from the listing's
+  last_modified) are named pending; an older folder is a
+  counted ``index_gap`` (``decision_index_missing``), not a
+  refusal -- repair is backfill (slice 3), and the gap is
+  never silent.
 - Re-closing an identical run is an idempotent no-op (no Put);
   the same run_id with different entries fails loud in the core,
   never overwrites. Two closes racing on one date can lose an
@@ -444,6 +453,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
     idx_key = index_key(date_str)
     index_body = _get_bytes(store, idx_key, caps)
     pending_others = []
+    index_gap = None
     if index_body is None:
         # First-close rule: create only when every other folder
         # is young pending; an older folder means an index that
@@ -459,16 +469,23 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
                 raise CloseActionsError(
                     exc.reason, exc.detail) from exc
             if age > PENDING_AGE_BOUND_SECONDS:
-                raise CloseActionsError(
-                    "decision_index_missing",
-                    "index %r is absent but run folder %s is "
-                    "%ds old, past the %ds pending bound; an "
-                    "index that should exist may have been "
-                    "lost, and creating a fresh one would "
-                    "silently shrink the decided set -- repair "
-                    "is backfill (slice 3)"
-                    % (idx_key, other_id, age,
-                       PENDING_AGE_BOUND_SECONDS))
+                # Ben Dec 30, 2026 tolerant dedupe: close
+                # proceeds and names the older folder as a
+                # loud counted gap instead of dying; dedupe
+                # gaps that folder until backfill re-derives
+                # the date. Never a silent shrink.
+                if index_gap is None:
+                    index_gap = {
+                        "reason": "decision_index_missing",
+                        "run_ids": [],
+                        "detail": "index %r is absent and run "
+                                  "folder(s) past the %ds "
+                                  "pending bound are not in "
+                                  "the created index; repair "
+                                  "is backfill (slice 3)"
+                                  % (idx_key,
+                                     PENDING_AGE_BOUND_SECONDS)}
+                index_gap["run_ids"].append(other_id)
             pending_others.append(other_id)
         existing = None
     else:
@@ -476,14 +493,29 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             existing = parse_index(index_body,
                                    expected_date=date_str)
         except DecisionIndexError as exc:
-            raise CloseActionsError(
-                exc.reason, exc.detail) from exc
+            # Malformed existing index (agent-written):
+            # replace it with this run's index and name the
+            # gap loud+counted; the folders remain and
+            # backfill re-derives the date. Dying here would
+            # block curation overnight (Ben Dec 30, 2026).
+            existing = None
+            index_gap = {
+                "reason": exc.reason,
+                "run_ids": sorted(
+                    other_id for other_id in folders
+                    if other_id != run_id),
+                "detail": "existing index %r is malformed "
+                          "(%s); replaced with this run only, "
+                          "other folders gapped until "
+                          "backfill re-derives the date"
+                          % (idx_key, exc.detail)}
         # Data #329 nit 1: pending_other_runs is populated in
         # both branches -- other listed folders not yet in
         # the index are pending regardless of whether this
         # close creates the index or appends to it.
         indexed_ids = {run["run_id"]
-                       for run in existing["runs"]}
+                       for run in existing["runs"]} \
+            if existing is not None else set()
         pending_others = sorted(
             other_id for other_id in folders
             if other_id != run_id
@@ -544,6 +576,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
         "entries": len(run_entry["entries"]),
         "runs_in_index": merge_report["runs"],
         "pending_other_runs": pending_others,
+        "index_gap": index_gap,
         "cap_usage": caps.usage(),
         "would_be_objects": list(getattr(writer, "would_be", [])),
         "writes_attempted": writer.writes_attempted,
