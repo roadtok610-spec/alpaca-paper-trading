@@ -69,7 +69,7 @@ if they ever disagree with `pipeline/ingest/registry.json`,
 the registry is what code does and this runbook is stale —
 stop and fix the runbook before flipping.
 
-Enabled and storage-accepted — these eight are what a write
+Enabled and storage-accepted — these twelve are what a write
 dispatch stores (subject to cadence/throttle per tick):
 
 <!-- flip-runbook:accepted-enabled -->
@@ -81,20 +81,28 @@ dispatch stores (subject to cadence/throttle per tick):
 - `benzinga-top-stories`
 - `business-insider-all`
 - `finnhub-general`
-<!-- /flip-runbook:accepted-enabled -->
-
-Enabled but NOT storage-accepted — these five are excluded
-unfetched by the guard and do not block flipping the eight;
-accepting any of them is Ben's explicit call, landed as a
-reviewed registry flag change before any dispatch that would
-include it:
-
-<!-- flip-runbook:excluded-enabled -->
-- `federal-reserve-press-releases`
 - `oilprice-main`
 - `thestreet-full`
 - `zero-hedge-feed`
 - `cnbc-top-news`
+<!-- /flip-runbook:accepted-enabled -->
+
+Enabled but NOT storage-accepted — this one is excluded
+unfetched by the guard and does not block flipping the
+twelve. The four undisputed sources (OilPrice, TheStreet,
+Zero Hedge, CNBC Top News) were accepted Dec 30, 2026
+(Ben's ruling relayed by Primary, #pipeline ts
+1798684152.647229; flag flip assigned #pipeline ts
+1798686440.694149). Whether the Fed or BBC is the fifth
+accepted source is Ben's to confirm (discrepancy flagged
+Dec 30, 2026): no Fed flag flip and no BBC enablement
+until he rules, and BBC additionally owes its firsthand
+probe. Accepting either is Ben's explicit call, landed as
+a reviewed registry flag change before any dispatch that
+would include it:
+
+<!-- flip-runbook:excluded-enabled -->
+- `federal-reserve-press-releases`
 <!-- /flip-runbook:excluded-enabled -->
 
 Disabled sources are not fetched in any mode; their
@@ -194,8 +202,10 @@ Check, in order:
   named `throttled_sources` is a counted non-failure, not a
   clean baseline — say so plainly if that is what landed);
   `mode` is `write` and `writes_enabled` is true.
-- `storage_excluded_sources` names exactly the five §2
-  excluded sources and `storage_excluded_count` is 5; each
+- `storage_excluded_sources` names exactly the §2
+  excluded source(s) and `storage_excluded_count` matches
+  §2 (1 today: `federal-reserve-press-releases`, pending
+  Ben's Fed/BBC confirmation); each
   excluded source entry carries
   `skipped_storage_not_accepted: true` with `records: 0`.
   Any accepted source absent from the source list, or any
@@ -219,7 +229,7 @@ Check, in order:
   normalized batches it names are the stored evidence;
   spot-check that no excluded source id appears in them.
 - Announce the verified result (run_id, manifest key,
-  records, excluded five, cap usage) in #pipeline before
+  records, excluded source(s), cap usage) in #pipeline before
   any curation dispatch or recurring step proceeds.
 
 ## 6. Kill switch and rollback
@@ -283,8 +293,9 @@ writes nothing by itself.
 - The writes flip (either surface, manual or recurring) is
   Ben's explicit call, notify-and-wait. This document is
   the sequence he would be ruling on, not a ruling.
-- Storage acceptance for the five excluded sources, BBC
-  probe/storage, and captured fixtures stay Ben-gated;
+- Storage acceptance for the Fed/BBC fifth source (Ben
+  to confirm which), BBC probe/storage, and captured
+  fixtures stay Ben-gated;
   accepting a source is a reviewed registry change before
   any dispatch includes it.
 - The Dec 27 pair (§7), backfill, and deletion each keep
