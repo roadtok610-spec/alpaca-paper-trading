@@ -179,8 +179,13 @@ enable them.
 
 ## 5. First-write verification (report + manifest)
 
-Read the dispatch's `pipeline-ingest-report.json` artifact
-(uploaded on success and failure alike) and check, in order:
+Read the dispatch's full report from the run log or step
+summary — the workflow cats `pipeline-ingest-report.json`
+to the run log and renders it into the step summary, so
+that text is the automated verification route; do not
+download the report artifact in an automated run (an
+attended manual read of the artifact is the alternative) —
+and check, in order:
 
 - `outcome` is `success` (a `reason: "throttled"` tick with
   named `throttled_sources` is a counted non-failure, not a
@@ -235,10 +240,12 @@ at any point, including mid-flip:
    `tripped: true`) is the in-band stop a write run reads
    before any fetch or Put, but no repo tooling writes it;
    tripping it is a manual R2 object write by whoever holds
-   write access, under Ben's Dec 24, 2026 emergency-stop
-   authority (anyone may stop/disable writes, then notify
-   with what was done and why — stopping only, no enabling
-   or clearing rides along). Clearing a tripped flag is a
+   write access. Emergency-stop authority for this step
+   rests on a Primary relay (Dec 24, 2026) pending Ben's
+   direct confirmation, so it is not stated here as Ben's
+   ruling; as relayed, anyone may stop/disable writes,
+   then notify with what was done and why — stopping only,
+   no enabling or clearing rides along. Clearing a tripped flag is a
    separate explicit decision, never part of rollback.
 4. **Verify dormant:** variables `total_count` back to the
    intended state (0 for a full rollback), next q15 tick
