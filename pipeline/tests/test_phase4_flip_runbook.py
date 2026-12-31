@@ -84,6 +84,16 @@ class Phase4FlipRunbookTestCase(unittest.TestCase):
         self.assertIn("The flip does not authorize it",
                       self.note)
 
+    def test_full_report_route_is_run_log_not_step_summary(self):
+        # Data #398 nit, binding before flip execution: the step
+        # summary is a capped readout, not the full report, so
+        # section 5 must not name it as a verification route for
+        # the full-report checks.
+        self.assertIn("full report from the run log only", self.note)
+        self.assertIn("capped 8 KiB", self.note)
+        self.assertIn("MAX_SUMMARY_BYTES", self.note)
+        self.assertNotIn("renders it into the step summary", self.note)
+
     def test_readme_links_runbook(self):
         with open(README_PATH, encoding="utf-8") as fh:
             readme = fh.read()
