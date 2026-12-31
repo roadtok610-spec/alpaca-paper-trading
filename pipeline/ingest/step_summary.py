@@ -99,6 +99,11 @@ _SCALAR_FIELDS = (
     "manifest_key", "rejects_key", "reject_log_lines",
     "triage_report_key", "writes_attempted", "deletes_attempted",
     "items_seen", "records_written", "bytes_written",
+    # Dedupe-into-ingest readout (option B): counts and the
+    # block binding only, never ID lists.
+    "new", "already_curated", "resurfaced",
+    "enumeration_complete", "curation_bound_tick",
+    "dedupe_block_key",
 )
 # Named-source lists rendered by _degradation_lines, in display
 # order. Lists, not scalars: keeping them in _SCALAR_FIELDS

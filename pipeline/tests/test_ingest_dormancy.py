@@ -126,7 +126,11 @@ class WorkflowDormancyTestCase(unittest.TestCase):
         # joined Dec 29, 2026 shadow enablement).
         secret_lines = [line for line in text.splitlines()
                         if "secrets." in line]
-        self.assertEqual(len(secret_lines), 7)
+        # 4 read-side source credentials + 3 gated R2 lines on
+        # the ingest step + the same 3 gated R2 lines on the
+        # dedupe-into-ingest step (option B, Dec 31, 2026),
+        # every R2 line behind both write gates below.
+        self.assertEqual(len(secret_lines), 10)
         read_lines = [line for line in secret_lines
                       if "secrets.USER_AGENT_CONTACT" in line
                       or "secrets.ALPACA_NEWS_" in line
@@ -150,6 +154,42 @@ class WorkflowDormancyTestCase(unittest.TestCase):
     def test_concurrency_group_prevents_overlap(self):
         self.assertIn("concurrency:", read_workflow())
         self.assertIn("pipeline-ingest", read_workflow())
+
+
+class ArtifactRetentionGuardTestCase(unittest.TestCase):
+    """retention-days: 7 guard (Primary ruling #pipeline
+    ts 1798736832.921669, Data measurement
+    ts 1798735611.797259): every upload-artifact step in
+    every workflow carries explicit retention-days: 7 plus
+    the load-bearing comment -- ~136MB steady state at 7d
+    vs ~1.75GB at the 90d default against the 500MB Free
+    allowance. QA verifies the enumeration in the PR body;
+    this test pins it so a new upload step cannot land
+    without the guard."""
+
+    def test_every_upload_step_retention_7_with_comment(self):
+        workflows = os.path.join(REPO_ROOT, ".github",
+                                 "workflows")
+        uploads = 0
+        for name in sorted(os.listdir(workflows)):
+            if not name.endswith(".yml"):
+                continue
+            with open(os.path.join(workflows, name),
+                      encoding="utf-8") as fh:
+                text = fh.read()
+            count = text.count("uses: actions/upload-artifact")
+            uploads += count
+            self.assertEqual(
+                text.count("retention-days: 7\n"), count, name)
+            self.assertEqual(
+                text.count("retention-days: 7 is load-bearing"),
+                count, name)
+            for value in re.findall(r"retention-days:\s*(\S+)",
+                                    text):
+                self.assertEqual(value, "7", name)
+        # backfill, close, dedupe, deletion, edgar-sizing,
+        # ingest x2 (ingest + dedupe block reports), triage.
+        self.assertEqual(uploads, 8)
 
 
 class TriageWorkflowDormancyTestCase(unittest.TestCase):

@@ -37,6 +37,26 @@ name: Pipeline ingest (dormant, dry-run default)
 # below serializes same-workflow runs, which is what makes
 # check-then-claim race-free -- do not remove or split it.
 # dormancy test pins this file dispatch-only. See pipeline/README.md.
+# Dedupe-into-ingest (option B, QA proposal #pipeline
+# ts 1798734561.530319, Primary accept ts 1798736834.173989,
+# Data conditions ts 1798735626.842979): after a successful
+# write-mode ingest, the curation-bound tick only -- the q15
+# slot whose window_key minute (UTC) equals
+# CURATION_BOUND_TICK_MINUTE_UTC below (30, the tick Data's
+# hourly cycle pins) -- runs cross-tick dedupe against the
+# manifest that tick just wrote and lands a manifest-adjacent
+# dedupe block (dedupe-blocks/<date>/<run_id>.json) triage
+# consumes pinned to that run_id. Every other tick skips by
+# name and constructs no store. Dedupe failure is degraded,
+# never an ingest failure: outcome success-with-degraded-flag
+# in the dedupe report/log/step summary, no block, triage
+# fails loud naming the missing block, and the named fallback
+# is the manual pipeline-dedupe.yml dispatch against the
+# pinned manifest (prior tick manifest if the bound tick
+# itself failed). R2 secrets reach the dedupe step only
+# behind the same two write gates as the ingest step. No
+# enablement change: dedupe runs only inside an already
+# authorized write tick.
 "on":
   workflow_dispatch:
     inputs:
@@ -134,6 +154,33 @@ jobs:
           if [ "$INGEST_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
           python3 -m pipeline.ingest.main --mode "$INGEST_MODE" --window-key "$INGEST_WINDOW_KEY" $FORCE_FLAG --report pipeline-ingest-report.json
           cat pipeline-ingest-report.json
+      - name: Cross-tick dedupe (curation-bound tick only)
+        # Option B tail: reads the ingest report this job just
+        # wrote; skipped by name on every non-bound / non-write
+        # tick. always() so a failed ingest still gets its
+        # named skip/degraded dedupe report without masking the
+        # ingest failure (the CLI exits 0 for skipped/degraded).
+        if: always()
+        env:
+          # Curation-bound tick definition (Data condition 4):
+          # the q15 slot minute (UTC) whose manifest the hourly
+          # curation cycle pins. Changing this changes which
+          # tick carries the dedupe block -- Data/Primary call.
+          CURATION_BOUND_TICK_MINUTE_UTC: "30"
+          DEDUPE_DISPATCH_ID: ${{ github.run_id }}
+          # Same two-gate secret mapping as the ingest step:
+          # dry-run / variable-off ticks receive empty values
+          # and the CLI skips before constructing any store.
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.mode == 'write' && (vars.PIPELINE_WRITES_ENABLED == 'true' || vars.PIPELINE_WRITES_ENABLED == '1' || vars.PIPELINE_WRITES_ENABLED == 'yes') && secrets.R2_SECRET_ACCESS_KEY || '' }}
+        run: |
+          python3 -m pipeline.ingest.dedupe_block --ingest-report pipeline-ingest-report.json --dispatch-id "$DEDUPE_DISPATCH_ID" --report pipeline-dedupe-block-report.json
+          cat pipeline-dedupe-block-report.json
+      - name: Step summary (dedupe readout)
+        if: always()
+        continue-on-error: true
+        run: python3 -m pipeline.ingest.step_summary --report pipeline-dedupe-block-report.json --title "Pipeline dedupe (curation-bound tick)"
       - name: Step summary (report readout)
         if: always()
         # Readout only (#317 nit): never mask the
@@ -150,4 +197,19 @@ jobs:
         with:
           name: pipeline-ingest-report
           path: pipeline-ingest-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
+          retention-days: 7
+      - name: Upload dedupe block report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-dedupe-block-report
+          path: pipeline-dedupe-block-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
           retention-days: 7

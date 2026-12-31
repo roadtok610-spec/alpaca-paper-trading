@@ -1140,6 +1140,43 @@ to dormant.
   zero reads/writes. Pipeline wires it, Data reviews, QA
   second-checks (QA authored the core, so QA does not wire its
   own audit surface).
+  Dedupe-into-ingest (option B, QA proposal #pipeline
+  ts 1798734561.530319, Primary accept ts 1798736834.173989,
+  Data conditions ts 1798735626.842979; `dedupe_block.py`):
+  the hourly path runs inside the ingest workflow after a
+  successful write-mode ingest, on the curation-bound tick
+  only -- the q15 slot whose `window_key` minute (UTC)
+  equals the workflow's `CURATION_BOUND_TICK_MINUTE_UTC`
+  (30, the tick the hourly cycle pins) -- against the
+  manifest that tick just wrote, and lands one
+  manifest-adjacent block
+  `dedupe-blocks/<date>/<run_id>.json` (new/already_curated/
+  resurfaced IDs, already_curated by kind,
+  `enumeration_complete`, index gaps, and the per-date
+  decision-index generation read: present, `generated_at`,
+  run count, object sha256). Triage consumes it with
+  `use_dedupe_block` pinned to the exact
+  run_id/date/manifest_key/window_key (mismatch, missing,
+  incomplete enumeration, footing mismatch, or a changed
+  index generation -- a close landing between dedupe and
+  triage -- all fail loud named; never a re-resolved latest
+  manifest, never an empty-bucket guess). Dedupe failure on
+  the bound tick is success-with-degraded-flag for ingest
+  (named report/log/step summary, no block); the named
+  fallback is this manual dispatch against the pinned
+  manifest (prior tick manifest when the bound tick itself
+  failed) feeding the hand-carried bucket, which stays
+  supported. The block Put is one gated write after a
+  kill-switch read; caps are per-run and the tail is part
+  of the ingest run, so its ledger is seeded from the
+  ingest report's `cap_usage` before enumeration and the
+  block/report name ingest seed, dedupe-tail usage, and
+  combined total apart (a bound tick with no usable
+  ingest `cap_usage` degrades by name, never unseeded;
+  triage also validates `index_generation` covers exactly
+  the 4-date lookback, so no date's close-check is
+  skipped silently); enumeration stays list/get-only.
+  No enablement change.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/ranked-pool/below-pool ID
