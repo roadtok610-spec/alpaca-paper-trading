@@ -17,7 +17,14 @@ and ``degraded_sources`` entries whose
 last_successful_records / last_successful_run_id /
 last_successful_tick carry forward unchanged through a
 consecutive throttle run, so tick 2+ still compares against
-the last clean tick with no multi-manifest walk.
+the last clean tick with no multi-manifest walk. Each
+``source_records`` entry also carries those last-successful
+fields itself -- self when the source fetched ok this tick,
+inherited from the prior manifest otherwise -- so the chain
+carries *through* cadence-skip ticks too: a q30 source is
+skipped on alternate q15 ticks, and without this its due-tick
+throttle would always compare against a skip and land null
+(Data BLOCK on PR #410, Dec 31, 2026).
 
 Nulls are explicit, never 0: no prior success recorded, no
 prior manifest, or a failed prior-manifest read all land as
@@ -47,17 +54,40 @@ def _is_count(value):
         and value >= 0
 
 
-def source_records(sources_report):
+def source_records(sources_report, prior_manifest=None, *,
+                   run_id=None, tick=None):
     """Per-source records_contributed for every source entry.
 
     attempt_outcome rides along so a cadence/storage skip's 0
     can never be read back as a successful 0-record tick.
+    last_successful_* rides along too: this tick's own result
+    when the source fetched ok, else the comparator inherited
+    from the prior manifest (explicit nulls when none is
+    recorded). That is what carries the comparator through
+    cadence-skip ticks -- a q30 source's skip tick still
+    names its last clean due tick, so the next due tick's
+    throttle compares against it instead of landing null.
     """
-    return [{
-        "source": entry.get("source"),
-        "records_contributed": entry.get("records", 0),
-        "attempt_outcome": entry.get("attempt_outcome"),
-    } for entry in sources_report]
+    records = []
+    for entry in sources_report:
+        contributed = entry.get("records", 0)
+        if entry.get("attempt_outcome") in _FETCHED_OK \
+                and _is_count(contributed):
+            last = (contributed, run_id, tick)
+        else:
+            inherited = _comparator(
+                prior_manifest, entry.get("source"))
+            last = inherited[:3] \
+                if inherited[3] == "ok" else (None, None, None)
+        records.append({
+            "source": entry.get("source"),
+            "records_contributed": contributed,
+            "attempt_outcome": entry.get("attempt_outcome"),
+            "last_successful_records": last[0],
+            "last_successful_run_id": last[1],
+            "last_successful_tick": last[2],
+        })
+    return records
 
 
 def _degraded_status(entry):
@@ -107,6 +137,15 @@ def _comparator(prior_manifest, source):
     for entry in prior_manifest.get("source_records") or []:
         if isinstance(entry, dict) \
                 and entry.get("source") == source:
+            carried = entry.get("last_successful_records")
+            if _is_count(carried):
+                # Carried through a cadence-skip (or degraded)
+                # prior tick: the last clean due tick, named
+                # on the entry itself.
+                return (carried,
+                        entry.get("last_successful_run_id"),
+                        entry.get("last_successful_tick"),
+                        "ok")
             if entry.get("attempt_outcome") in _FETCHED_OK \
                     and _is_count(
                         entry.get("records_contributed")):

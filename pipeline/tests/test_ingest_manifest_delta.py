@@ -19,6 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
 from pipeline.ingest.fetcher import Transport  # noqa: E402
+from pipeline.ingest.manifest_delta import (  # noqa: E402
+    degraded_sources as build_degraded,
+    source_records as build_source_records)
 from pipeline.ingest.run import run_ingest  # noqa: E402
 from pipeline.ingest.scraper import parse_robots  # noqa: E402
 from pipeline.mock_r2 import MockR2  # noqa: E402
@@ -214,6 +217,99 @@ class ManifestDeltaTestCase(unittest.TestCase):
         self.assertEqual(record["source"], GOOGLE)
         self.assertGreater(record["records_contributed"], 0)
         self.assertEqual(record["attempt_outcome"], "success")
+        self.assertEqual(record["last_successful_records"],
+                         record["records_contributed"])
+        self.assertEqual(record["last_successful_run_id"],
+                         "delta-test")
+
+    def test_clean_skip_throttled_delta_vs_clean(self):
+        # Data BLOCK on PR #410: a q30 source is cadence-
+        # skipped on alternate q15 ticks, so the comparator
+        # must carry THROUGH the skip tick. Chain the real
+        # builders tick by tick: clean -> skip -> throttled.
+        clean = prior_manifest(source_records=build_source_records(
+            [{"source": GOOGLE, "records": 100,
+              "attempt_outcome": "success"}],
+            run_id="20261223T164500Z-prior123",
+            tick="2026-12-23T16:45:00Z"))
+        [clean_record] = clean["source_records"]
+        self.assertEqual(
+            clean_record["last_successful_records"], 100)
+        skip = prior_manifest(
+            run_id="20261223T170000Z-skip0001",
+            started_at="2026-12-23T17:00:00Z",
+            sources=[{"source": GOOGLE, "records": 0,
+                      "attempt_outcome": "not_due_tick_phase"}],
+            source_records=build_source_records(
+                [{"source": GOOGLE, "records": 0,
+                  "attempt_outcome": "not_due_tick_phase"}],
+                clean, run_id="20261223T170000Z-skip0001",
+                tick="2026-12-23T17:00:00Z"),
+            degraded_sources=[])
+        [skip_record] = skip["source_records"]
+        self.assertEqual(skip_record["records_contributed"], 0)
+        self.assertEqual(
+            skip_record["last_successful_records"], 100)
+        self.assertEqual(skip_record["last_successful_run_id"],
+                         "20261223T164500Z-prior123")
+        report = run(StatusTransport(status=429),
+                     store=store_with(skip))
+        [entry] = report["manifest"]["degraded_sources"]
+        self.assertEqual(entry["last_successful_records"], 100)
+        self.assertEqual(entry["delta_vs_last_successful"], -100)
+        self.assertEqual(entry["last_successful_run_id"],
+                         "20261223T164500Z-prior123")
+        self.assertEqual(entry["comparator_status"], "ok")
+        # The throttled tick's own source_records keeps
+        # carrying the clean comparator for the next skip.
+        [record] = report["manifest"]["source_records"]
+        self.assertEqual(record["last_successful_records"], 100)
+
+    def test_throttled_skip_throttled_comparator_holds(self):
+        # Throttled due tick -> cadence skip (empty
+        # degraded_sources) -> throttled again: comparator is
+        # still the pre-throttle clean tick.
+        throttled_report = [{
+            "source": GOOGLE, "records": 0,
+            "attempt_outcome": "http_429",
+            "throttled_skip": True,
+            "throttle_reason": "http_429"}]
+        clean = prior_manifest(source_records=build_source_records(
+            [{"source": GOOGLE, "records": 100,
+              "attempt_outcome": "success"}],
+            run_id="20261223T163000Z-clean456",
+            tick="2026-12-23T16:30:00Z"))
+        skip = prior_manifest(
+            run_id="20261223T170000Z-skip0001",
+            started_at="2026-12-23T17:00:00Z",
+            sources=[{"source": GOOGLE, "records": 0,
+                      "attempt_outcome": "not_due"}],
+            source_records=build_source_records(
+                [{"source": GOOGLE, "records": 0,
+                  "attempt_outcome": "not_due"}],
+                prior_manifest(
+                    source_records=build_source_records(
+                        throttled_report, clean,
+                        run_id="20261223T164500Z-throt001",
+                        tick="2026-12-23T16:45:00Z"),
+                    degraded_sources=build_degraded(
+                        throttled_report, clean, "ok")),
+                run_id="20261223T170000Z-skip0001",
+                tick="2026-12-23T17:00:00Z"),
+            degraded_sources=[])
+        [skip_record] = skip["source_records"]
+        self.assertEqual(
+            skip_record["last_successful_records"], 100)
+        self.assertEqual(skip_record["last_successful_run_id"],
+                         "20261223T163000Z-clean456")
+        report = run(StatusTransport(status=429),
+                     store=store_with(skip))
+        [entry] = report["manifest"]["degraded_sources"]
+        self.assertEqual(entry["last_successful_records"], 100)
+        self.assertEqual(entry["delta_vs_last_successful"], -100)
+        self.assertEqual(entry["last_successful_run_id"],
+                         "20261223T163000Z-clean456")
+        self.assertEqual(entry["comparator_status"], "ok")
 
     def test_yesterday_manifest_found_after_midnight(self):
         now = datetime(2026, 12, 24, 0, 4, 33,

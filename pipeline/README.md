@@ -205,9 +205,15 @@ to dormant.
   `delta_vs_last_successful` against the most recent prior
   tick where the source was not degraded — an estimate of
   shortfall, never `records_lost`. The comparator carries
-  forward through consecutive throttles, so one prior-manifest
-  read at ingest start (today's `manifests/<YYYYMMDD>` listing,
-  yesterday's when today is empty, one Class B get) suffices;
+  forward through consecutive throttles and through
+  cadence-skip ticks (each `source_records` entry carries
+  `last_successful_*`: self when fetched ok, inherited
+  otherwise — a q30 source skipped on alternate q15 ticks
+  still names its last clean due tick), so one prior-manifest
+  read at ingest start (today's `manifests/<YYYYMMDD>` listing
+  at +1 Class A on a normal tick, +2 when today has no earlier
+  manifest and yesterday is listed too, plus one Class B get)
+  suffices;
   a failed read degrades to explicit named nulls, never 0 and
   never a failed tick. Production dry-run holds no R2
   credentials, so its comparator is null named

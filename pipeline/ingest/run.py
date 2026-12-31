@@ -1596,7 +1596,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 storage_excluded_sources=list(
                     storage_excluded_sources),
                 source_records=build_source_records(
-                    sources_report),
+                    sources_report, prior_manifest,
+                    run_id=run_id, tick=started_at),
                 degraded_sources=degraded_entries,
                 prior_manifest=prior_manifest_block)
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
@@ -1694,7 +1695,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "storage_excluded_sources": list(
             storage_excluded_sources),
         "storage_excluded_count": len(storage_excluded_sources),
-        "source_records": build_source_records(sources_report),
+        "source_records": build_source_records(
+            sources_report, prior_manifest,
+            run_id=run_id, tick=started_at),
         "degraded_sources": degraded_entries,
         "prior_manifest": prior_manifest_block,
         "sources": sources_report,
