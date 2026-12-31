@@ -136,12 +136,17 @@ terms reading).
   outright (`storage_not_accepted`) when no enabled source is
   accepted — so a writes flip cannot store a source on the
   strength of a registry note nobody read. At the Dec 30, 2026
-  inventory the enabled-but-unaccepted five are
+  inventory the enabled-but-unaccepted five were
   `federal-reserve-press-releases`, `oilprice-main`,
   `thestreet-full`, `zero-hedge-feed`, and `cnbc-top-news`;
-  accepting any of them is Ben's explicit call, recorded by
-  flipping its flag in a reviewed change. The writes flip
-  itself stays Ben-gated notify-and-wait regardless.
+  later that day Ben's relayed ruling accepted all five
+  (Federal Reserve, OilPrice, TheStreet, Zero Hedge, CNBC
+  Top News; Fed confirmed as the fifth, #pipeline ts
+  1798688393.786869) and their flags flipped in a reviewed
+  change, so no enabled source is unaccepted. BBC stays
+  disabled pending its firsthand probe.
+  The writes flip itself stays Ben-gated notify-and-wait
+  regardless.
 - `cadence.py` — `poll_interval_minutes` enforcement
   (attempts-counting, Primary's ruling on the FMP design note):
   cadence keys off the last *attempt*, failure backoff treats
@@ -730,7 +735,8 @@ terms reading).
   flip sequence as code implements it — `PIPELINE_WRITES_ENABLED`
   / `CURATION_WRITES_ENABLED` set to exactly `true`, manual
   `mode=write` dispatch order (ingest first, verify, then
-  curation), accepted-eight vs excluded-five under the
+  curation), accepted-thirteen vs excluded-none (BBC disabled
+  pending probe) under the
   `storage_accepted` guard with the lists test-pinned to the
   registry so they cannot drift, first-write report/manifest
   verification, kill-switch/rollback (delete variables first;
