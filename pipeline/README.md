@@ -869,15 +869,32 @@ to dormant.
   and cap projection pinning 37/40/53/56. No R2/workflow
   imports,
   no writer in the core. Slice 2a adds the strict
-  triage-report schema (now `triage-report/v3`: v2
+  triage-report schema (now `triage-report/v4`: v2
   maximize-passes buckets -- ranked pool order = rank
   verbatim incl. declared `rank_tie_break`, below-pool
-  fourth bucket -- plus the audit sample persisted exact:
-  `audit_sample_ids` / `audit_sample_below_pool_ids` in
+  fourth bucket -- plus the audit sample persisted exact
+  (`audit_sample_ids` / `audit_sample_below_pool_ids` in
   sampled order with `audit_selection` rule/version/seed
   and empty/short-pool status named, reproducible from R2
-  alone; v1/v2 reports still parse for close, audit state
-  named `not_recorded_legacy_schema`) here and persists
+  alone) and `scrape_results_key` naming the separate
+  `scrape-results/v1` object at
+  `curated-index/scrape-results/<date>/<run-id>[.v<n>].json`
+  the dispatch Puts after scrape: one entry per ranked-pool
+  item in rank order incl. not-attempted/deferred remainder,
+  `final_url` only with explicit null where no fetch landed,
+  robots matched rule + user-agent group + robots.txt URL on
+  a denial, summary recomputed from entries by the
+  validator. The results Put is reserved in the pre-scrape
+  cap projection (body budget -1 Put), attempted-0 still
+  Puts, a Put failure fails loud `scrape_results_put_failed`,
+  identical-partition repair is skip-if-valid (claimed bodies
+  verified present by listing, `bodies-rejected/` equivalents
+  accepted; missing body fails loud, force re-scrape is the
+  remedy and never overwrites a substantively different
+  standing object), and close fails loud on a missing/invalid
+  named object. v1-v3 reports still parse for close, audit /
+  scrape-results state named `not_recorded_legacy_schema`,
+  never upgraded. Triage+close release together.) here and persists
   it from the triage dispatch at
   `curated-index/triage-reports/<date>/<run-id>.json` inside
   the existing curation gate -- Put immediately after the

@@ -20,11 +20,14 @@ from pipeline.ingest.decision_index import (
     DecisionIndexError,
     build_closed_run,
     build_index,
+    build_scrape_results,
     build_triage_report,
     index_key,
     parse_index,
     parse_triage_report,
+    scrape_results_key,
     serialize_index,
+    serialize_scrape_results,
     serialize_triage_report,
     triage_report_key,
     validate_exact_cover,
@@ -108,7 +111,7 @@ class TriageReportV2TestCase(unittest.TestCase):
 
     def test_v2_rank_preserved_verbatim(self):
         report = self.build()
-        self.assertEqual(report["schema"], "triage-report/v3")
+        self.assertEqual(report["schema"], "triage-report/v4")
         # Rank order, NOT sorted: rid(3) outranks rid(2).
         self.assertEqual(report["ranked_pool_ids"],
                          [rid(3), rid(2)])
@@ -274,7 +277,7 @@ class DispatchTestCase(unittest.TestCase):
             self.assertNotIn(rid(i), fetched)
         self.assertEqual(report["reject_log_lines"], 1)
         self.assertEqual(
-            report["triage_report"]["schema"], "triage-report/v3")
+            report["triage_report"]["schema"], "triage-report/v4")
         self.assertEqual(
             report["false_negative_sampling"]["denominators"],
             {"headline_rejects": 1,
@@ -338,6 +341,31 @@ class CloseCoverTestCase(unittest.TestCase):
         self.assertEqual(parsed["runs"][0]["below_pool_count"], 0)
 
 
+
+def scrape_results_object(pool_ids, *, version=0,
+                          report_key=None):
+    return serialize_scrape_results(build_scrape_results(
+        run_id=RUN, date_str=DATE, manifest_key=MANIFEST_KEY,
+        partition_version=version,
+        triage_report_key=report_key or triage_report_key(
+            DATE, RUN),
+        scrape={"target_scraped": 12,
+                "stop_reason": "pool_exhausted",
+                "results": [{
+                    "article_id": article_id,
+                    "rank": rank, "tranche": 1,
+                    "status": "scraped", "reason": None,
+                    "outlet": "Outlet",
+                    "final_url": "https://example.com/a",
+                    "key": "bodies/%s/%s.txt"
+                    % (DATE, article_id),
+                    "size": 100,
+                    "fetched_at": "2026-12-27T11:00:00Z",
+                    "extractor": "test",
+                    "extracted_chars": 500,
+                } for rank, article_id in enumerate(
+                    pool_ids, start=1)]}))
+
 class FakeStore:
     def __init__(self, objects):
         self.objects = dict(objects)
@@ -377,6 +405,9 @@ class CloseDispatchTestCase(unittest.TestCase):
                     below_pool_ids=[rid(5), rid(6)],
                     already_curated_ids=[rid(7), rid(8)],
                     rank_tie_break="merit")),
+            scrape_results_key(DATE, RUN):
+                scrape_results_object(
+                    [rid(2), rid(3), rid(4)]),
         }
         folder = "curated/%s/%s" % (DATE, RUN)
         objects[folder + "/rejected/rejects-headline.txt"] = (

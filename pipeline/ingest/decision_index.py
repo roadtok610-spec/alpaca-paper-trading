@@ -69,9 +69,17 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 SCHEMA = "decision-index/v1"
-TRIAGE_REPORT_SCHEMA = "triage-report/v3"
+# triage-report/v4 (Data ruling #pipeline ts 1798717546.934369,
+# Primary assignment ts 1798718784.887839): v3 buckets + audit
+# fields plus scrape_results_key naming the separate
+# scrape-results/v1 object the triage dispatch Puts after
+# scrape. v1-v3 reports still parse, scrape-results state
+# named not_recorded_legacy_schema, never upgraded.
+TRIAGE_REPORT_SCHEMA = "triage-report/v4"
+TRIAGE_REPORT_SCHEMA_V3 = "triage-report/v3"
 TRIAGE_REPORT_SCHEMA_V2 = "triage-report/v2"
 TRIAGE_REPORT_SCHEMA_V1 = "triage-report/v1"
+SCRAPE_RESULTS_SCHEMA = "scrape-results/v1"
 # Audit-sample selection (Data acceptance #pipeline ts
 # 1798706771.405239, split ruling ts 1798710362.237099): the
 # persisted triage report carries the exact sampled IDs in
@@ -87,6 +95,7 @@ AUDIT_SELECTION_RULE = (
     "(headline_rejects, not_selected_below_pool)")
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
+SCRAPE_RESULTS_PREFIX = "curated-index/scrape-results/"
 DECISION_KINDS = ("headline_reject", "brief", "body_reject")
 
 # Pending bound (design note section 4): 2 hours from the folder's
@@ -250,6 +259,57 @@ def superseding_triage_report_key(date_str, run_id, version):
         _check_run_id(run_id), version)
 
 
+def scrape_results_key(date_str, run_id, version=0):
+    """Persisted scrape-results key for a partition version.
+
+    Version 0 is ``<run-id>.json``; a superseding partition
+    version n>=1 is ``<run-id>.v<n>.json`` beside the preserved
+    earlier versions, never an overwrite (Data ruling
+    #pipeline ts 1798717546.934369, option A).
+    """
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 0:
+        raise _corrupt(
+            "scrape-results partition version %r is not a "
+            "non-negative int" % (version,))
+    suffix = "" if version == 0 else ".v%d" % version
+    return "%s%s/%s%s.json" % (
+        SCRAPE_RESULTS_PREFIX, _check_date(date_str),
+        _check_run_id(run_id), suffix)
+
+
+_SCRAPE_RESULTS_KEY_RE = re.compile(
+    r"^curated-index/scrape-results/(\d{4}-\d{2}-\d{2})/"
+    r"([A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.v([1-9][0-9]*))?\.json$")
+
+
+def parse_scrape_results_key(key, *, date_str=None, run_id=None):
+    """(date, run_id, partition_version) for a results key.
+
+    Anything else is corruption, never ignored: a results
+    object under an unrecognised key cannot prove which
+    partition's scrape it records.
+    """
+    match = _SCRAPE_RESULTS_KEY_RE.match(key) \
+        if isinstance(key, str) else None
+    if not match or ".." in key:
+        raise _corrupt(
+            "scrape_results_key %r is not curated-index/"
+            "scrape-results/<date>/<run-id>[.v<n>].json" % (key,))
+    key_date, key_run, version = match.groups()
+    _check_date(key_date)
+    _check_run_id(key_run)
+    if date_str is not None and key_date != date_str:
+        raise _corrupt(
+            "scrape_results_key %r is not filed under date %s"
+            % (key, date_str))
+    if run_id is not None and key_run != run_id:
+        raise _corrupt(
+            "scrape_results_key %r names run %r, not %r"
+            % (key, key_run, run_id))
+    return key_date, key_run, int(version) if version else 0
+
+
 def parse_triage_report_key(key, *, date_str=None):
     """(run_id, version) for a triage-report key, else corrupt.
 
@@ -355,9 +415,12 @@ _TRIAGE_REPORT_KEYS_V2 = frozenset({
 # partition and needs the explicit supersede flag, same as
 # the v1 -> v2 precedent -- fail closed, never a silent
 # in-place upgrade of a standing report.
-_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V2 | frozenset({
+_TRIAGE_REPORT_KEYS_V3 = _TRIAGE_REPORT_KEYS_V2 | frozenset({
     "audit_sample_ids", "audit_sample_below_pool_ids",
     "audit_selection",
+})
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V3 | frozenset({
+    "scrape_results_key",
 })
 _AUDIT_SELECTION_KEYS = frozenset({
     "rule", "version", "seed", "sample_size_per_stratum",
@@ -502,13 +565,14 @@ def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v3 (current), v2 and v1 (persisted
-    before the audit fields / maximize-passes; normalized to
-    the current bucket names with its schema preserved, so
-    close can exact-cover old runs and a legacy report is
-    never silently rewritten as v3; normalized audit fields
-    for legacy reports are named not_recorded_legacy_schema,
-    never a fabricated sample). The report is
+    Accepts triage-report/v4 (current), v3, v2 and v1
+    (persisted before scrape-results / audit fields /
+    maximize-passes; normalized to the current bucket names
+    with its schema preserved, so close can exact-cover old
+    runs and a legacy report is never silently rewritten as
+    v4; normalized audit / scrape-results fields for legacy
+    reports are named not_recorded_legacy_schema, never a
+    fabricated sample or key). The report is
     the only persisted home of the already_curated and
     below-pool lists close exact-covers against, so a corrupt
     or mismatched report must fail loud named, never degrade
@@ -518,10 +582,13 @@ def _validate_triage_report(report, *, expected_date=None,
     if not isinstance(report, dict):
         raise _corrupt("triage report %r is not an object"
                        % (report,))
+    normalized_status = normalized_version = None
     if "ranked_pool_ids" in report and "survivor_ids" in report:
         # Normalized shape (build/parse return): the legacy
         # alias must agree with the ranked pool, then the
-        # stored shape is validated strictly below.
+        # stored shape is validated strictly below. The
+        # normalized-only scrape-results fields are checked
+        # against the stored shape, never trusted.
         pool = report["ranked_pool_ids"]
         alias = report["survivor_ids"]
         if not isinstance(pool, list) \
@@ -530,8 +597,12 @@ def _validate_triage_report(report, *, expected_date=None,
             raise _corrupt(
                 "triage report survivor_ids %r disagrees with "
                 "ranked_pool_ids %r" % (alias, pool))
+        normalized_status = report.get("scrape_results_status")
+        normalized_version = report.get("partition_version")
         report = {k: v for k, v in report.items()
-                  if k != "survivor_ids"}
+                  if k not in ("survivor_ids",
+                               "scrape_results_status",
+                               "partition_version")}
     schema = report.get("schema")
     if schema == TRIAGE_REPORT_SCHEMA_V1:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V1,
@@ -539,13 +610,17 @@ def _validate_triage_report(report, *, expected_date=None,
     elif schema == TRIAGE_REPORT_SCHEMA_V2:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V2,
                             _TRIAGE_REPORT_COUNT_KEYS)
+    elif schema == TRIAGE_REPORT_SCHEMA_V3:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V3,
+                            _TRIAGE_REPORT_COUNT_KEYS)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
-            "triage report schema %r is not %r, %r or %r"
+            "triage report schema %r is not %r, %r, %r or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V3,
                TRIAGE_REPORT_SCHEMA_V2,
                TRIAGE_REPORT_SCHEMA_V1))
     if set(report) != keys:
@@ -621,7 +696,8 @@ def _validate_triage_report(report, *, expected_date=None,
                 "triage report counts.%s %r does not foot to "
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
-    if schema == TRIAGE_REPORT_SCHEMA:
+    if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V3):
         (audit_sample_ids, audit_sample_below_pool_ids,
          audit_selection) = _check_audit_fields(
             report, run_id=run_id,
@@ -631,6 +707,28 @@ def _validate_triage_report(report, *, expected_date=None,
         audit_sample_below_pool_ids = []
         audit_selection = _legacy_audit_selection(
             len(buckets["reject_ids"]), len(below))
+    if schema == TRIAGE_REPORT_SCHEMA:
+        results_key = report["scrape_results_key"]
+        _d, _r, partition_version = parse_scrape_results_key(
+            results_key, date_str=date_str, run_id=run_id)
+        scrape_results_status = "recorded"
+    else:
+        results_key = None
+        partition_version = None
+        scrape_results_status = "not_recorded_legacy_schema"
+    if normalized_status is not None \
+            and normalized_status != scrape_results_status:
+        raise _corrupt(
+            "triage report scrape_results_status %r disagrees "
+            "with schema %r (%r)"
+            % (normalized_status, schema,
+               scrape_results_status))
+    if normalized_version is not None \
+            and normalized_version != partition_version:
+        raise _corrupt(
+            "triage report partition_version %r disagrees "
+            "with scrape_results_key %r"
+            % (normalized_version, results_key))
     return {
         "schema": schema,
         "run_id": run_id,
@@ -646,6 +744,9 @@ def _validate_triage_report(report, *, expected_date=None,
         "audit_sample_below_pool_ids":
             audit_sample_below_pool_ids,
         "audit_selection": audit_selection,
+        "scrape_results_key": results_key,
+        "scrape_results_status": scrape_results_status,
+        "partition_version": partition_version,
         "counts": expected_counts,
     }
 
@@ -655,8 +756,15 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         ranked_pool_ids=None, below_pool_ids=(),
                         already_curated_ids=(),
                         rank_tie_break=None,
-                        audit_sample_size=0):
-    """The persisted triage report, triage-report/v3.
+                        audit_sample_size=0,
+                        partition_version=0):
+    """The persisted triage report, triage-report/v4.
+
+    ``partition_version`` names the scrape-results object
+    this partition's dispatch owes after scrape
+    (``scrape_results_key``); the report Put itself still
+    lands pre-scrape, so close can fail loud when the named
+    results object is missing.
 
     ``audit_sample_size`` is per stratum (headline rejects
     and below-pool); the sampled IDs are derived here from
@@ -724,6 +832,8 @@ def build_triage_report(*, run_id, date_str, manifest_key,
             run_id=checked_run_id),
         "audit_sample_below_pool_ids": _audit_sample_ids(
             below, audit_sample_size, run_id=checked_run_id),
+        "scrape_results_key": scrape_results_key(
+            date_str, checked_run_id, partition_version),
         "audit_selection": {
             "rule": AUDIT_SELECTION_RULE,
             "version": AUDIT_SELECTION_VERSION,
@@ -749,9 +859,9 @@ def build_triage_report(*, run_id, date_str, manifest_key,
 
 
 def _stored_triage_report(validated):
-    """The on-disk shape for a validated report (v3 keys, or
-    v1/v2 keys for a legacy report being re-serialized --
-    normalized legacy audit fields never land on disk)."""
+    """The on-disk shape for a validated report (v4 keys, or
+    v1/v2/v3 keys for a legacy report being re-serialized --
+    normalized legacy fields never land on disk)."""
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
         return {
             "schema": TRIAGE_REPORT_SCHEMA_V1,
@@ -768,6 +878,9 @@ def _stored_triage_report(validated):
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V2:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V2}
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V3:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V3}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -789,7 +902,7 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v3, v2 or legacy v1. Any
+    Accepts bytes/str/dict, schema v4, v3, v2 or legacy v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.
     """
@@ -806,6 +919,533 @@ def parse_triage_report(payload, *, expected_date=None,
     return _validate_triage_report(
         payload, expected_date=expected_date,
         expected_run_id=expected_run_id)
+
+
+# --- scrape-results/v1 -------------------------------------------
+# Per-item scrape outcomes persisted as their own object Put
+# after scrape (Data ruling #pipeline ts 1798717546.934369
+# option A; QA edges ts 1798718157.926739; Primary assignment
+# ts 1798718784.887839). The pre-scrape triage report (v4)
+# names the expected key; this object carries one entry per
+# ranked-pool item in rank order -- including not-attempted /
+# deferred remainder, named in R2 rather than inferred -- so
+# a cycle's scrape reasons (robots rule/group/URL, bot-wall,
+# decode, headline/body mismatch) reproduce from R2 alone
+# instead of dispatch stdout. final_url only (no decoded_url:
+# it duplicates the record/decode path), explicit null where
+# no fetch landed (feed-body materialized, not-attempted).
+SCRAPE_RESULT_STATUSES = (
+    "scraped", "body_materialized",
+    "body_materialized_existing", "failed", "deferred_cap",
+    "not_attempted_target_reached",
+    "not_attempted_time_budget")
+_SCRAPE_STORED_STATUSES = frozenset({
+    "scraped", "body_materialized",
+    "body_materialized_existing"})
+_SCRAPE_REASON_STATUSES = frozenset({
+    "failed", "deferred_cap",
+    "not_attempted_target_reached",
+    "not_attempted_time_budget",
+    "body_materialized_existing"})
+_SCRAPE_RESULTS_KEYS = frozenset({
+    "schema", "run_id", "date", "manifest_key",
+    "partition_version", "triage_report_key",
+    "scrape_results_key", "summary", "results"})
+_SCRAPE_SUMMARY_KEYS = frozenset({
+    "attempted", "scraped", "body_materialized",
+    "body_materialized_existing", "bodies_stored",
+    "fetchable_bodies", "failed", "deferred_cap",
+    "not_attempted_target_reached",
+    "not_attempted_time_budget", "failed_by_reason",
+    "target_scraped", "target_reached", "pool_exhausted",
+    "stop_reason"})
+_SCRAPE_ENTRY_KEYS = frozenset({
+    "article_id", "rank", "tranche", "status", "reason",
+    "outlet", "final_url", "body_key", "body_source",
+    "body_depth", "robots_fetch_status",
+    "robots_matched_rule", "robots_matched_user_agent_group",
+    "robots_txt_url", "decode_reason", "extracted_chars",
+    "size", "fetched_at", "extractor",
+    "headline_tokens_checked", "headline_tokens_matched"})
+_SCRAPE_STOP_REASONS = frozenset({
+    "target_reached", "deferred_cap", "time_budget",
+    "pool_exhausted"})
+_BODY_KEY_RE = re.compile(
+    r"^bodies/(\d{4}-\d{2}-\d{2})/([0-9a-f]{64})\.txt$")
+_FETCHED_AT_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def _check_optional_text(value, label, *, max_len=4096):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() \
+            or len(value) > max_len or "\n" in value \
+            or "\r" in value:
+        raise _corrupt(
+            "scrape result %s %r is not one-line text or null"
+            % (label, value))
+    return value
+
+
+def _check_optional_count(value, label):
+    if value is None:
+        return None
+    return _check_count(value, label)
+
+
+def _scrape_entry_from_result(result, position):
+    """Whitelisted persisted entry from a scraper result dict.
+
+    Fields the scraper did not record land as explicit null,
+    never omitted: absence is a stated fact, not a schema
+    gap. decoded_url / source_url never persist (final_url
+    only). A body key persists only for a stored status --
+    a deferred feed body carries a would-be key in the
+    scraper dict, and persisting it would claim a body that
+    was never Put.
+    """
+    if not isinstance(result, dict):
+        raise _corrupt(
+            "scrape result %r is not an object" % (result,))
+    status = result.get("status")
+    stored = status in _SCRAPE_STORED_STATUSES
+    return {
+        "article_id": result.get("article_id"),
+        "rank": result.get("rank", position + 1),
+        "tranche": result.get("tranche", 1),
+        "status": status,
+        "reason": result.get("reason"),
+        "outlet": result.get("outlet"),
+        "final_url": result.get("final_url"),
+        "body_key": result.get("key") if stored else None,
+        "body_source": result.get("body_source"),
+        "body_depth": result.get("body_depth"),
+        "robots_fetch_status":
+            result.get("robots_fetch_status"),
+        "robots_matched_rule":
+            result.get("robots_matched_rule"),
+        "robots_matched_user_agent_group":
+            result.get("robots_matched_user_agent_group"),
+        "robots_txt_url": result.get("robots_txt_url"),
+        "decode_reason": result.get("decode_reason"),
+        "extracted_chars": result.get("extracted_chars"),
+        "size": result.get("size"),
+        "fetched_at": result.get("fetched_at"),
+        "extractor": result.get("extractor"),
+        "headline_tokens_checked":
+            result.get("headline_tokens_checked"),
+        "headline_tokens_matched":
+            result.get("headline_tokens_matched"),
+    }
+
+
+def _scrape_summary(entries, *, target_scraped, stop_reason):
+    """Summary counts recomputed from entries, never trusted."""
+    def count(status):
+        return sum(1 for e in entries if e["status"] == status)
+    failed_by_reason = {}
+    for entry in entries:
+        if entry["status"] == "failed":
+            reason = entry["reason"]
+            failed_by_reason[reason] = \
+                failed_by_reason.get(reason, 0) + 1
+    scraped = count("scraped")
+    materialized = count("body_materialized")
+    existing = count("body_materialized_existing")
+    fetchable = scraped + materialized + existing
+    return {
+        # Fetch attempts only, mirroring scrape_survivors: a
+        # feed-body failure is counted failed, never attempted.
+        "attempted": scraped + sum(
+            1 for e in entries if e["status"] == "failed"
+            and e["reason"] != "feed_body_too_short"),
+        "scraped": scraped,
+        "body_materialized": materialized,
+        "body_materialized_existing": existing,
+        "bodies_stored": scraped + materialized,
+        "fetchable_bodies": fetchable,
+        "failed": count("failed"),
+        "deferred_cap": count("deferred_cap"),
+        "not_attempted_target_reached":
+            count("not_attempted_target_reached"),
+        "not_attempted_time_budget":
+            count("not_attempted_time_budget"),
+        "failed_by_reason": failed_by_reason,
+        "target_scraped": target_scraped,
+        "target_reached": (
+            target_scraped is not None
+            and fetchable >= target_scraped),
+        "pool_exhausted": stop_reason == "pool_exhausted",
+        "stop_reason": stop_reason,
+    }
+
+
+def build_scrape_results(*, run_id, date_str, manifest_key,
+                         partition_version, triage_report_key,
+                         scrape):
+    """The persisted scrape-results object, scrape-results/v1.
+
+    ``scrape`` is the scrape_survivors report dict; entries
+    are whitelisted from its results[] in rank order and the
+    summary is recomputed from the entries. Attempted-0 /
+    all-not-attempted still builds an object, so close
+    strictness is uniform.
+    """
+    if not isinstance(scrape, dict) \
+            or not isinstance(scrape.get("results"), list):
+        raise _corrupt(
+            "scrape report %r has no results list" % (scrape,))
+    entries = [_scrape_entry_from_result(result, position)
+               for position, result in enumerate(
+                   scrape["results"])]
+    return _validate_scrape_results({
+        "schema": SCRAPE_RESULTS_SCHEMA,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": manifest_key,
+        "partition_version": partition_version,
+        "triage_report_key": triage_report_key,
+        "scrape_results_key": scrape_results_key(
+            date_str, run_id, partition_version),
+        "summary": _scrape_summary(
+            entries,
+            target_scraped=scrape.get("target_scraped"),
+            stop_reason=scrape.get("stop_reason")),
+        "results": entries,
+    })
+
+
+def _validate_scrape_entry(entry, position):
+    if not isinstance(entry, dict) \
+            or set(entry) != _SCRAPE_ENTRY_KEYS:
+        raise _corrupt(
+            "scrape result entry keys %r are not exactly %s"
+            % (sorted(entry) if isinstance(entry, dict)
+               else entry, sorted(_SCRAPE_ENTRY_KEYS)))
+    article_id = _check_record_id(
+        entry["article_id"], label="article_id")
+    if entry["rank"] != position + 1:
+        raise _corrupt(
+            "scrape result rank %r at position %d; entries "
+            "are the ranked pool in rank order"
+            % (entry["rank"], position))
+    tranche = entry["tranche"]
+    if isinstance(tranche, bool) or not isinstance(tranche, int) \
+            or tranche < 1:
+        raise _corrupt(
+            "scrape result tranche %r is not a positive int"
+            % (tranche,))
+    status = entry["status"]
+    if status not in SCRAPE_RESULT_STATUSES:
+        raise _corrupt(
+            "scrape result status %r is not one of %s"
+            % (status, list(SCRAPE_RESULT_STATUSES)))
+    reason = _check_optional_text(entry["reason"], "reason",
+                                  max_len=200)
+    if status in _SCRAPE_REASON_STATUSES and reason is None:
+        raise _corrupt(
+            "scrape result %s status %r carries no reason; "
+            "a failure/deferral without its reason is not "
+            "reproducible" % (article_id, status))
+    if status not in _SCRAPE_REASON_STATUSES \
+            and reason is not None:
+        raise _corrupt(
+            "scrape result %s status %r carries reason %r"
+            % (article_id, status, reason))
+    outlet = entry["outlet"]
+    if not isinstance(outlet, str) or not outlet.strip() \
+            or len(outlet) > 200 or "\n" in outlet:
+        raise _corrupt(
+            "scrape result outlet %r is not one-line text"
+            % (outlet,))
+    final_url = _check_optional_text(
+        entry["final_url"], "final_url")
+    if final_url is not None and not (
+            final_url.startswith("http://")
+            or final_url.startswith("https://")):
+        raise _corrupt(
+            "scrape result final_url %r is not http(s)"
+            % (final_url,))
+    if status == "scraped" and final_url is None:
+        raise _corrupt(
+            "scrape result %s scraped with no final_url"
+            % article_id)
+    if status in ("body_materialized",
+                  "body_materialized_existing",
+                  "not_attempted_target_reached",
+                  "not_attempted_time_budget") \
+            and final_url is not None:
+        raise _corrupt(
+            "scrape result %s status %r carries final_url "
+            "%r; no fetch landed, so it must be explicit null"
+            % (article_id, status, final_url))
+    body_key = entry["body_key"]
+    if status in _SCRAPE_STORED_STATUSES:
+        match = _BODY_KEY_RE.match(body_key) \
+            if isinstance(body_key, str) else None
+        if not match or match.group(2) != article_id:
+            raise _corrupt(
+                "scrape result %s stored status %r body_key "
+                "%r is not bodies/<date>/%s.txt"
+                % (article_id, status, body_key, article_id))
+        _check_date(match.group(1), label="body_key date")
+    elif body_key is not None:
+        raise _corrupt(
+            "scrape result %s status %r carries body_key %r; "
+            "no body was stored" % (article_id, status, body_key))
+    body_source = _check_optional_text(
+        entry["body_source"], "body_source", max_len=200)
+    body_depth = entry["body_depth"]
+    if body_depth not in (None, "full_text", "summary"):
+        raise _corrupt(
+            "scrape result body_depth %r is not full_text / "
+            "summary / null" % (body_depth,))
+    if (body_source is None) != (body_depth is None):
+        raise _corrupt(
+            "scrape result %s body_source/body_depth %r/%r "
+            "must be recorded together or both null"
+            % (article_id, body_source, body_depth))
+    robots_status = entry["robots_fetch_status"]
+    if robots_status is not None and (
+            isinstance(robots_status, bool)
+            or not isinstance(robots_status, int)
+            or not 100 <= robots_status <= 599):
+        raise _corrupt(
+            "scrape result robots_fetch_status %r is not an "
+            "HTTP status or null" % (robots_status,))
+    matched_rule = _check_optional_text(
+        entry["robots_matched_rule"], "robots_matched_rule",
+        max_len=1000)
+    matched_group = _check_optional_text(
+        entry["robots_matched_user_agent_group"],
+        "robots_matched_user_agent_group", max_len=200)
+    robots_url = _check_optional_text(
+        entry["robots_txt_url"], "robots_txt_url")
+    if robots_url is not None and not (
+            robots_url.startswith("http://")
+            or robots_url.startswith("https://")):
+        raise _corrupt(
+            "scrape result robots_txt_url %r is not http(s)"
+            % (robots_url,))
+    if reason == "robots_disallowed":
+        # The Reuters diagnostic (QA edge): the record must
+        # show which group and which robots.txt produced the
+        # rule, or it cannot show the rule applies to us.
+        if matched_rule is None or matched_group is None \
+                or robots_url is None \
+                or robots_status is None:
+            raise _corrupt(
+                "scrape result %s robots_disallowed without "
+                "matched rule / user-agent group / robots.txt "
+                "URL / fetch status (%r/%r/%r/%r)"
+                % (article_id, matched_rule, matched_group,
+                   robots_url, robots_status))
+    elif matched_rule is not None:
+        raise _corrupt(
+            "scrape result %s reason %r carries "
+            "robots_matched_rule %r"
+            % (article_id, reason, matched_rule))
+    if reason in ("robots_fetch_forbidden",
+                  "robots_unavailable",
+                  "crawl_delay_invalid",
+                  "crawl_delay_exceeded") \
+            and robots_url is None:
+        raise _corrupt(
+            "scrape result %s reason %r without robots_txt_url"
+            % (article_id, reason))
+    decode_reason = _check_optional_text(
+        entry["decode_reason"], "decode_reason", max_len=200)
+    extracted = _check_optional_count(
+        entry["extracted_chars"], "extracted_chars")
+    size = _check_optional_count(entry["size"], "size")
+    fetched_at = entry["fetched_at"]
+    if fetched_at is not None and not (
+            isinstance(fetched_at, str)
+            and _FETCHED_AT_RE.match(fetched_at)):
+        raise _corrupt(
+            "scrape result fetched_at %r is not "
+            "YYYY-MM-DDTHH:MM:SSZ or null" % (fetched_at,))
+    extractor = _check_optional_text(
+        entry["extractor"], "extractor", max_len=200)
+    if status in ("scraped", "body_materialized"):
+        if size is None or fetched_at is None \
+                or extractor is None:
+            raise _corrupt(
+                "scrape result %s status %r without size / "
+                "fetched_at / extractor (%r/%r/%r)"
+                % (article_id, status, size, fetched_at,
+                   extractor))
+    checked = _check_optional_count(
+        entry["headline_tokens_checked"],
+        "headline_tokens_checked")
+    matched = _check_optional_count(
+        entry["headline_tokens_matched"],
+        "headline_tokens_matched")
+    if (checked is None) != (matched is None) or (
+            checked is not None and matched > checked):
+        raise _corrupt(
+            "scrape result %s headline tokens %r/%r do not foot"
+            % (article_id, checked, matched))
+    return dict(entry)
+
+
+def _validate_scrape_results(obj, *, expected_date=None,
+                             expected_run_id=None,
+                             ranked_pool_ids=None,
+                             triage_report=None,
+                             expected_triage_report_key=None):
+    """Strict scrape-results validation; returns the object.
+
+    Entries must be exactly the ranked pool in rank order
+    when the pool (or its triage report) is supplied, and
+    the summary must recompute from the entries -- a tampered
+    or drifted count is corruption, never a smaller scrape.
+    """
+    if not isinstance(obj, dict) \
+            or set(obj) != _SCRAPE_RESULTS_KEYS:
+        raise _corrupt(
+            "scrape results keys %r are not exactly %s"
+            % (sorted(obj) if isinstance(obj, dict) else obj,
+               sorted(_SCRAPE_RESULTS_KEYS)))
+    if obj["schema"] != SCRAPE_RESULTS_SCHEMA:
+        raise _corrupt(
+            "scrape results schema %r is not %r"
+            % (obj["schema"], SCRAPE_RESULTS_SCHEMA))
+    run_id = _check_run_id(obj["run_id"])
+    date_str = _check_date(obj["date"])
+    if expected_run_id is not None and run_id != expected_run_id:
+        raise _corrupt(
+            "scrape results run_id %r does not match expected %r"
+            % (run_id, expected_run_id))
+    if expected_date is not None and date_str != expected_date:
+        raise _corrupt(
+            "scrape results date %r does not match expected %r"
+            % (date_str, expected_date))
+    _check_manifest_key(obj["manifest_key"], run_id=run_id,
+                        date_str=date_str)
+    version = obj["partition_version"]
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 0:
+        raise _corrupt(
+            "scrape results partition_version %r is not a "
+            "non-negative int" % (version,))
+    if obj["scrape_results_key"] != scrape_results_key(
+            date_str, run_id, version):
+        raise _corrupt(
+            "scrape results key %r does not name date %s run "
+            "%s partition %d" % (obj["scrape_results_key"],
+                                 date_str, run_id, version))
+    report_key = obj["triage_report_key"]
+    key_run, key_version = parse_triage_report_key(
+        report_key, date_str=date_str)
+    if key_run != run_id or key_version != version:
+        raise _corrupt(
+            "scrape results triage_report_key %r does not pair "
+            "with run %s partition %d"
+            % (report_key, run_id, version))
+    if expected_triage_report_key is not None \
+            and report_key != expected_triage_report_key:
+        raise _corrupt(
+            "scrape results triage_report_key %r is not the "
+            "standing report %r"
+            % (report_key, expected_triage_report_key))
+    if triage_report is not None:
+        if triage_report.get("run_id") != run_id \
+                or triage_report.get("date") != date_str \
+                or triage_report.get("manifest_key") \
+                != obj["manifest_key"] \
+                or triage_report.get("scrape_results_key") \
+                != obj["scrape_results_key"]:
+            raise _corrupt(
+                "scrape results %r do not pair with triage "
+                "report run %r date %r manifest %r key %r"
+                % (obj["scrape_results_key"],
+                   triage_report.get("run_id"),
+                   triage_report.get("date"),
+                   triage_report.get("manifest_key"),
+                   triage_report.get("scrape_results_key")))
+        if ranked_pool_ids is None:
+            ranked_pool_ids = triage_report["ranked_pool_ids"]
+    if not isinstance(obj["results"], list):
+        raise _corrupt("scrape results results is not a list")
+    if len(obj["results"]) > 24:
+        raise _corrupt(
+            "scrape results has %d entries, over the ruled "
+            "pool cap 24" % len(obj["results"]))
+    entries = [_validate_scrape_entry(entry, position)
+               for position, entry in enumerate(obj["results"])]
+    if ranked_pool_ids is not None and [
+            e["article_id"] for e in entries] \
+            != list(ranked_pool_ids):
+        raise _corrupt(
+            "scrape result IDs %s are not exactly the ranked "
+            "pool %s in rank order"
+            % ([e["article_id"] for e in entries],
+               list(ranked_pool_ids)))
+    summary = obj["summary"]
+    if not isinstance(summary, dict) \
+            or set(summary) != _SCRAPE_SUMMARY_KEYS:
+        raise _corrupt(
+            "scrape results summary keys %r are not exactly %s"
+            % (sorted(summary) if isinstance(summary, dict)
+               else summary, sorted(_SCRAPE_SUMMARY_KEYS)))
+    target = summary["target_scraped"]
+    if target is not None and (
+            isinstance(target, bool)
+            or not isinstance(target, int) or target < 1):
+        raise _corrupt(
+            "scrape results target_scraped %r is not a "
+            "positive int or null" % (target,))
+    if summary["stop_reason"] not in _SCRAPE_STOP_REASONS:
+        raise _corrupt(
+            "scrape results stop_reason %r is not one of %s"
+            % (summary["stop_reason"],
+               sorted(_SCRAPE_STOP_REASONS)))
+    expected_summary = _scrape_summary(
+        entries, target_scraped=target,
+        stop_reason=summary["stop_reason"])
+    if summary != expected_summary:
+        raise _corrupt(
+            "scrape results summary %r does not recompute "
+            "from its entries (%r)"
+            % (summary, expected_summary))
+    return dict(obj, results=entries)
+
+
+def serialize_scrape_results(obj):
+    """Canonical bytes for the results Put (sorted keys)."""
+    validated = _validate_scrape_results(obj)
+    return (json.dumps(validated, sort_keys=True,
+                       separators=(",", ":")) + "\n") \
+        .encode("utf-8")
+
+
+def parse_scrape_results(payload, *, expected_date=None,
+                         expected_run_id=None,
+                         ranked_pool_ids=None,
+                         triage_report=None,
+                         expected_triage_report_key=None):
+    """Parse + strictly validate a stored scrape-results
+    object. Any corruption raises ``decision_index_corrupt``
+    named; close/repair must never trust an unvalidated
+    scrape record."""
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _corrupt("scrape results is not UTF-8: %s" % exc)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            raise _corrupt("scrape results is not JSON: %s" % exc)
+    return _validate_scrape_results(
+        payload, expected_date=expected_date,
+        expected_run_id=expected_run_id,
+        ranked_pool_ids=ranked_pool_ids,
+        triage_report=triage_report,
+        expected_triage_report_key=expected_triage_report_key)
 
 
 def _check_manifest_key(value, *, run_id, date_str=None):

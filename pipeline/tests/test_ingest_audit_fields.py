@@ -53,9 +53,9 @@ def build(**over):
 
 
 class AuditFieldsTestCase(unittest.TestCase):
-    def test_v3_carries_exact_sample_and_rule(self):
+    def test_v4_carries_exact_sample_and_rule(self):
         report = build()
-        self.assertEqual(report["schema"], "triage-report/v3")
+        self.assertEqual(report["schema"], "triage-report/v4")
         self.assertEqual(
             report["audit_sample_ids"],
             expected_sample([rid(i) for i in range(1, 11)], 5))
@@ -134,7 +134,7 @@ class AuditFieldsTestCase(unittest.TestCase):
         stored = json.loads(serialize_triage_report(build()))
         for key in ("audit_sample_ids",
                     "audit_sample_below_pool_ids",
-                    "audit_selection"):
+                    "audit_selection", "scrape_results_key"):
             del stored[key]
         stored["schema"] = "triage-report/v2"
         parsed = parse_triage_report(stored)

@@ -463,14 +463,20 @@ def _edgar_fallback_counts(entries):
 # _robots_for decide the fail-closed cases (401/403, 5xx).
 
 class RobotsRules:
-    def __init__(self, groups, fetch_status=None):
+    def __init__(self, groups, fetch_status=None,
+                 robots_url=None):
         # groups: list of (agents set, [(allow_bool, pattern)],
         # delay, invalid_delay). fetch_status is the HTTP status
         # the robots.txt fetch itself returned (None when parsed
         # from text directly), so a rule denial can be told apart
         # from a refused rules fetch in the scrape report.
+        # robots_url is the final robots.txt URL fetched (after
+        # redirects): with the matched user-agent group it shows
+        # which file/group produced a denial (QA Reuters edge,
+        # #pipeline ts 1798718157.926739).
         self._groups = groups
         self.fetch_status = fetch_status
+        self.robots_url = robots_url
 
     def _group_for(self, token):
         """(rules, delay, invalid_delay) for token.
@@ -502,9 +508,11 @@ class RobotsRules:
         if exact["found"]:
             if exact["delay"] is not None or exact["invalid"]:
                 return exact["rules"], exact["delay"], \
-                    exact["invalid"]
-            return exact["rules"], star["delay"], star["invalid"]
-        return star["rules"], star["delay"], star["invalid"]
+                    exact["invalid"], token
+            return exact["rules"], star["delay"], \
+                star["invalid"], token
+        return star["rules"], star["delay"], star["invalid"], \
+            ("*" if star["found"] else None)
 
     def matched_rule(self, url, token=ROBOTS_TOKEN):
         """(allow_bool, pattern) of the governing rule, or None
@@ -516,7 +524,7 @@ class RobotsRules:
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
-        rules, _, _ = self._group_for(token)
+        rules, _, _, _group = self._group_for(token)
         best_len, best = -1, None
         for allow, pattern in rules:
             if not pattern:
@@ -530,6 +538,14 @@ class RobotsRules:
     def allowed(self, url, token=ROBOTS_TOKEN):
         matched = self.matched_rule(url, token)
         return matched is None or matched[0]
+
+    def matched_group(self, url, token=None):
+        """User-agent group governing url: our token, "*", or
+        None when no group applies. Persisted with a denial so
+        the record shows the rule legitimately applies to us,
+        not merely that some group in the file disallows it."""
+        return self._group_for(
+            ROBOTS_TOKEN if token is None else token)[3]
 
     def crawl_delay(self, token=ROBOTS_TOKEN):
         return self._group_for(token)[1]
@@ -550,7 +566,7 @@ def _robots_pattern_matches(pattern, path):
     return re.match(regex, path) is not None
 
 
-def parse_robots(text, fetch_status=None):
+def parse_robots(text, fetch_status=None, robots_url=None):
     groups = []
     agents, rules, delay, invalid_delay = [], [], None, False
     seen_rule = False
@@ -592,7 +608,8 @@ def parse_robots(text, fetch_status=None):
                 delay = parsed_delay if delay is None else \
                     max(delay, parsed_delay)
     flush()
-    return RobotsRules(groups, fetch_status=fetch_status)
+    return RobotsRules(groups, fetch_status=fetch_status,
+                       robots_url=robots_url)
 
 
 # --- extraction -----------------------------------------------------
@@ -958,7 +975,8 @@ class _Scraper:
         return self.transport.get(url, headers, self.timeout)
 
     def _robots_for(self, url):
-        """RobotsRules for url's origin, or (reason, fetch_status).
+        """RobotsRules for url's origin, or
+        (reason, fetch_status, robots_txt_url).
 
         2xx: parse. 401/403: fail closed as
         robots_fetch_forbidden (RFC 9309 disallow-everything --
@@ -976,7 +994,7 @@ class _Scraper:
         if origin in self.robots_cache:
             return self.robots_cache[origin]
         current = origin + "/robots.txt"
-        result = ("robots_unavailable", None)
+        result = ("robots_unavailable", None, current)
         for _ in range(MAX_REDIRECTS + 1):
             self.robots_fetches += 1
             try:
@@ -1000,17 +1018,22 @@ class _Scraper:
             if 200 <= status < 300:
                 body_bytes = _response_body_bytes(body)
                 if body_bytes is None:
-                    result = ("robots_unavailable", status)
+                    result = ("robots_unavailable", status,
+                              current)
                     break
                 result = parse_robots(
                     body_bytes.decode("utf-8", errors="replace"),
-                    fetch_status=status)
+                    fetch_status=status, robots_url=current)
             elif status in (401, 403):
-                result = ("robots_fetch_forbidden", status)
+                result = ("robots_fetch_forbidden", status,
+                          current)
             elif 400 <= status < 500:
-                result = parse_robots("", fetch_status=status)
+                result = parse_robots(
+                    "", fetch_status=status,
+                    robots_url=current)
             else:
-                result = ("robots_unavailable", status)
+                result = ("robots_unavailable", status,
+                          current)
             break
         self.robots_cache[origin] = result
         return result
@@ -1095,7 +1118,8 @@ class _Scraper:
             result["final_url"] = current
             rules = self._robots_for(current)
             if isinstance(rules, tuple):
-                result["reason"], status = rules
+                (result["reason"], status,
+                 result["robots_txt_url"]) = rules
                 result["robots_fetch_status"] = status
                 return result
             if not rules.allowed(current):
@@ -1103,10 +1127,17 @@ class _Scraper:
                 matched = rules.matched_rule(current)
                 result["robots_matched_rule"] = (
                     matched[1] if matched else None)
+                result["robots_matched_user_agent_group"] = \
+                    rules.matched_group(current)
+                result["robots_txt_url"] = rules.robots_url
                 result["robots_fetch_status"] = rules.fetch_status
                 return result
             if rules.crawl_delay_invalid():
                 result["reason"] = "crawl_delay_invalid"
+                result["robots_matched_user_agent_group"] = \
+                    rules.matched_group(current)
+                result["robots_txt_url"] = rules.robots_url
+                result["robots_fetch_status"] = rules.fetch_status
                 return result
             delay = rules.crawl_delay()
             if delay is not None \
@@ -1115,6 +1146,10 @@ class _Scraper:
                 # never stall the run, never fetch earlier than
                 # the host declared.
                 result["reason"] = "crawl_delay_exceeded"
+                result["robots_matched_user_agent_group"] = \
+                    rules.matched_group(current)
+                result["robots_txt_url"] = rules.robots_url
+                result["robots_fetch_status"] = rules.fetch_status
                 return result
             self._respect_crawl_delay(current, rules)
             self.article_fetches += 1
@@ -1419,7 +1454,8 @@ def scrape_survivors(survivors, transport, writer=None, *,
                      user_agent_contact=None,
                      target_scraped=None, tranche_sizes=None,
                      time_budget_seconds=None,
-                     existing_body_lookup=None):
+                     existing_body_lookup=None,
+                     reserved_puts=0):
     """Scrape headline survivors; return the counted report.
 
     ``survivors`` are normalized-record-shaped dicts (article_id or
@@ -1513,7 +1549,17 @@ def scrape_survivors(survivors, transport, writer=None, *,
         seen.add(article_id)
         prepared.append(dict(survivor, article_id=article_id))
 
-    budget = scrape_budget(writer.caps)
+    if isinstance(reserved_puts, bool) \
+            or not isinstance(reserved_puts, int) \
+            or reserved_puts < 0:
+        raise ScraperError(
+            "reserved_puts must be a non-negative int, got %r"
+            % (reserved_puts,))
+    # reserved_puts: Puts the caller still owes after scrape
+    # (the triage dispatch's scrape-results object) come out
+    # of the body budget up front, so cap exhaustion
+    # mid-scrape can never strand them unpersisted.
+    budget = max(0, scrape_budget(writer.caps) - reserved_puts)
     scraper = _Scraper(transport, writer, now=now, timeout=timeout,
                        sleep=sleep, clock=clock,
                        user_agent_contact=user_agent_contact)
