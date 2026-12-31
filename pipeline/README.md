@@ -725,6 +725,22 @@ terms reading).
   the manifest has no top-level `records` count (only the
   report does; use the per-source sum), and a slow-source 503
   is `throttled_skip` after one attempt, not bounded retries.
+- `docs/phase4-flip-runbook.md` — Phase 4 flip-readiness
+  runbook (Primary queue Dec 30, 2026, after #395): the exact
+  flip sequence as code implements it — `PIPELINE_WRITES_ENABLED`
+  / `CURATION_WRITES_ENABLED` set to exactly `true`, manual
+  `mode=write` dispatch order (ingest first, verify, then
+  curation), accepted-eight vs excluded-five under the
+  `storage_accepted` guard with the lists test-pinned to the
+  registry so they cannot drift, first-write report/manifest
+  verification, kill-switch/rollback (delete variables first;
+  no repo tooling writes the flag), and the Dec 27 superseding
+  pair as a separate Ben-window item. States the recurring
+  gap plainly: the trigger Worker hardcodes `mode: "dry-run"`,
+  so recurring writes need their own reviewed Worker change —
+  the variable alone flips nothing scheduled. Prep only;
+  merging enables/schedules/writes nothing, flip stays
+  Ben-gated notify-and-wait.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15
