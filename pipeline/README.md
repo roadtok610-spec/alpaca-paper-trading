@@ -869,10 +869,15 @@ to dormant.
   and cap projection pinning 37/40/53/56. No R2/workflow
   imports,
   no writer in the core. Slice 2a adds the strict
-  triage-report schema (now `triage-report/v2`, maximize-
-  passes: ranked pool order = rank verbatim incl. declared
-  `rank_tie_break`, below-pool fourth bucket; v1 reports
-  still parse for close) here and persists
+  triage-report schema (now `triage-report/v3`: v2
+  maximize-passes buckets -- ranked pool order = rank
+  verbatim incl. declared `rank_tie_break`, below-pool
+  fourth bucket -- plus the audit sample persisted exact:
+  `audit_sample_ids` / `audit_sample_below_pool_ids` in
+  sampled order with `audit_selection` rule/version/seed
+  and empty/short-pool status named, reproducible from R2
+  alone; v1/v2 reports still parse for close, audit state
+  named `not_recorded_legacy_schema`) here and persists
   it from the triage dispatch at
   `curated-index/triage-reports/<date>/<run-id>.json` inside
   the existing curation gate -- Put immediately after the
