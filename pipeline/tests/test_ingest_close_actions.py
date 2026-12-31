@@ -236,14 +236,30 @@ class CloseDispatchTestCase(unittest.TestCase):
         self.assertEqual(report["pool_undecided_count"], 1)
         self.assertEqual(report["entries"], 3)
 
-    def test_first_close_refused_when_other_folder_old(self):
-        # Index absent + another folder past the 2h pending bound:
-        # an index that should exist may have been lost; creating
-        # a fresh one would silently shrink the decided set.
-        with self.assertRaises(CloseActionsError) as ctx:
-            close(seed(other_age_minutes=180))
-        self.assertEqual(ctx.exception.reason,
+    def test_first_close_old_other_folder_is_counted_gap(self):
+        # Ben Dec 30, 2026 tolerant dedupe: close must not die
+        # on a missing index either -- it creates the index
+        # for this run and names the older folder as a loud,
+        # counted gap (never a silent shrink: dedupe gaps
+        # that folder until backfill re-derives the date).
+        report = close(seed(other_age_minutes=180))
+        self.assertEqual(report["outcome"], "created")
+        self.assertEqual(report["pending_other_runs"], [OTHER])
+        gap = report["index_gap"]
+        self.assertEqual(gap["reason"],
                          "decision_index_missing")
+        self.assertEqual(gap["run_ids"], [OTHER])
+
+    def test_malformed_existing_index_is_counted_gap(self):
+        store = seed()
+        store.objects[index_key(DATE)] = b"not json"
+        report = close(store)
+        self.assertEqual(report["outcome"], "created")
+        self.assertEqual(report["runs_in_index"], 1)
+        gap = report["index_gap"]
+        self.assertEqual(gap["reason"],
+                         "decision_index_corrupt")
+        self.assertIn("not readable JSON", gap["detail"])
 
     def test_first_close_ok_with_young_pending_other(self):
         report = close(seed(other_age_minutes=30))

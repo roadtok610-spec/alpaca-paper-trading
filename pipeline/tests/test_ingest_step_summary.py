@@ -123,6 +123,56 @@ class RenderSummaryTests(unittest.TestCase):
         self.assertIn("- reason: writes_not_enabled", text)
         self.assertIn("- writes_attempted: 0", text)
 
+    def test_dedupe_index_gaps_render_counts_reasons_only(self):
+        # Data BLOCK on #400: gaps nested under decision_index
+        # must not read as clean success in the capped summary.
+        text = render_summary({
+            "outcome": "success", "run_id": "run-now",
+            "writes_attempted": 0,
+            "degraded_zero_filtration": True,
+            "decision_index": {
+                "index_gap_count": 2,
+                "degraded_zero_filtration": True,
+                "surviving_decision_triples": 0,
+                "index_gaps": [
+                    {"date": "2026-12-24", "run_id": None,
+                     "reason": "decision_index_corrupt",
+                     "detail": "secret-gap-detail"},
+                    {"date": "2026-12-25", "run_id": "run-x",
+                     "reason": "decision_index_missing",
+                     "detail": "secret-gap-detail-2"},
+                ],
+            },
+        }, "Pipeline dedupe")
+        self.assertIn(
+            "- index_gap_count: 2 "
+            "degraded_zero_filtration=true "
+            "surviving_decision_triples=0", text)
+        self.assertIn("decision_index_corrupt=1", text)
+        self.assertIn("decision_index_missing=1", text)
+        self.assertNotIn("secret-gap-detail", text)
+        self.assertNotIn("run-x", text)
+
+    def test_close_index_gap_renders_reason_and_count(self):
+        text = render_summary({
+            "outcome": "success", "run_id": "run-now",
+            "writes_attempted": 1,
+            "index_gap": {
+                "reason": "decision_index_missing",
+                "run_ids": ["run-secret-1", "run-secret-2"],
+                "detail": "secret-close-detail",
+            },
+        }, "Pipeline close")
+        self.assertIn(
+            "- close_index_gap: present "
+            "reason=decision_index_missing run_count=2", text)
+        self.assertNotIn("run-secret", text)
+        self.assertNotIn("secret-close-detail", text)
+        clean = render_summary({
+            "outcome": "success", "index_gap": None,
+        }, "Pipeline close")
+        self.assertIn("- close_index_gap: none", clean)
+
     def test_detail_never_renders(self):
         # #317 nit: detail is str(exc) at some call sites, not
         # clean by construction; the named reason is the readout.

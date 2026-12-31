@@ -918,10 +918,12 @@ terms reading).
   report disagreement fails loud), verifies the four-bucket
   exact cover, and appends the run to
   `curated-index/<date>.json` as one Put inside the existing
-  curation gate, own caps ledger. First close may create an
-  absent index only when every other folder is young pending
-  within the 2h bound, else `decision_index_missing` (repair
-  is backfill, slice 3). Re-close identical is a no-op with no
+  curation gate, own caps ledger. First close creating an
+  absent index names young pending folders (2h bound) and
+  counts older ones as a loud `index_gap`
+  (`decision_index_missing`; a malformed existing index gaps
+  the same way, Ben Dec 30, 2026 tolerant dedupe -- repair is
+  backfill, slice 3). Re-close identical is a no-op with no
   Put; same run_id with different entries never overwrites.
   Dormant: dry-run holds no credentials, write needs
   `CURATION_WRITES_ENABLED` (Ben gate).
@@ -1031,16 +1033,18 @@ terms reading).
   otherwise one `curated-index/<date>.json` read attempt,
   strict core parse, and a listing cross-check (every indexed
   run still listed, brief/body-reject keys matching) before
-  the index triples are trusted -- disagreement fails loud
-  `decision_index_disagreement`. Young pending folders
-  (listed, unindexed, within the 2h bound from the listing's
-  earliest `last_modified`; missing age fails the whole tick
-  named) count folder-by-folder (reject log + manifest, +1
-  triage-report read when the log is absent and the zero rule
-  needs it); pending past the bound is
-  `decision_index_pending_expired`, and an absent index with
-  an old folder is `decision_index_missing` -- never a
-  fallback to unbounded folder reads, the repair is
+  the index triples are trusted. Missing-index tolerance
+  (Ben Dec 30, 2026): a malformed index gaps its whole date
+  and a missing/expired/disagreeing/age-unprovable entry gaps
+  that run -- dropped from filtration, loud and counted in
+  `decision_index.index_gaps`/`index_gap_count`, surviving
+  indexes still filter, and an all-gapped window proceeds
+  with zero filtration rather than failing closed. Young
+  pending folders (listed, unindexed, within the 2h bound
+  from the listing's earliest `last_modified`) count
+  folder-by-folder (reject log + manifest, +1 triage-report
+  read when the log is absent and the zero rule needs it);
+  never a fallback to unbounded folder reads, the repair is
   close/backfill inside a Ben-authorized write window.
   Sampled reconciliation re-reads 4 indexed runs per date
   (deterministic probabilistic sampling, seed from date +
