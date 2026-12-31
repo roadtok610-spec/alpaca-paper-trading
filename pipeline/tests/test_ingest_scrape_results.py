@@ -3,7 +3,7 @@
 #pipeline ts 1798717546.934369 (Data ruling), QA edges
 ts 1798718157.926739, Primary assignment ts 1798718784.887839:
 separate versioned scrape-results/v1 object Put after scrape,
-triage-report/v4 naming scrape_results_key, final_url only
+triage-report/v5 naming scrape_results_key, final_url only
 with explicit null, matched robots user-agent group +
 robots.txt URL persisted, skip-if-valid repair with body
 listing accepting bodies-rejected/ equivalents, close fails
@@ -77,9 +77,9 @@ def scraped_entry(n, rank):
 
 
 class CoreTestCase(unittest.TestCase):
-    def test_v4_report_names_results_key_by_partition(self):
+    def test_v5_report_names_results_key_by_partition(self):
         base = report()
-        self.assertEqual(base["schema"], "triage-report/v4")
+        self.assertEqual(base["schema"], "triage-report/v5")
         self.assertEqual(
             base["scrape_results_key"],
             "curated-index/scrape-results/%s/%s.json"
@@ -100,14 +100,18 @@ class CoreTestCase(unittest.TestCase):
 
     def test_legacy_v3_parses_not_recorded(self):
         stored = json.loads(serialize_triage_report(report()))
-        del stored["scrape_results_key"]
+        for key in ("scrape_results_key",
+                    "unfetchable_domain_list_version",
+                    "unfetchable_domain_flags",
+                    "pre_tie_break_ranked_pool_ids"):
+            del stored[key]
         stored["schema"] = "triage-report/v3"
         parsed = parse_triage_report(stored)
         self.assertEqual(parsed["schema"], "triage-report/v3")
         self.assertIsNone(parsed["scrape_results_key"])
         self.assertEqual(parsed["scrape_results_status"],
                          "not_recorded_legacy_schema")
-        # Re-serializing never upgrades it to v4.
+        # Re-serializing never upgrades it to v5.
         reserialized = json.loads(
             serialize_triage_report(parsed))
         self.assertEqual(reserialized["schema"],
@@ -469,7 +473,11 @@ class CloseStrictnessTestCase(unittest.TestCase):
         store = close_seed()
         report_key = triage_report_key(CLOSE_DATE, CLOSE_RUN)
         stored = json.loads(store.objects[report_key])
-        del stored["scrape_results_key"]
+        for key in ("scrape_results_key",
+                    "unfetchable_domain_list_version",
+                    "unfetchable_domain_flags",
+                    "pre_tie_break_ranked_pool_ids"):
+            del stored[key]
         stored["schema"] = "triage-report/v3"
         store.objects[report_key] = json.dumps(stored).encode()
         del store.objects[
@@ -481,7 +489,7 @@ class CloseStrictnessTestCase(unittest.TestCase):
         self.assertEqual(report["scrape_results_status"],
                          "not_recorded_legacy_schema")
 
-    def test_v4_close_reports_results_summary(self):
+    def test_v5_close_reports_results_summary(self):
         report = self.close(close_seed())
         self.assertEqual(report["scrape_results_status"],
                          "recorded")

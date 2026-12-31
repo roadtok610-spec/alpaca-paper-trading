@@ -890,10 +890,17 @@ to dormant.
   and cap projection pinning 37/40/53/56. No R2/workflow
   imports,
   no writer in the core. Slice 2a adds the strict
-  triage-report schema (now `triage-report/v4`: v2
+  triage-report schema (now `triage-report/v5`: v2
   maximize-passes buckets -- ranked pool order = rank
   verbatim incl. declared `rank_tie_break`, below-pool
-  fourth bucket -- plus the audit sample persisted exact
+  fourth bucket -- plus the mechanical
+  proven-unfetchable-domain flag (`proven-unfetchable-domains/v1`,
+  reuters.com only: every flagged item in the ranked pool
+  incl. remainder or below-pool, with pool rank and rank
+  before/after the tie-break prior from the submitted
+  `pre_tie_break_ranked_pool_ids`; a flagged pool item
+  without the pre-prior order fails closed before any Put)
+  and the audit sample persisted exact
   (`audit_sample_ids` / `audit_sample_below_pool_ids` in
   sampled order with `audit_selection` rule/version/seed
   and empty/short-pool status named, reproducible from R2
@@ -913,8 +920,8 @@ to dormant.
   accepted; missing body fails loud, force re-scrape is the
   remedy and never overwrites a substantively different
   standing object), and close fails loud on a missing/invalid
-  named object. v1-v3 reports still parse for close, audit /
-  scrape-results state named `not_recorded_legacy_schema`,
+  named object. v1-v4 reports still parse for close, audit /
+  scrape-results / flag state named `not_recorded_legacy_schema`,
   never upgraded. Triage+close release together.) here and persists
   it from the triage dispatch at
   `curated-index/triage-reports/<date>/<run-id>.json` inside

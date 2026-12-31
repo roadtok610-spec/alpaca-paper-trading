@@ -75,7 +75,18 @@ SCHEMA = "decision-index/v1"
 # scrape-results/v1 object the triage dispatch Puts after
 # scrape. v1-v3 reports still parse, scrape-results state
 # named not_recorded_legacy_schema, never upgraded.
-TRIAGE_REPORT_SCHEMA = "triage-report/v4"
+# triage-report/v5 (Primary assignment #curation
+# ts 1798747578.422909, Data acceptance ts 1798746335.474579):
+# v4 plus the mechanical proven-unfetchable-domain flag --
+# every flagged item wherever it lands (ranked pool incl.
+# remainder, or below-pool) with domain-list version, pool
+# rank, and rank before/after the tie-break prior, so carry
+# tracking fires from the artifact Data already reads instead
+# of memory across cycles (the cycle-13 copper-Reuters miss).
+# v1-v4 reports still parse, flag state named
+# not_recorded_legacy_schema, never upgraded.
+TRIAGE_REPORT_SCHEMA = "triage-report/v5"
+TRIAGE_REPORT_SCHEMA_V4 = "triage-report/v4"
 TRIAGE_REPORT_SCHEMA_V3 = "triage-report/v3"
 TRIAGE_REPORT_SCHEMA_V2 = "triage-report/v2"
 TRIAGE_REPORT_SCHEMA_V1 = "triage-report/v1"
@@ -93,6 +104,15 @@ AUDIT_SELECTION_RULE = (
     "sha256(run_id + ':' + record_id) hex ascending; "
     "first sample_size_per_stratum per stratum "
     "(headline_rejects, not_selected_below_pool)")
+# Proven-unfetchable publisher domains (Primary ruling
+# #pipeline ts 1798740427.358899, QA guards
+# ts 1798739827.013269): keyed to publisher domain, never the
+# carrying source; named/versioned so a body landing or a
+# matched-rule change voids the list pending re-proof.
+# v1 is reuters.com only (12/12 robots_disallowed, matched
+# group *, rule /, 0 bodies at ruling time).
+UNFETCHABLE_DOMAIN_LIST_VERSION = "proven-unfetchable-domains/v1"
+UNFETCHABLE_DOMAINS = ("reuters.com",)
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 SCRAPE_RESULTS_PREFIX = "curated-index/scrape-results/"
@@ -419,8 +439,18 @@ _TRIAGE_REPORT_KEYS_V3 = _TRIAGE_REPORT_KEYS_V2 | frozenset({
     "audit_sample_ids", "audit_sample_below_pool_ids",
     "audit_selection",
 })
-_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V3 | frozenset({
+_TRIAGE_REPORT_KEYS_V4 = _TRIAGE_REPORT_KEYS_V3 | frozenset({
     "scrape_results_key",
+})
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V4 | frozenset({
+    "unfetchable_domain_list_version",
+    "unfetchable_domain_flags",
+    "pre_tie_break_ranked_pool_ids",
+})
+_UNFETCHABLE_FLAG_KEYS = frozenset({
+    "record_id", "domain", "matched_by", "bucket",
+    "pool_rank", "rank_before_tie_break",
+    "rank_after_tie_break",
 })
 _AUDIT_SELECTION_KEYS = frozenset({
     "rule", "version", "seed", "sample_size_per_stratum",
@@ -460,6 +490,223 @@ def _check_tie_break(value):
             "order = rank must carry the tie-break used, "
             "priors tiebreak-only" % (value,))
     return value
+
+
+def _url_host(url):
+    """Hostname of an http(s) URL, else None. Hand-parsed so
+    this core keeps its stdlib-minimal import pin (hashlib /
+    json / re / datetime, purity-tested)."""
+    match = re.match(
+        r"^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)", url.strip())
+    if not match:
+        return None
+    authority = match.group(1).rsplit("@", 1)[-1]
+    host = authority.split(":", 1)[0].strip().lower()
+    return host or None
+
+
+def _host_matches_domain(host, domain):
+    host = (host or "").strip().lower().rstrip(".")
+    return host == domain or host.endswith("." + domain)
+
+
+def _unfetchable_match(record):
+    """(domain, matched_by) for a normalized record, or None.
+
+    Publisher domain only (Primary ruling ts 1798740427.358899):
+    the canonical URL host (Finnhub carries the publisher URL),
+    else the provenance outlet_url host (Google News carries a
+    token URL as canonical and the outlet homepage as
+    outlet_url). The carrying source is never the key, so a
+    fetchable publisher on the same feed is never flagged.
+    """
+    if not isinstance(record, dict):
+        return None
+    provenance = record.get("provenance") or {}
+    for matched_by, url in (
+            ("canonical_url_host", record.get("canonical_url")),
+            ("outlet_url_host", provenance.get("outlet_url"))):
+        if not isinstance(url, str) or not url.strip():
+            continue
+        host = _url_host(url)
+        for domain in UNFETCHABLE_DOMAINS:
+            if _host_matches_domain(host, domain):
+                return domain, matched_by
+    return None
+
+
+def derive_unfetchable_domain_flags(
+        records_by_id, ranked_pool_ids, below_pool_ids,
+        pre_tie_break_ranked_pool_ids=None):
+    """Mechanical flags for proven-unfetchable-domain items.
+
+    Pool flags in rank order (remainder included -- wherever
+    the item lands in the pool), then below-pool flags in
+    bucket order. ``rank_before_tie_break`` comes from the
+    operator-submitted pre-prior pool order; without it a pool
+    flag's before-rank is None here and the report validator
+    refuses to persist it, so the before/after log cannot
+    silently depend on prose again.
+    """
+    pre_rank = {}
+    if pre_tie_break_ranked_pool_ids is not None:
+        pre_rank = {
+            record_id: index + 1
+            for index, record_id in enumerate(
+                pre_tie_break_ranked_pool_ids)}
+    flags = []
+    for index, record_id in enumerate(ranked_pool_ids):
+        match = _unfetchable_match(records_by_id.get(record_id))
+        if match is None:
+            continue
+        domain, matched_by = match
+        flags.append({
+            "record_id": record_id,
+            "domain": domain,
+            "matched_by": matched_by,
+            "bucket": "ranked_pool",
+            "pool_rank": index + 1,
+            "rank_before_tie_break": pre_rank.get(record_id),
+            "rank_after_tie_break": index + 1,
+        })
+    for record_id in below_pool_ids:
+        match = _unfetchable_match(records_by_id.get(record_id))
+        if match is None:
+            continue
+        domain, matched_by = match
+        flags.append({
+            "record_id": record_id,
+            "domain": domain,
+            "matched_by": matched_by,
+            "bucket": "not_selected_below_pool",
+            "pool_rank": None,
+            "rank_before_tie_break": None,
+            "rank_after_tie_break": None,
+        })
+    return flags
+
+
+def _check_unfetchable_fields(report, *, pool, below):
+    """Validate v5 flag fields against the buckets.
+
+    The validator cannot re-derive domains (it holds no
+    records), so it pins everything the buckets prove: list
+    version, flag order, pool rank = position, before-rank =
+    position in the submitted pre-prior order (same set as the
+    pool), and a pool flag without a pre-prior order is
+    corruption, never a silently unlogged demotion.
+    """
+    version = report["unfetchable_domain_list_version"]
+    if version != UNFETCHABLE_DOMAIN_LIST_VERSION:
+        raise _corrupt(
+            "unfetchable_domain_list_version %r is not %r; an "
+            "unversioned flag list cannot be audited"
+            % (version, UNFETCHABLE_DOMAIN_LIST_VERSION))
+    pre = report["pre_tie_break_ranked_pool_ids"]
+    if pre is not None:
+        pre = _check_ranked_pool(
+            pre, label="pre_tie_break_ranked_pool_ids")
+        if sorted(pre) != sorted(pool):
+            raise _corrupt(
+                "pre_tie_break_ranked_pool_ids %r is not the "
+                "ranked pool %r in a different order; the "
+                "before-rank must come from the same pool"
+                % (pre, pool))
+    flags = report["unfetchable_domain_flags"]
+    if not isinstance(flags, list):
+        raise _corrupt(
+            "unfetchable_domain_flags %r is not a list"
+            % (flags,))
+    pool_rank = {r: i + 1 for i, r in enumerate(pool)}
+    pre_rank = ({r: i + 1 for i, r in enumerate(pre)}
+                if pre is not None else {})
+    below_set = set(below)
+    seen = set()
+    order_keys = []
+    for flag in flags:
+        if not isinstance(flag, dict) \
+                or set(flag) != _UNFETCHABLE_FLAG_KEYS:
+            raise _corrupt(
+                "unfetchable flag keys %r are not exactly %s"
+                % (sorted(flag) if isinstance(flag, dict)
+                   else flag, sorted(_UNFETCHABLE_FLAG_KEYS)))
+        record_id = _check_record_id(
+            flag["record_id"], label="unfetchable flag")
+        if record_id in seen:
+            raise _corrupt(
+                "unfetchable_domain_flags lists %s twice"
+                % record_id)
+        seen.add(record_id)
+        if flag["domain"] not in UNFETCHABLE_DOMAINS:
+            raise _corrupt(
+                "unfetchable flag domain %r is not on %s %r"
+                % (flag["domain"],
+                   UNFETCHABLE_DOMAIN_LIST_VERSION,
+                   list(UNFETCHABLE_DOMAINS)))
+        if flag["matched_by"] not in (
+                "canonical_url_host", "outlet_url_host"):
+            raise _corrupt(
+                "unfetchable flag matched_by %r is not a "
+                "publisher-domain match" % (flag["matched_by"],))
+        if flag["bucket"] == "ranked_pool":
+            if record_id not in pool_rank:
+                raise _corrupt(
+                    "unfetchable flag %s claims ranked_pool "
+                    "but is not in the pool" % record_id)
+            rank = pool_rank[record_id]
+            if flag["pool_rank"] != rank \
+                    or flag["rank_after_tie_break"] != rank:
+                raise _corrupt(
+                    "unfetchable flag %s pool_rank / "
+                    "rank_after_tie_break %r/%r does not foot "
+                    "to pool position %d"
+                    % (record_id, flag["pool_rank"],
+                       flag["rank_after_tie_break"], rank))
+            if pre is None:
+                raise _corrupt(
+                    "unfetchable flag %s at pool rank %d has "
+                    "no pre_tie_break_ranked_pool_ids; rank "
+                    "before the tie-break prior must be "
+                    "logged in the report, not prose"
+                    % (record_id, rank))
+            if flag["rank_before_tie_break"] != \
+                    pre_rank[record_id]:
+                raise _corrupt(
+                    "unfetchable flag %s "
+                    "rank_before_tie_break %r does not foot "
+                    "to pre-prior position %d"
+                    % (record_id,
+                       flag["rank_before_tie_break"],
+                       pre_rank[record_id]))
+            order_keys.append((0, rank))
+        elif flag["bucket"] == "not_selected_below_pool":
+            if record_id not in below_set:
+                raise _corrupt(
+                    "unfetchable flag %s claims "
+                    "not_selected_below_pool but is not in "
+                    "that bucket" % record_id)
+            if flag["pool_rank"] is not None \
+                    or flag["rank_before_tie_break"] is not None \
+                    or flag["rank_after_tie_break"] is not None:
+                raise _corrupt(
+                    "unfetchable flag %s below-pool ranks "
+                    "%r/%r/%r must be explicit nulls; it was "
+                    "never ranked"
+                    % (record_id, flag["pool_rank"],
+                       flag["rank_before_tie_break"],
+                       flag["rank_after_tie_break"]))
+            order_keys.append((1, below.index(record_id)))
+        else:
+            raise _corrupt(
+                "unfetchable flag bucket %r is not "
+                "ranked_pool / not_selected_below_pool"
+                % (flag["bucket"],))
+    if order_keys != sorted(order_keys):
+        raise _corrupt(
+            "unfetchable_domain_flags order %r is not pool "
+            "rank order then below-pool bucket order"
+            % (order_keys,))
+    return version, [dict(f) for f in flags], pre
 
 
 def _audit_status(pool_size, sample_size):
@@ -565,14 +812,15 @@ def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v4 (current), v3, v2 and v1
-    (persisted before scrape-results / audit fields /
-    maximize-passes; normalized to the current bucket names
-    with its schema preserved, so close can exact-cover old
-    runs and a legacy report is never silently rewritten as
-    v4; normalized audit / scrape-results fields for legacy
-    reports are named not_recorded_legacy_schema, never a
-    fabricated sample or key). The report is
+    Accepts triage-report/v5 (current), v4, v3, v2 and v1
+    (persisted before unfetchable-domain flags /
+    scrape-results / audit fields / maximize-passes;
+    normalized to the current bucket names with its schema
+    preserved, so close can exact-cover old runs and a legacy
+    report is never silently rewritten as v5; normalized
+    audit / scrape-results / flag fields for legacy reports
+    are named not_recorded_legacy_schema, never a fabricated
+    sample, key or flag). The report is
     the only persisted home of the already_curated and
     below-pool lists close exact-covers against, so a corrupt
     or mismatched report must fail loud named, never degrade
@@ -613,13 +861,18 @@ def _validate_triage_report(report, *, expected_date=None,
     elif schema == TRIAGE_REPORT_SCHEMA_V3:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V3,
                             _TRIAGE_REPORT_COUNT_KEYS)
+    elif schema == TRIAGE_REPORT_SCHEMA_V4:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V4,
+                            _TRIAGE_REPORT_COUNT_KEYS)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
-            "triage report schema %r is not %r, %r, %r or %r"
+            "triage report schema %r is not %r, %r, %r, %r "
+            "or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V4,
                TRIAGE_REPORT_SCHEMA_V3,
                TRIAGE_REPORT_SCHEMA_V2,
                TRIAGE_REPORT_SCHEMA_V1))
@@ -697,6 +950,7 @@ def _validate_triage_report(report, *, expected_date=None,
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V4,
                   TRIAGE_REPORT_SCHEMA_V3):
         (audit_sample_ids, audit_sample_below_pool_ids,
          audit_selection) = _check_audit_fields(
@@ -707,7 +961,8 @@ def _validate_triage_report(report, *, expected_date=None,
         audit_sample_below_pool_ids = []
         audit_selection = _legacy_audit_selection(
             len(buckets["reject_ids"]), len(below))
-    if schema == TRIAGE_REPORT_SCHEMA:
+    if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V4):
         results_key = report["scrape_results_key"]
         _d, _r, partition_version = parse_scrape_results_key(
             results_key, date_str=date_str, run_id=run_id)
@@ -716,6 +971,14 @@ def _validate_triage_report(report, *, expected_date=None,
         results_key = None
         partition_version = None
         scrape_results_status = "not_recorded_legacy_schema"
+    if schema == TRIAGE_REPORT_SCHEMA:
+        (unfetchable_version, unfetchable_flags,
+         pre_tie_break_ids) = _check_unfetchable_fields(
+            report, pool=pool, below=below)
+    else:
+        unfetchable_version = "not_recorded_legacy_schema"
+        unfetchable_flags = []
+        pre_tie_break_ids = None
     if normalized_status is not None \
             and normalized_status != scrape_results_status:
         raise _corrupt(
@@ -747,6 +1010,10 @@ def _validate_triage_report(report, *, expected_date=None,
         "scrape_results_key": results_key,
         "scrape_results_status": scrape_results_status,
         "partition_version": partition_version,
+        "unfetchable_domain_list_version":
+            unfetchable_version,
+        "unfetchable_domain_flags": unfetchable_flags,
+        "pre_tie_break_ranked_pool_ids": pre_tie_break_ids,
         "counts": expected_counts,
     }
 
@@ -757,8 +1024,17 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         already_curated_ids=(),
                         rank_tie_break=None,
                         audit_sample_size=0,
-                        partition_version=0):
-    """The persisted triage report, triage-report/v4.
+                        partition_version=0,
+                        unfetchable_domain_flags=(),
+                        pre_tie_break_ranked_pool_ids=None):
+    """The persisted triage report, triage-report/v5.
+
+    ``unfetchable_domain_flags`` are derived by the caller
+    from the run records (derive_unfetchable_domain_flags);
+    the validator foots them against the buckets and refuses
+    a pool flag without ``pre_tie_break_ranked_pool_ids``
+    (the operator's pre-prior pool order, same set), so rank
+    before/after the tie-break prior is in the artifact.
 
     ``partition_version`` names the scrape-results object
     this partition's dispatch owes after scrape
@@ -834,6 +1110,14 @@ def build_triage_report(*, run_id, date_str, manifest_key,
             below, audit_sample_size, run_id=checked_run_id),
         "scrape_results_key": scrape_results_key(
             date_str, checked_run_id, partition_version),
+        "unfetchable_domain_list_version":
+            UNFETCHABLE_DOMAIN_LIST_VERSION,
+        "unfetchable_domain_flags":
+            [dict(f) for f in unfetchable_domain_flags],
+        "pre_tie_break_ranked_pool_ids": (
+            list(pre_tie_break_ranked_pool_ids)
+            if pre_tie_break_ranked_pool_ids is not None
+            else None),
         "audit_selection": {
             "rule": AUDIT_SELECTION_RULE,
             "version": AUDIT_SELECTION_VERSION,
@@ -859,8 +1143,8 @@ def build_triage_report(*, run_id, date_str, manifest_key,
 
 
 def _stored_triage_report(validated):
-    """The on-disk shape for a validated report (v4 keys, or
-    v1/v2/v3 keys for a legacy report being re-serialized --
+    """The on-disk shape for a validated report (v5 keys, or
+    v1-v4 keys for a legacy report being re-serialized --
     normalized legacy fields never land on disk)."""
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
         return {
@@ -881,6 +1165,9 @@ def _stored_triage_report(validated):
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V3:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V3}
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V4:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V4}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -902,7 +1189,7 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v4, v3, v2 or legacy v1. Any
+    Accepts bytes/str/dict, schema v5, v4, v3, v2 or v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.
     """
@@ -925,7 +1212,7 @@ def parse_triage_report(payload, *, expected_date=None,
 # Per-item scrape outcomes persisted as their own object Put
 # after scrape (Data ruling #pipeline ts 1798717546.934369
 # option A; QA edges ts 1798718157.926739; Primary assignment
-# ts 1798718784.887839). The pre-scrape triage report (v4)
+# ts 1798718784.887839). The pre-scrape triage report (v5, v4 before it)
 # names the expected key; this object carries one entry per
 # ranked-pool item in rank order -- including not-attempted /
 # deferred remainder, named in R2 rather than inferred -- so
