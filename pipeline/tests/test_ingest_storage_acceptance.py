@@ -33,18 +33,19 @@ NOW = datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc)
 # sources at the ruling plus Finnhub (Yahoo/Nasdaq covered too
 # but disabled). Dec 30, 2026 ruling relayed by Primary
 # (#pipeline ts 1798683984.543869) additionally accepts the
-# four undisputed sources below after finnhub-general; the
-# Fed/BBC fifth is Ben's to confirm, so Fed stays not
-# accepted until he rules.
+# five sources below after finnhub-general; Ben's
+# clarification relayed by Primary (#pipeline ts
+# 1798688393.786869) confirms Fed is the fifth and BBC
+# stays disabled pending probe, so no enabled source is
+# unaccepted.
 ENABLED_ACCEPTED = [
     "google-news-earnings-guidance", "edgar-8k", "edgar-6k",
     "alpaca-news", "cnbc-finance", "benzinga-top-stories",
-    "business-insider-all", "finnhub-general", "oilprice-main",
+    "business-insider-all", "finnhub-general",
+    "federal-reserve-press-releases", "oilprice-main",
     "thestreet-full", "zero-hedge-feed", "cnbc-top-news",
 ]
-ENABLED_NOT_ACCEPTED = [
-    "federal-reserve-press-releases",
-]
+ENABLED_NOT_ACCEPTED = []
 
 
 def two_google_registry():
