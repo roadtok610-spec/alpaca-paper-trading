@@ -345,6 +345,9 @@ class DedupeDispatchTests(unittest.TestCase):
         # Indexed survivor still filters; expired run gapped.
         self.assertEqual(report["already_curated_ids"],
                          [rid(1), rid(2)])
+        self.assertIs(report["degraded_zero_filtration"], False)
+        self.assertGreater(report["decision_index"]
+                           ["surviving_decision_triples"], 0)
         gaps = report["decision_index"]["index_gaps"]
         self.assertEqual(
             [(g["date"], g["run_id"], g["reason"])
@@ -386,7 +389,7 @@ class DedupeDispatchTests(unittest.TestCase):
             [("2026-12-24", "run-prior",
               "decision_index_disagreement")])
 
-    def test_sampled_reconciliation_disagreement_fails_loud(self):
+    def test_sampled_reconciliation_disagreement_gaps_run(self):
         # Headline entries are the part the listing cannot
         # cross-check; the sample re-reads the log and a
         # mismatch against the index is disagreement.
@@ -427,6 +430,12 @@ class DedupeDispatchTests(unittest.TestCase):
             [(g["date"], g["run_id"], g["reason"])
              for g in gaps],
             [("2026-12-24", None, "decision_index_corrupt")])
+        # All-gapped zero filtration is named for the watcher.
+        self.assertIs(report["degraded_zero_filtration"], True)
+        self.assertIs(report["decision_index"]
+                      ["degraded_zero_filtration"], True)
+        self.assertEqual(report["decision_index"]
+                         ["surviving_decision_triples"], 0)
         states = {d["date"]: d
                   for d in report["decision_index"]["dates"]}
         self.assertEqual(states["2026-12-24"]["state"],
@@ -507,6 +516,10 @@ class DedupeDispatchTests(unittest.TestCase):
         self.assertEqual(report["object_reads"]["total"], 1)
         self.assertEqual(report["object_reads"]["index_objects"],
                          0)
+        # Empty first run is not degraded: no gaps.
+        self.assertIs(report["degraded_zero_filtration"], False)
+        self.assertEqual(report["decision_index"]
+                         ["index_gap_count"], 0)
 
     def test_unrecognised_curated_key_fails_loud(self):
         objects = seed_objects()

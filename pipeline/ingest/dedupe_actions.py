@@ -110,7 +110,12 @@ date), surviving indexes still filter, and already_curated
 is computed from survivors, never zeroed by a gap. If every
 index gaps, the tick proceeds with zero filtration and the
 counted gaps -- re-curating is recoverable, a blocked
-curation night is not. Sampled-reconciliation disagreement
+curation night is not; that state is named
+``degraded_zero_filtration`` (top level and under
+``decision_index``) so the overnight watcher can alarm on
+it, and it is true only when gaps leave zero surviving
+decision triples -- an empty first run with no gaps is not
+degraded. Sampled-reconciliation disagreement
 gaps that run the same way (its triples are dropped).
 Repair stays close/backfill inside a Ben-authorized write
 window; tolerance never falls back to unbounded folder
@@ -909,6 +914,10 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
 
     index_gaps.sort(key=lambda g: (g["date"],
                                    g["run_id"] or ""))
+    # Primary 20:04 call: proceed degraded, but name it.
+    # Gaps + zero surviving triples = degraded; no gaps
+    # (empty first run) is ordinary zero filtration.
+    degraded_zero_filtration = bool(index_gaps) and not triples
     combined = combine_decision_triples(
         None, [entry for _d, _r, entry in triples])
     filtered = filter_already_curated(
@@ -946,6 +955,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
         "decision_runs": decision_runs,
         "decision_counts": combined["counts_by_kind"],
         "already_curated_by_kind": already_curated_by_kind,
+        "degraded_zero_filtration": degraded_zero_filtration,
         "decision_index": {
             "dates": date_states,
             "pending_runs": [
@@ -964,6 +974,9 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
                 combined["duplicate_pairs_collapsed"],
             "index_gaps": index_gaps,
             "index_gap_count": len(index_gaps),
+            "degraded_zero_filtration":
+                degraded_zero_filtration,
+            "surviving_decision_triples": len(triples),
         },
         "projection": {
             "listing_pages_p": pages_total,
