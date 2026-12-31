@@ -139,11 +139,12 @@ terms reading).
   inventory the enabled-but-unaccepted five were
   `federal-reserve-press-releases`, `oilprice-main`,
   `thestreet-full`, `zero-hedge-feed`, and `cnbc-top-news`;
-  later that day Ben's relayed ruling accepted the four
-  undisputed (OilPrice, TheStreet, Zero Hedge, CNBC Top
-  News) and their flags flipped in a reviewed change, while
-  Fed vs BBC as the fifth stays Ben's to confirm — the Fed
-  flag and BBC enablement are untouched until he rules.
+  later that day Ben's relayed ruling accepted all five
+  (Federal Reserve, OilPrice, TheStreet, Zero Hedge, CNBC
+  Top News; Fed confirmed as the fifth, #pipeline ts
+  1798688393.786869) and their flags flipped in a reviewed
+  change, so no enabled source is unaccepted. BBC stays
+  disabled pending its firsthand probe.
   The writes flip itself stays Ben-gated notify-and-wait
   regardless.
 - `cadence.py` — `poll_interval_minutes` enforcement
@@ -734,8 +735,8 @@ terms reading).
   flip sequence as code implements it — `PIPELINE_WRITES_ENABLED`
   / `CURATION_WRITES_ENABLED` set to exactly `true`, manual
   `mode=write` dispatch order (ingest first, verify, then
-  curation), accepted-twelve vs excluded-one (Fed, pending Ben's
-  Fed/BBC confirmation) under the
+  curation), accepted-thirteen vs excluded-none (BBC disabled
+  pending probe) under the
   `storage_accepted` guard with the lists test-pinned to the
   registry so they cannot drift, first-write report/manifest
   verification, kill-switch/rollback (delete variables first;
