@@ -219,6 +219,7 @@ from .decision_index import (
     serialize_triage_report,
     superseding_triage_report_key,
     triage_report_key,
+    validate_rank_tie_break_input,
 )
 from .dedupe_block import (
     DedupeBlockError,
@@ -833,6 +834,25 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         ranked_pool_ids = survivor_ids if survivor_ids is not None \
             else ()
     ranked_pool_ids = list(ranked_pool_ids)
+    # Dispatch-path guard (item (4), Primary Dec 31, 2026):
+    # cycles 8 and 16 burned their first dispatch on an
+    # over-limit rank_tie_break found only after the manifest
+    # load. Validate the declaration before any store read,
+    # fetch, or Put; never truncate it silently.
+    if rank_tie_break is not None:
+        try:
+            validate_rank_tie_break_input(rank_tie_break)
+        except DecisionIndexError as exc:
+            raise TriageActionsError(
+                exc.reason, exc.detail) from exc
+    elif ranked_pool_ids and not legacy_alias:
+        raise TriageActionsError(
+            "rank_tie_break_required",
+            "rank_tie_break is required with a non-empty "
+            "ranked pool (%d IDs); declare the tie-break used "
+            "inside equal headline merit and redispatch -- "
+            "nothing was read, fetched, or written"
+            % len(ranked_pool_ids))
     if pre_tie_break_ranked_pool_ids is not None:
         pre_tie_break_ranked_pool_ids = list(
             pre_tie_break_ranked_pool_ids)
@@ -1666,6 +1686,16 @@ def main(argv=None):
         already_curated_ids = parse_id_list(
             args.already_curated_ids)
         _validate_audit_sample_size(args.audit_sample_size)
+        # Same dispatch-path guard as run_triage_dispatch, run
+        # before writer/store construction so an over-limit
+        # declaration fails by name even on a dry-run dispatch
+        # that holds no credentials.
+        if args.rank_tie_break:
+            try:
+                validate_rank_tie_break_input(args.rank_tie_break)
+            except DecisionIndexError as exc:
+                raise TriageActionsError(
+                    exc.reason, exc.detail) from exc
         curation_enabled = _curation_writes_enabled_from_env()
         caps = CapCounter()
         if args.store_dir:
