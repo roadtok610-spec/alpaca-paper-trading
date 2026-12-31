@@ -21,6 +21,12 @@ name: Pipeline headline triage (dormant, manual dispatch)
 # writes_not_enabled write-with-variable-off) -- nothing read,
 # fetched, or written. The variable stays unset until Ben's
 # curation go-ahead; dormancy tests pin this wiring.
+# Dedupe-into-ingest (option B): use_dedupe_block=true takes
+# the already_curated bucket from the curation-bound tick's
+# manifest-adjacent dedupe block, pinned to this run_id with
+# an index-generation re-check; missing/incomplete/stale
+# blocks fail loud naming the manual pipeline-dedupe.yml
+# recovery. Default false keeps the hand-carried bucket.
 # Inputs reach the CLI through env, never interpolated into the
 # shell script, so an ID list cannot inject shell.
 "on":
@@ -69,6 +75,11 @@ name: Pipeline headline triage (dormant, manual dispatch)
         required: false
         default: ""
         type: string
+      use_dedupe_block:
+        description: "Take already_curated from the curation-bound tick's dedupe block (pinned run_id, index-generation re-check, fail-loud missing/incomplete; manual pipeline-dedupe.yml is the recovery). Leave already_curated_ids empty when true."
+        required: false
+        default: false
+        type: boolean
       audit_sample_size:
         description: "Headline rejects to sample for the false-negative audit."
         required: false
@@ -137,6 +148,7 @@ jobs:
           TRIAGE_RANK_TIE_BREAK: ${{ inputs.rank_tie_break }}
           TRIAGE_PRIOR_UNDECIDED_IDS: ${{ inputs.prior_undecided_ids }}
           TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
+          TRIAGE_USE_DEDUPE_BLOCK: ${{ inputs.use_dedupe_block }}
           TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
           TRIAGE_MODE: ${{ inputs.mode }}
           TRIAGE_WINDOW_KEY: ${{ inputs.window_key }}
@@ -147,6 +159,8 @@ jobs:
           if [ "$TRIAGE_FORCE_WINDOW" = "true" ]; then FORCE_FLAG="--force-window"; fi
           SUPERSEDE_FLAG=""
           if [ "$TRIAGE_SUPERSEDE_PARTITION" = "true" ]; then SUPERSEDE_FLAG="--supersede-partition"; fi
+          DEDUPE_BLOCK_FLAG=""
+          if [ "$TRIAGE_USE_DEDUPE_BLOCK" = "true" ]; then DEDUPE_BLOCK_FLAG="--use-dedupe-block"; fi
           python3 -m pipeline.ingest.triage_actions \
             --run-id "$TRIAGE_RUN_ID" \
             --date "$TRIAGE_DATE" \
@@ -160,7 +174,7 @@ jobs:
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \
             --window-key "$TRIAGE_WINDOW_KEY" \
-            $FORCE_FLAG $SUPERSEDE_FLAG \
+            $FORCE_FLAG $SUPERSEDE_FLAG $DEDUPE_BLOCK_FLAG \
             --report pipeline-triage-report.json
           cat pipeline-triage-report.json
       - name: Step summary (report readout)
@@ -175,4 +189,8 @@ jobs:
         with:
           name: pipeline-triage-report
           path: pipeline-triage-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
           retention-days: 7

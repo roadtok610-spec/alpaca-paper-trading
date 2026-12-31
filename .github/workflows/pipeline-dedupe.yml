@@ -1,4 +1,4 @@
-name: Pipeline cross-tick dedupe (manual dispatch, read-only)
+name: Pipeline cross-tick dedupe (manual dispatch, read-only, recovery)
 # Pre-triage dedupe dispatch (Primary ruling Dec 25, 2026,
 # #pipeline ts 1798186043.025209; decision-index slice 4
 # read-path switch, Primary slicing ruling #pipeline
@@ -34,6 +34,13 @@ name: Pipeline cross-tick dedupe (manual dispatch, read-only)
 # fails closed read_surface_unavailable with zero
 # reads/writes. Inputs reach the CLI through env, never
 # interpolated into the shell script.
+# Dedupe-into-ingest (option B, Dec 31, 2026): the hourly
+# path now runs inside the ingest workflow on the
+# curation-bound tick and lands a dedupe block triage
+# consumes pinned. This manual dispatch stays as the
+# recovery tool only -- bound tick failed/degraded, missing
+# or stale block, or a prior-tick manifest pinned as the
+# named fallback.
 "on":
   workflow_dispatch:
     inputs:
@@ -108,4 +115,8 @@ jobs:
         with:
           name: pipeline-dedupe-report
           path: pipeline-dedupe-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
           retention-days: 7

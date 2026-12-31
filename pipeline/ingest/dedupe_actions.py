@@ -123,8 +123,21 @@ reads. What still fails loud: the current run's own
 manifest, cap projection, listing malformation, and a
 pending/sampled folder whose own log/manifest cannot be
 read -- those are this tick's inputs, not index entries.
+
+Dedupe-into-ingest (option B, Primary #pipeline
+ts 1798736834.173989): the report also carries
+``enumeration_complete`` (True only when every listing
+proved completeness; incomplete enumeration raises before
+any report exists) and ``index_generation`` -- per lookback
+date the decision-index generation this dispatch read
+(present/absent, generated_at, run_count, object sha256,
+and the basis when no index read was spent) -- so the
+manifest-adjacent dedupe block (dedupe_block.py) can name
+the snapshot and triage can fail loud if a close lands
+between dedupe and triage.
 """
 import argparse
+import hashlib
 import json
 from datetime import date, datetime, timedelta, timezone
 
@@ -736,6 +749,7 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     # disagreement can drop exactly that run's triples.
     triples = []
     index_gaps = []
+    index_generation = []
     decision_runs = []
     for partition in dates:
         objects, pages = _list_all_objects_counted(
@@ -747,6 +761,12 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
         if not folders:
             # Design section 4: no folders listed, no decisions
             # for the date, no index read spent.
+            index_generation.append({
+                "date": partition, "index_present": False,
+                "generated_at": None, "run_count": 0,
+                "index_sha256": None,
+                "basis": "no_curated_folders_listed_"
+                         "no_index_read"})
             date_states.append({
                 "date": partition, "state": "empty",
                 "index_present": False, "indexed_run_ids": [],
@@ -764,6 +784,12 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
             except DecisionIndexError as exc:
                 # Malformed index: gap the whole date loud+
                 # counted, filter from surviving dates only.
+                index_generation.append({
+                    "date": partition, "index_present": True,
+                    "generated_at": None, "run_count": None,
+                    "index_sha256": hashlib.sha256(
+                        bytes(index_body)).hexdigest(),
+                    "basis": "index_malformed_gap"})
                 index_gaps.append({
                     "date": partition, "run_id": None,
                     "reason": exc.reason,
@@ -779,6 +805,20 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
                         "run_id": None, "reason": exc.reason,
                         "detail": exc.detail}]})
                 continue
+        if index is None:
+            index_generation.append({
+                "date": partition, "index_present": False,
+                "generated_at": None, "run_count": 0,
+                "index_sha256": None,
+                "basis": "index_absent_pending_folders"})
+        else:
+            index_generation.append({
+                "date": partition, "index_present": True,
+                "generated_at": index["generated_at"],
+                "run_count": len(index["runs"]),
+                "index_sha256": hashlib.sha256(
+                    bytes(index_body)).hexdigest(),
+                "basis": "index_read"})
         classification = classify_index_date(
             date_str=partition, index=index,
             listed_runs=[{
@@ -952,6 +992,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
         "dispatch_id": str(dispatch_id),
         "manifest_key": manifest_key,
         "lookback_dates": dates,
+        "enumeration_complete": True,
+        "index_generation": index_generation,
         "decision_runs": decision_runs,
         "decision_counts": combined["counts_by_kind"],
         "already_curated_by_kind": already_curated_by_kind,

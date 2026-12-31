@@ -142,6 +142,31 @@ body objects are keyed by article_id, so a force re-scrape
 overwrites the same body key -- the force input is the
 operator attestation for that overwrite, recorded in the
 claim and report.
+
+Dedupe-into-ingest consumption (option B, Primary
+#pipeline ts 1798736834.173989; Data conditions
+ts 1798735626.842979): with ``use_dedupe_block`` the
+already_curated bucket comes from the manifest-adjacent
+dedupe block the curation-bound ingest tick landed
+(dedupe_block.py) instead of a hand-carried ID list --
+submitting both is ``ambiguous_dedupe_source``. The block
+must bind the exact pinned run_id/date/manifest_key/
+window_key (``dedupe_block_run_mismatch``, never a
+re-resolved latest manifest), name
+``enumeration_complete`` true
+(``dedupe_enumeration_incomplete``), foot exactly against
+the manifest IDs (``dedupe_block_footing_mismatch``), and
+its named decision-index generation must still stand --
+each lookback index is re-read and a changed object is
+``dedupe_index_generation_changed``, so a close landing
+between dedupe and triage fails loud. A missing block is
+``dedupe_block_missing`` naming the manual
+pipeline-dedupe.yml recovery (the named fallback: pin the
+prior tick manifest, or this manifest when ingest
+succeeded, dispatch dedupe manually, hand-carry the
+bucket). Index gaps named in the block keep the Dec 30
+tolerant semantics and surface in the report. Without the
+flag the hand-carried bucket path is unchanged.
 """
 import argparse
 import json
@@ -176,6 +201,11 @@ from .decision_index import (
     serialize_triage_report,
     superseding_triage_report_key,
     triage_report_key,
+)
+from .dedupe_block import (
+    DedupeBlockError,
+    load_block,
+    verify_index_generation,
 )
 from .duplicate_guard import (
     DuplicateGuardError,
@@ -759,7 +789,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         kill_switch_guard=None,
                         user_agent_contact=None, window_key=None,
                         force_window=False,
-                        supersede_partition=False):
+                        supersede_partition=False,
+                        use_dedupe_block=False):
     """One headline-triage dispatch; returns the counted report.
 
     Order is deliberate: dormancy check before any store read,
@@ -812,6 +843,18 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "invalid_supersede_partition",
             "supersede_partition must be a bool, got %r"
             % (supersede_partition,))
+    if not isinstance(use_dedupe_block, bool):
+        raise TriageActionsError(
+            "invalid_use_dedupe_block",
+            "use_dedupe_block must be a bool, got %r"
+            % (use_dedupe_block,))
+    if use_dedupe_block and already_curated_ids:
+        raise TriageActionsError(
+            "ambiguous_dedupe_source",
+            "use_dedupe_block is set and already_curated_ids "
+            "were also submitted; the dedupe bucket has "
+            "exactly one source per dispatch -- submit the "
+            "block or the hand-carried list, never both")
     if kill_switch_guard is not None \
             and kill_switch_guard.kill_switch_tripped():
         raise TriageActionsError(
@@ -828,6 +871,54 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "dispatch date %r does not match manifest "
             "started_at %r; curated keys file under the run date"
             % (date_str, started))
+    dedupe_block_summary = None
+    if use_dedupe_block:
+        block_window = window_key_from_run_id(run_id)
+        if block_window is None:
+            started_dt = datetime.strptime(
+                started, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=timezone.utc)
+            block_window = derive_window_key(started_dt)
+        try:
+            block = load_block(
+                store, caps, run_id=run_id, date_str=date_str,
+                manifest_key=manifest_key,
+                window_key=block_window)
+            verify_index_generation(store, caps, block)
+        except DedupeBlockError as exc:
+            raise TriageActionsError(
+                exc.reason, exc.detail) from exc
+        manifest_ids = manifest_record_ids(manifest)
+        block_ids = block["new_ids"] \
+            + block["already_curated_ids"]
+        if sorted(block_ids) != sorted(manifest_ids) \
+                or len(set(block_ids)) != len(block_ids) \
+                or block.get("items_seen") != len(manifest_ids):
+            raise TriageActionsError(
+                "dedupe_block_footing_mismatch",
+                "dedupe block for pinned run %r does not "
+                "foot against the manifest: new_ids + "
+                "already_curated_ids = %d IDs (items_seen "
+                "%r) vs %d manifest records; refusing a "
+                "bucket computed against a different record "
+                "set" % (run_id, len(block_ids),
+                         block.get("items_seen"),
+                         len(manifest_ids)))
+        already_curated_ids = list(block["already_curated_ids"])
+        dedupe_block_summary = {
+            "key": block["_block_key"],
+            "schema": block["schema"],
+            "enumeration_complete":
+                block["enumeration_complete"],
+            "index_gap_count": block.get("index_gap_count"),
+            "index_gaps": block.get("index_gaps", []),
+            "degraded_zero_filtration":
+                block.get("degraded_zero_filtration", False),
+            "index_generation": block["index_generation"],
+            "already_curated_by_kind":
+                block.get("already_curated_by_kind"),
+            "resurfaced_ids": block["resurfaced_ids"],
+        }
     # already_curated_ids is the cross-tick dedupe bucket
     # (dedupe_actions pre-triage report, Primary ruling
     # Dec 25, 2026): records code filtered before headline
@@ -1381,6 +1472,9 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "manifest_key": manifest_key,
         "completeness": completeness,
         "already_curated_ids": list(already_curated_ids),
+        "dedupe_source": ("dedupe_block" if use_dedupe_block
+                          else "hand_carried"),
+        "dedupe_block": dedupe_block_summary,
         "rejects_key": rejects_key,
         "reject_log_lines": len(reject_ids),
         "triage_report_key": report_key,
@@ -1448,6 +1542,15 @@ def main(argv=None):
                         help="Cross-tick dedupe bucket IDs from "
                              "the pre-triage dedupe report "
                              "(comma/whitespace separated).")
+    parser.add_argument(
+        "--use-dedupe-block", action="store_true",
+        help="Take already_curated from the manifest-"
+             "adjacent dedupe block the curation-bound "
+             "ingest tick landed (pinned run_id binding, "
+             "index-generation re-check, fail-loud missing/"
+             "incomplete with manual pipeline-dedupe.yml "
+             "recovery). Mutually exclusive with a non-empty "
+             "--already-curated-ids.")
     parser.add_argument("--audit-sample-size", type=int, default=0)
     parser.add_argument("--mode", choices=("dry-run", "write"),
                         default="dry-run")
@@ -1554,9 +1657,11 @@ def main(argv=None):
                 "USER_AGENT_CONTACT"),
             window_key=args.window_key or None,
             force_window=args.force_window,
-            supersede_partition=args.supersede_partition)
+            supersede_partition=args.supersede_partition,
+            use_dedupe_block=args.use_dedupe_block)
         return emit(report, 0)
-    except (TriageError, TriageActionsError, ScraperError,
+    except (TriageError, TriageActionsError,
+            DedupeBlockError, ScraperError,
             DuplicateGuardError,
             WritePathUnavailable, R2StoreError, R2WriteError,
             CapExceeded, CounterUnavailable) as exc:
