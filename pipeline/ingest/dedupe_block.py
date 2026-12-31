@@ -52,13 +52,20 @@ Persistence: one manifest-adjacent object,
 the gated writer (same two gates as ingest writes: the
 workflow maps the existing R2 secrets into this step only
 when mode=write AND the ingest write-enable variable is
-truthy) after a kill-switch guard read, on the dedupe
-step's own caps ledger (the same ledger shape the manual
-dispatch carries; enumeration itself still runs on the
-list/get-only read interface and never writes). No new
-secret, no variable change, no enablement change: merging
-this enables nothing -- dedupe runs only inside a
-write-mode ingest tick that was already authorized.
+truthy) after a kill-switch guard read. Caps are per-run
+and ingest + dedupe tail are now one run (Data BLOCK on
+PR #411), so the tail's ledger is seeded from the ingest
+report's ``cap_usage`` before enumeration: combined usage
+is what the caps enforce, and the block/report name the
+ingest seed, the dedupe-tail usage, and the combined
+total separately for footing. A bound tick whose ingest
+report carries no usable ``cap_usage`` degrades by name
+rather than running unseeded. Enumeration itself still
+runs on the list/get-only read interface and never
+writes. No new secret, no variable change, no enablement
+change: merging this enables nothing -- dedupe runs only
+inside a write-mode ingest tick that was already
+authorized.
 """
 import argparse
 import hashlib
@@ -66,7 +73,7 @@ import json
 import os
 from datetime import datetime, timezone
 
-from .caps import CapCounter
+from .caps import CapCounter, CapExceeded
 from .decision_index import index_key
 from .duplicate_guard import validate_window_key
 from .writer import StoreObjectAbsent
@@ -163,8 +170,58 @@ def _fallback(bound_minute):
     }
 
 
+CAP_FIELDS = ("class_a_attempts", "put_attempts",
+              "class_b_attempts", "bytes_written")
+
+
+def seed_caps_from_ingest(caps, ingest_report):
+    """Seed the tail ledger with the ingest step's usage.
+
+    Caps are per-run and the dedupe tail now runs inside
+    the ingest run, so enforcement must see ingest +
+    tail combined (Data BLOCK on PR #411: ingest at the
+    Put cap + the block Put would breach combined <=80
+    while two separate ledgers each passed). Returns the
+    seed usage dict. A missing/malformed ``cap_usage``
+    raises ``ingest_cap_usage_unavailable`` -- the tail
+    degrades by name rather than running unseeded.
+    """
+    usage = ingest_report.get("cap_usage") \
+        if isinstance(ingest_report, dict) else None
+    if not isinstance(usage, dict) or any(
+            isinstance(usage.get(field), bool)
+            or not isinstance(usage.get(field), int)
+            or usage.get(field) < 0
+            for field in CAP_FIELDS):
+        raise DedupeBlockError(
+            "ingest_cap_usage_unavailable",
+            "ingest report cap_usage %r is missing or "
+            "malformed; the dedupe tail cannot seed the "
+            "combined per-run caps ledger, so it refuses "
+            "to enumerate or Put unseeded" % (usage,))
+    seed = {field: usage[field] for field in CAP_FIELDS}
+    caps.class_a_attempts += seed["class_a_attempts"]
+    caps.put_attempts += seed["put_attempts"]
+    caps.class_b_attempts += seed["class_b_attempts"]
+    caps.bytes_written += seed["bytes_written"]
+    return seed
+
+
+def _cap_split(caps, seed):
+    """Combined usage with seed/tail named for footing."""
+    combined = caps.usage()
+    return {
+        "cap_usage": combined,
+        "cap_usage_combined": combined,
+        "cap_usage_ingest_seed": seed,
+        "cap_usage_dedupe_tail": {
+            field: combined[field] - (seed or {}).get(field, 0)
+            for field in CAP_FIELDS},
+    }
+
+
 def build_block(dedupe_report, *, ingest_report, bound_minute,
-                generated_at):
+                generated_at, cap_seed=None):
     """The manifest-adjacent block from a dedupe report.
 
     Binding is checked here, before anything is Put: the
@@ -189,6 +246,7 @@ def build_block(dedupe_report, *, ingest_report, bound_minute,
                dedupe_report.get("window_key"),
                run_id, manifest_key, window_key))
     decision_index = dedupe_report.get("decision_index") or {}
+    combined = dedupe_report.get("cap_usage") or {}
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -221,7 +279,16 @@ def build_block(dedupe_report, *, ingest_report, bound_minute,
             dedupe_report.get("already_curated_by_kind"),
         "resurfaced": dedupe_report.get("resurfaced"),
         "decision_counts": dedupe_report.get("decision_counts"),
+        # cap_usage is the combined ingest+tail ledger (the
+        # tail counter was seeded from the ingest report
+        # before enumeration); seed and tail named apart.
         "cap_usage": dedupe_report.get("cap_usage"),
+        "cap_usage_combined": dedupe_report.get("cap_usage"),
+        "cap_usage_ingest_seed": cap_seed,
+        "cap_usage_dedupe_tail": {
+            field: combined.get(field, 0)
+            - (cap_seed or {}).get(field, 0)
+            for field in CAP_FIELDS},
     }
 
 
@@ -287,6 +354,33 @@ def validate_block(payload, *, run_id, date_str, manifest_key,
                 "dedupe_block_malformed",
                 "dedupe block for run %r has no %s list; %s"
                 % (run_id, field, RECOVERY))
+    # Generation coverage (Data BLOCK on PR #411): the
+    # entries must name exactly the 4-date lookback for the
+    # pinned date, or a truncated list would pass triage
+    # with the omitted date's close-check silently skipped.
+    from .dedupe_actions import lookback_dates
+    try:
+        expected_dates = lookback_dates(date_str)
+    except Exception as exc:
+        raise DedupeBlockError(
+            "dedupe_block_malformed",
+            "pinned date %r names no lookback window (%s); %s"
+            % (date_str, exc, RECOVERY))
+    generation_dates = [
+        entry.get("date") if isinstance(entry, dict) else None
+        for entry in payload["index_generation"]]
+    if generation_dates != expected_dates \
+            or payload.get("lookback_dates") != expected_dates:
+        raise DedupeBlockError(
+            "dedupe_block_malformed",
+            "dedupe block for run %r index_generation dates "
+            "%r / lookback_dates %r do not cover exactly the "
+            "4-date lookback %r for pinned date %r; an "
+            "omitted date's close-check must never be "
+            "skipped silently; %s"
+            % (run_id, generation_dates,
+               payload.get("lookback_dates"), expected_dates,
+               date_str, RECOVERY))
     return payload
 
 
@@ -384,7 +478,8 @@ def _base_report(ingest_report, bound_minute):
     return report
 
 
-def degraded_report(ingest_report, bound_minute, reason, detail):
+def degraded_report(ingest_report, bound_minute, reason, detail,
+                    caps=None, cap_seed=None):
     """Success-with-degraded-flag shape: ingest stands, the
     dedupe tail is named degraded, no block landed."""
     report = _base_report(ingest_report, bound_minute)
@@ -395,6 +490,8 @@ def degraded_report(ingest_report, bound_minute, reason, detail):
         "detail": detail,
         "recovery": RECOVERY,
     })
+    if caps is not None:
+        report.update(_cap_split(caps, cap_seed))
     return report
 
 
@@ -435,7 +532,12 @@ def run_dedupe_into_ingest(ingest_report, *, read_store=None,
     window_key = ingest_report["window_key"]
     date_str = str(ingest_report.get("started_at") or "")[:10]
     caps = caps if caps is not None else CapCounter()
+    cap_seed = None
     try:
+        # Seed before enumeration: caps are per-run and this
+        # tail is part of the ingest run, so the combined
+        # ledger is what enforcement sees (Data BLOCK #411).
+        cap_seed = seed_caps_from_ingest(caps, ingest_report)
         dedupe_report = run_dedupe_dispatch(
             read_store, run_id=run_id, date_str=date_str,
             caps=caps, window_key=window_key,
@@ -445,7 +547,7 @@ def run_dedupe_into_ingest(ingest_report, *, read_store=None,
         block = build_block(
             dedupe_report, ingest_report=ingest_report,
             bound_minute=bound_minute,
-            generated_at=generated_at)
+            generated_at=generated_at, cap_seed=cap_seed)
         if kill_switch_guard.kill_switch_tripped():
             return degraded_report(
                 ingest_report, bound_minute,
@@ -453,7 +555,7 @@ def run_dedupe_into_ingest(ingest_report, *, read_store=None,
                 "kill-switch flag tripped or unreadable; "
                 "dedupe computed but the block Put was "
                 "refused, ingest outcome stands, no block "
-                "landed")
+                "landed", caps=caps, cap_seed=cap_seed)
         key = dedupe_block_key(date_str, run_id)
         body = json.dumps(block, indent=2,
                           sort_keys=True).encode("utf-8")
@@ -463,12 +565,16 @@ def run_dedupe_into_ingest(ingest_report, *, read_store=None,
         # any enumeration/binding/guard/Put failure is the
         # named degraded shape, and triage fails loud on
         # the missing block with the manual recovery.
+        reason = getattr(exc, "reason", None) or (
+            "combined_caps_exceeded"
+            if isinstance(exc, CapExceeded)
+            else type(exc).__name__)
         return degraded_report(
-            ingest_report, bound_minute,
-            getattr(exc, "reason", type(exc).__name__),
+            ingest_report, bound_minute, reason,
             "%s; ingest outcome stands, no dedupe block "
             "landed for pinned run %r"
-            % (getattr(exc, "detail", None) or exc, run_id))
+            % (getattr(exc, "detail", None) or exc, run_id),
+            caps=caps, cap_seed=cap_seed)
     report = _base_report(ingest_report, bound_minute)
     report.update({
         "outcome": "success",
@@ -492,9 +598,9 @@ def run_dedupe_into_ingest(ingest_report, *, read_store=None,
         "already_curated_by_kind":
             block["already_curated_by_kind"],
         "resurfaced": block["resurfaced"],
-        "cap_usage": caps.usage(),
         "writes_attempted": writer.writes_attempted,
     })
+    report.update(_cap_split(caps, cap_seed))
     return report
 
 

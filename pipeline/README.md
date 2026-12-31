@@ -1167,8 +1167,16 @@ to dormant.
   manifest (prior tick manifest when the bound tick itself
   failed) feeding the hand-carried bucket, which stays
   supported. The block Put is one gated write after a
-  kill-switch read on the dedupe step's own caps ledger;
-  enumeration stays list/get-only. No enablement change.
+  kill-switch read; caps are per-run and the tail is part
+  of the ingest run, so its ledger is seeded from the
+  ingest report's `cap_usage` before enumeration and the
+  block/report name ingest seed, dedupe-tail usage, and
+  combined total apart (a bound tick with no usable
+  ingest `cap_usage` degrades by name, never unseeded;
+  triage also validates `index_generation` covers exactly
+  the 4-date lookback, so no date's close-check is
+  skipped silently); enumeration stays list/get-only.
+  No enablement change.
 - `triage_actions.py` + `.github/workflows/pipeline-triage.yml`
   — Actions wiring for headline triage (design record §8):
   Data dispatches `run_id` + reject/ranked-pool/below-pool ID

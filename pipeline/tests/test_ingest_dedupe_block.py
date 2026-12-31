@@ -174,6 +174,10 @@ def ingest_report(**overrides):
         "started_at": "2026-12-25T11:31:02Z",
         "window_key": "20261225T1130Z",
         "manifest_key": mkey("2026-12-25", "run-now"),
+        "cap_usage": {"class_a_attempts": 10,
+                      "put_attempts": 5,
+                      "class_b_attempts": 20,
+                      "bytes_written": 1234},
     }
     report.update(overrides)
     return report
@@ -278,6 +282,25 @@ class IngestTailTests(unittest.TestCase):
         self.assertFalse(empty["index_present"])
         self.assertEqual(empty["run_count"], 0)
         self.assertIn("no_curated_folders", empty["basis"])
+        # Combined caps ledger: seeded from the ingest
+        # report, seed/tail/combined named apart (Data
+        # BLOCK on PR #411).
+        seed = {"class_a_attempts": 10, "put_attempts": 5,
+                "class_b_attempts": 20, "bytes_written": 1234}
+        self.assertEqual(block["cap_usage_ingest_seed"], seed)
+        self.assertEqual(report["cap_usage_ingest_seed"], seed)
+        for field, value in seed.items():
+            self.assertEqual(
+                block["cap_usage_combined"][field],
+                value + block["cap_usage_dedupe_tail"][field])
+            self.assertEqual(
+                report["cap_usage_combined"][field],
+                value + report["cap_usage_dedupe_tail"][field])
+        # Report combined includes the block Put itself.
+        self.assertEqual(
+            report["cap_usage_dedupe_tail"]["put_attempts"], 1)
+        self.assertEqual(report["cap_usage"],
+                         report["cap_usage_combined"])
 
     def test_dedupe_failure_degraded_no_block(self):
         report, writer = self.run_tail(objects={})
@@ -297,6 +320,34 @@ class IngestTailTests(unittest.TestCase):
         report, writer = self.run_tail(guard=Guard(tripped=True))
         self.assertEqual(report["outcome"], "degraded")
         self.assertEqual(report["reason"], "kill_switch_tripped")
+        self.assertEqual(writer.puts, [])
+
+    def test_near_cap_ingest_tail_degrades_no_block(self):
+        # Ingest already at the Put cap: the block Put
+        # would breach combined <=80, so the tail degrades
+        # by name, lands no block, ingest stands.
+        report, writer = self.run_tail(report=ingest_report(
+            cap_usage={"class_a_attempts": 80,
+                       "put_attempts": 80,
+                       "class_b_attempts": 20,
+                       "bytes_written": 1234}))
+        self.assertEqual(report["outcome"], "degraded")
+        self.assertEqual(report["reason"],
+                         "combined_caps_exceeded")
+        self.assertEqual(writer.puts, [])
+        self.assertEqual(
+            report["cap_usage_combined"]["put_attempts"], 80)
+        self.assertEqual(
+            report["cap_usage_dedupe_tail"]["put_attempts"], 0)
+        self.assertEqual(
+            report["cap_usage_ingest_seed"]["put_attempts"], 80)
+
+    def test_missing_ingest_cap_usage_degrades_unseeded(self):
+        report, writer = self.run_tail(
+            report=ingest_report(cap_usage=None))
+        self.assertEqual(report["outcome"], "degraded")
+        self.assertEqual(report["reason"],
+                         "ingest_cap_usage_unavailable")
         self.assertEqual(writer.puts, [])
 
     def test_cli_skip_and_missing_credentials_exit_zero(self):
@@ -343,6 +394,8 @@ def triage_block(**overrides):
         "resurfaced_ids": [],
         "already_curated_by_kind": {
             "headline_reject": 1, "brief": 0, "body_reject": 0},
+        "lookback_dates": ["2026-12-21", "2026-12-22",
+                           "2026-12-23", "2026-12-24"],
         "index_generation": [
             {"date": "2026-12-21", "index_present": False,
              "generated_at": None, "run_count": 0,
@@ -497,6 +550,18 @@ class TriageConsumptionTests(unittest.TestCase):
             self.dispatch(self.seed(block, index_body))
         self.assertEqual(ctx.exception.reason,
                          "dedupe_block_footing_mismatch")
+
+    def test_truncated_index_generation_fails_loud(self):
+        # Omitting a lookback date must not skip that
+        # date's close-check silently (Data BLOCK #411).
+        block, index_body = triage_block()
+        block["index_generation"] = \
+            block["index_generation"][:3]
+        with self.assertRaises(TriageActionsError) as ctx:
+            self.dispatch(self.seed(block, index_body))
+        self.assertEqual(ctx.exception.reason,
+                         "dedupe_block_malformed")
+        self.assertIn("2026-12-24", ctx.exception.detail)
 
     def test_both_sources_refused(self):
         block, index_body = triage_block()
