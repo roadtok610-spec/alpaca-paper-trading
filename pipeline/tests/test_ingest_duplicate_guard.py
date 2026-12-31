@@ -306,8 +306,11 @@ class IngestWiringTestCase(unittest.TestCase):
         r2 = FakeR2Transport([
             (404, {}, b"<Error><Code>NoSuchKey</Code></Error>"),
             (200, {}, list_xml()),
-            (200, {}, b""), (200, {}, b""),
-            (200, {}, b""), (200, {}, b""),
+            (200, {}, b""),
+            # Prior-manifest delta read: today + yesterday
+            # listings, both empty (manifest_delta.py).
+            (200, {}, list_xml()), (200, {}, list_xml()),
+            (200, {}, b""), (200, {}, b""), (200, {}, b""),
         ])
         report, feed = self.run_write(r2)
         self.assertEqual(report["outcome"], "success", report)
@@ -315,11 +318,15 @@ class IngestWiringTestCase(unittest.TestCase):
         self.assertEqual(report["duplicate_guard"]["status"],
                          "claimed")
         self.assertEqual(report["manifest"]["window_key"], WINDOW)
-        # Kill-switch GET, claim listing GET, then claim + raw +
-        # normalized + manifest Puts.
+        # Kill-switch GET, claim listing GET, claim Put,
+        # prior-manifest listing GETs, then raw + normalized +
+        # manifest Puts.
         self.assertEqual(r2.methods,
-                         ["GET", "GET", "PUT", "PUT", "PUT",
-                          "PUT"])
+                         ["GET", "GET", "PUT", "GET", "GET",
+                          "PUT", "PUT", "PUT"])
+        self.assertEqual(
+            report["manifest"]["prior_manifest"]["status"],
+            "no_prior_manifest")
         self.assertIn("claims/ingest/%s/" % WINDOW,
                       r2.calls[2]["url"])
         self.assertEqual(report["writes_attempted"], 4)
@@ -367,8 +374,11 @@ class IngestWiringTestCase(unittest.TestCase):
         r2 = FakeR2Transport([
             (404, {}, b"<Error><Code>NoSuchKey</Code></Error>"),
             (200, {}, list_xml()),
-            (200, {}, b""), (200, {}, b""),
-            (200, {}, b""), (200, {}, b""),
+            (200, {}, b""),
+            # Prior-manifest delta read: today + yesterday
+            # listings, both empty (manifest_delta.py).
+            (200, {}, list_xml()), (200, {}, list_xml()),
+            (200, {}, b""), (200, {}, b""), (200, {}, b""),
         ])
         report, feed = self.run_write(
             r2, window_key="20261226T1945Z", force_window=True)

@@ -90,6 +90,16 @@ manifest -- so a writes flip can never store an unaccepted
 source because an operator missed a registry note. If every
 enabled source is unaccepted, write mode refuses outright
 (storage_not_accepted) before any fetch or claim.
+
+Degraded-source delta (manifest_delta.py; Data ruling Dec 31,
+2026): the manifest stores per-source records_contributed for
+all sources plus degraded_sources entries with
+delta_vs_last_successful against the most recent prior tick
+where the source was not throttled/failed, the comparator
+carried forward through consecutive throttles so one
+prior-manifest read at ingest start suffices. A failed prior
+read degrades to explicit named nulls, never 0 and never a
+failed tick.
 """
 import json
 import os
@@ -169,6 +179,11 @@ from .duplicate_guard import (
     check_and_claim,
     derive_window_key,
     validate_window_key,
+)
+from .manifest_delta import (
+    degraded_sources as build_degraded_sources,
+    fetch_prior_manifest,
+    source_records as build_source_records,
 )
 from .writer import (
     R2WriteError,
@@ -501,6 +516,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     objects = []
     manifest = None
     manifest_key_value = None
+    prior_manifest = None
+    prior_manifest_block = {
+        "status": "not_read_run_failed_before_prior_read",
+        "manifest_key": None, "run_id": None}
+    degraded_entries = []
     outcome = "success"
     reason = None
     writer = None
@@ -658,6 +678,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # or Put: write mode lists claims/<window>/ and lands
         # its claim stub; a duplicate/crashed claim fails loud
         # here with zero fetches and zero further writes.
+        prior_store = None
         if mode == "write" and writes_enabled:
             store_for_claims = claim_store
             if store_for_claims is None:
@@ -665,6 +686,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     mode, writes_enabled, caps=caps,
                     environ=environ, transport=r2_transport,
                     clock=r2_clock)
+            prior_store = store_for_claims
             duplicate_guard = check_and_claim(
                 store_for_claims, writer, caps,
                 workflow="ingest", window_key=window_key,
@@ -677,6 +699,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         elif claim_store is not None:
             # Dry-run with a readable store (local/tests):
             # report an existing claim, write no claim.
+            prior_store = claim_store
             duplicate_guard = check_and_claim(
                 claim_store, writer, caps, workflow="ingest",
                 window_key=window_key, run_id=run_id,
@@ -694,6 +717,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 "existing_claim_keys": [],
                 "superseded_claim_keys": [],
             }
+        # Prior manifest for the degraded-source delta
+        # (manifest_delta.py): one read at ingest start, after
+        # the claim so a duplicate dispatch fails before
+        # spending it. Never fails the tick -- a failed read
+        # degrades delta fields to explicit named nulls.
+        prior_manifest, prior_manifest_block = \
+            fetch_prior_manifest(
+                prior_store, caps, now=now,
+                current_manifest_key=manifest_key(
+                    compact, run_id))
         prior_by_id = {}
         all_raw = []
         all_normalized = []
@@ -1525,6 +1558,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # writer.put then reserves exactly the projected amounts, so
         # manifest cap_usage == final report cap_usage. A cap refusal
         # at put still fails closed with nothing recorded.
+        degraded_entries = build_degraded_sources(
+            sources_report, prior_manifest,
+            prior_manifest_block["status"])
         base_usage = caps.usage()
         manifest_size = 0
         for _attempt in range(10):
@@ -1558,7 +1594,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 window_key=window_key,
                 duplicate_guard=duplicate_guard,
                 storage_excluded_sources=list(
-                    storage_excluded_sources))
+                    storage_excluded_sources),
+                source_records=build_source_records(
+                    sources_report),
+                degraded_sources=degraded_entries,
+                prior_manifest=prior_manifest_block)
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
             if len(body) == manifest_size:
                 break
@@ -1618,6 +1658,12 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         failures.append({"reason": exc.reason,
                          "detail": str(exc)})
 
+    if not degraded_entries and sources_report:
+        # Tick failed before a manifest landed (e.g. all-fail):
+        # the report still names the degraded delta.
+        degraded_entries = build_degraded_sources(
+            sources_report, prior_manifest,
+            prior_manifest_block["status"])
     seen_set, fresh_new = build_tick_state(
         sources_report, tick_ts=started_at,
         prior_report=prior_report,
@@ -1648,6 +1694,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "storage_excluded_sources": list(
             storage_excluded_sources),
         "storage_excluded_count": len(storage_excluded_sources),
+        "source_records": build_source_records(sources_report),
+        "degraded_sources": degraded_entries,
+        "prior_manifest": prior_manifest_block,
         "sources": sources_report,
         "objects": objects,
         "manifest_key": manifest_key_value,
