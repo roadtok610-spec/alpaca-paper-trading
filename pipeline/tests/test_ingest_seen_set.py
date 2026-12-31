@@ -241,6 +241,74 @@ class BuildTickStateTests(unittest.TestCase):
                       info["null_reason"])
         self.assertEqual(info["first_seen"], 1)
 
+    def test_unseeded_q30_source_first_seen_null_not_all_new(self):
+        # Measured 2026-12-30: a failed tick makes the next tick
+        # the prior_missing seed tick; a q30 source not due on
+        # the seed tick has no carried entries and no
+        # last_successful_fetch_ts, so its next due tick read
+        # its whole window as first_seen (20/20, 15/15, 25/25,
+        # 28/30 live). It must read null named, seed that tick,
+        # and compute normally from the tick after.
+        seed = _report([
+            _source("alpaca-news", ["a1"]),
+            _source("oilprice-main", [],
+                    outcome="not_due_tick_phase",
+                    skipped_cadence=True,
+                    cadence_skip_reason="not_due_tick_phase")])
+        seen, fresh = build_tick_state(
+            [_source("alpaca-news", ["a1", "a2"]),
+             _source("oilprice-main", ["o1", "o2", "o3"])],
+            tick_ts=TICK, prior_report=seed)
+        info = fresh["per_source"]["oilprice-main"]
+        self.assertIsNone(info["first_seen"])
+        self.assertIsNone(info["new_vs_previous"])
+        self.assertTrue(info["null_reason"].startswith(
+            "seen_set_unseeded_for_source:"))
+        self.assertIn("not_due_tick_phase", info["null_reason"])
+        # Headline first_seen counts only the seeded source,
+        # and duplicate evidence excludes the unseeded one.
+        self.assertEqual(fresh["first_seen"], 1)
+        self.assertEqual(fresh["first_seen_computable_sources"], 1)
+        self.assertEqual(fresh["first_seen_null_sources"], 1)
+        self.assertEqual(
+            fresh["duplicates_vs_seen"]["denominator"], 2)
+        # That tick seeded oilprice: the next due tick diffs
+        # against real coverage.
+        current = _report(
+            [_source("alpaca-news", ["a1", "a2"]),
+             _source("oilprice-main", ["o1", "o2", "o3"])],
+            tick=TICK, run_id=101, prior=seed)
+        _, fresh = build_tick_state(
+            [_source("alpaca-news", ["a2"]),
+             _source("oilprice-main", ["o2", "o3", "o4"])],
+            tick_ts="2026-12-28T18:30:00Z", prior_report=current)
+        info = fresh["per_source"]["oilprice-main"]
+        self.assertEqual(info["first_seen"], 1)
+        self.assertEqual(info["new_vs_previous"], 1)
+        self.assertIsNone(info["null_reason"])
+        self.assertEqual(seen["size"], 5)
+
+    def test_unseeded_throttled_source_first_seen_null(self):
+        # Same seed-tick loss via throttling (Google read
+        # first_seen 100/100 live after 429s on/after the seed
+        # tick): null named, never the whole window.
+        seed = _report([
+            _source("alpaca-news", ["a1"]),
+            _source("google-news-earnings", [],
+                    outcome="http_429", throttled_skip=True,
+                    throttle_reason="http_429")])
+        _, fresh = build_tick_state(
+            [_source("alpaca-news", ["a1"]),
+             _source("google-news-earnings", ["g1", "g2"])],
+            tick_ts=TICK, prior_report=seed)
+        info = fresh["per_source"]["google-news-earnings"]
+        self.assertIsNone(info["first_seen"])
+        self.assertEqual(
+            info["null_reason"],
+            "seen_set_unseeded_for_source:throttled:http_429")
+        self.assertEqual(fresh["first_seen"], 0)
+        self.assertEqual(fresh["first_seen_computable_sources"], 1)
+
     def test_zero_computable_prior_ok_nulls_not_zero(self):
         # Data/QA #348 nit 1: all-throttled tick against a valid
         # prior is prior-ok with zero computable sources; both

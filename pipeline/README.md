@@ -1138,7 +1138,17 @@ terms reading).
   identity is verified against the API run, and any missing /
   partial / failed / write-mode prior renders
   new_vs_previous_tick=null with prior_missing and its named
-  reason, never all-new; a prior-ok tick with zero computable
+  reason, never all-new; a source not fetched on that seed
+  tick (cadence-skipped q30, throttled) is unseeded -- neither
+  carried entries nor last_successful_fetch_ts -- so its first
+  fetched tick after the seed renders first_seen=null named
+  `seen_set_unseeded_for_source:...`, never its whole window
+  as all-new (measured Dec 30, 2026 after the 23:15 UTC
+  http_404 tick: q30 sources read 20/20, 15/15, 25/25, 28/30
+  and Google 100/100 before this guard), seeds that tick, and
+  computes normally after, with duplicate evidence excluding
+  the unseeded source from its denominator; a prior-ok tick
+  with zero computable
   sources (e.g. all throttled) renders both counts null named
   no-computable-sources, never a false 0, and partial
   new/first_seen totals carry a partial qualifier; the
