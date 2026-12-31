@@ -42,6 +42,24 @@ still fails the whole run closed before any fetch
 auth rejection raises before any write, so a write dispatch
 never lands a partial-source manifest as if it were complete.
 
+Per-source failure isolation (Ben Dec 30, 2026, via Data
+#pipeline ts 1798697041.816579, after the 22:15 MST tick aborted
+whole-tick on one source's feed_parse_error before later sources
+fetched, with no source named in failures[]): a non-throttled
+fetch failure or a feed parse failure is isolated to its source
+-- a counted source_failed entry, the source id named in
+top-level failures[] and in failed_sources (report and manifest)
+-- and the tick continues with surviving sources, outcome success
+when at least one enabled source fetched successfully. It is
+never silent, and it is not forgiveness of a dead feed: the named
+failure rides every tick until the feed recovers. If no enabled
+source fetched successfully the tick still fails closed before
+any batch or manifest (all-fail), preserving the single-source
+broken-feed behaviour. The auth containment/fail-closed rules
+above are unchanged, as is throttled_skip; config-shaped failures
+(unknown_source_kind, missing credentials/contact, kill switch,
+caps, runtime guard) still fail the whole run.
+
 Bounded pagination (pagination.py; Primary ruling #pipeline
 ts 1798513727.664059): EDGAR (start offset) and Alpaca News
 (next_page_token) fetch extra pages newest-first until coverage
@@ -54,7 +72,8 @@ page. Failure semantics are the single-page contract applied to
 the whole page sequence: auth on any page is the contained
 auth_failed outcome above, a mid-pagination throttle is
 throttled_skip with partial pages discarded, a later-page parse
-failure fails the run. The page token is in-memory only and is
+failure is the isolated source_failed outcome above (partial
+pages discarded, never a complete fetch). The page token is in-memory only and is
 redacted from failure details. Merging enables no source, no
 cadence, and no write; Phase 4 stays Ben-gated.
 
@@ -170,10 +189,15 @@ AUTH_FAILURE_REASONS = ("http_401", "http_403")
 class _RunFailed(Exception):
     """The run failed; .reason names the failure for the report."""
 
-    def __init__(self, reason, detail=None):
+    def __init__(self, reason, detail=None,
+                 already_recorded=False):
         super().__init__(reason)
         self.reason = reason
         self.detail = detail
+        # True when failures[] already carries the named
+        # per-source entries (all-fail isolation), so the report
+        # handler must not append a duplicate summary failure.
+        self.already_recorded = already_recorded
 
 
 def _require_aware(moment, label):
@@ -467,6 +491,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     sources_report = []
     throttled_sources = []
     auth_failed_sources = []
+    failed_sources = []
+    isolated_failures = []
     storage_excluded_sources = []
     auth_failure_reason = None
     failures = []
@@ -1007,35 +1033,50 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             skip_source = True
                             break
                         if exc.reason not in THROTTLED_REASONS:
-                            if entry["id"] in \
-                                    cadence_plan_by_source:
-                                failed_entry = {
-                                    "source": entry["id"],
-                                    "family": entry["family"],
-                                    "feed_url": url,
-                                    "fetched_at": fetched_at,
-                                    "items_seen": 0,
-                                    "records": 0,
-                                    "duplicates": 0,
-                                    "failures": [{
-                                        "reason": exc.reason,
-                                        "detail": detail}],
-                                    "attempt_outcome": exc.reason,
-                                    "record_ids": [],
-                                    "content_hashes": [],
-                                }
-                                if tracker is not None:
-                                    failed_entry["pagination"] = \
-                                        tracker.block(
-                                            stop_reason=(
-                                                "auth_failed"
-                                                if exc.reason in
-                                                AUTH_FAILURE_REASONS
-                                                else "fetch_failed"),
-                                            fetch_seconds=
-                                            fetch_seconds)
-                                _append_source(failed_entry)
-                            raise
+                            if (entry["family"] in
+                                    ("alpaca-news", "finnhub")
+                                    and exc.reason
+                                    in AUTH_FAILURE_REASONS
+                                    and mode == "write"):
+                                # Unchanged deliberate rule
+                                # (module docstring): a write
+                                # dispatch never lands a
+                                # partial-source manifest on
+                                # rejected credentials.
+                                raise
+                            # Per-source isolation (module
+                            # docstring): counted, named, tick
+                            # continues; partial pages discarded.
+                            failure = {"source": entry["id"],
+                                       "reason": exc.reason,
+                                       "detail": detail}
+                            failures.append(failure)
+                            failed_sources.append(entry["id"])
+                            isolated_failures.append(failure)
+                            failed_entry = {
+                                "source": entry["id"],
+                                "family": entry["family"],
+                                "feed_url": url,
+                                "fetched_at": fetched_at,
+                                "items_seen": 0,
+                                "records": 0,
+                                "duplicates": 0,
+                                "failures": [failure],
+                                "source_failed": True,
+                                "failure_reason": exc.reason,
+                                "attempt_outcome": exc.reason,
+                                "record_ids": [],
+                                "content_hashes": [],
+                            }
+                            if tracker is not None:
+                                failed_entry["pagination"] = \
+                                    tracker.block(
+                                        stop_reason="fetch_failed",
+                                        fetch_seconds=
+                                        fetch_seconds)
+                            _append_source(failed_entry)
+                            skip_source = True
+                            break
                         # Throttled host, healthy pipeline:
                         # counted non-failure, other sources
                         # continue. The cadence attempt above
@@ -1170,36 +1211,46 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             _record_attempt(entry, now,
                                             "feed_parse_error")
                             attempt_recorded = True
-                        if entry["id"] in cadence_plan_by_source:
-                            parse_entry = {
-                                "source": entry["id"],
-                                "family": entry["family"],
-                                "feed_url": url,
-                                "fetched_at": fetched_at,
-                                "items_seen": 0,
-                                "records": 0,
-                                "duplicates": 0,
-                                "failures": [{
-                                    "reason": "feed_parse_error",
-                                    "detail": str(exc)}],
-                                "attempt_outcome":
+                        # Per-source isolation (module docstring):
+                        # the Dec 30 22:15 shape -- an HTML error
+                        # page where a feed was expected -- is
+                        # counted and named for this source only;
+                        # partial pages discarded, tick continues.
+                        failure = {"source": entry["id"],
+                                   "reason": "feed_parse_error",
+                                   "detail": str(exc)}
+                        failures.append(failure)
+                        failed_sources.append(entry["id"])
+                        isolated_failures.append(failure)
+                        parse_entry = {
+                            "source": entry["id"],
+                            "family": entry["family"],
+                            "feed_url": url,
+                            "fetched_at": fetched_at,
+                            "items_seen": 0,
+                            "records": 0,
+                            "duplicates": 0,
+                            "failures": [failure],
+                            "source_failed": True,
+                            "failure_reason": "feed_parse_error",
+                            "attempt_outcome":
+                                "feed_parse_error",
+                            "record_ids": [],
+                            "content_hashes": [],
+                        }
+                        if tracker is not None:
+                            parse_entry["pagination"] = \
+                                tracker.block(
+                                    stop_reason=
                                     "feed_parse_error",
-                                "record_ids": [],
-                                "content_hashes": [],
-                            }
-                            if tracker is not None:
-                                parse_entry["pagination"] = \
-                                    tracker.block(
-                                        stop_reason=
-                                        "feed_parse_error",
-                                        fetch_seconds=(
-                                            time.monotonic()
-                                            - fetch_started_monotonic
-                                            if fetch_started_monotonic
-                                            is not None else None))
-                            _append_source(parse_entry)
-                        raise _RunFailed("feed_parse_error",
-                                         str(exc))
+                                    fetch_seconds=(
+                                        time.monotonic()
+                                        - fetch_started_monotonic
+                                        if fetch_started_monotonic
+                                        is not None else None))
+                        _append_source(parse_entry)
+                        skip_source = True
+                        break
                     if tracker is None:
                         next_page_token_present = \
                             parsed.next_page_token_present
@@ -1415,6 +1466,23 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     _record_attempt(entry, now,
                                    "outcome_unknown")
                 raise
+        if isolated_failures and not any(
+                src.get("attempt_outcome") in
+                ("success", "not_modified")
+                for src in sources_report):
+            # All-fail: no enabled source fetched successfully
+            # (cadence/storage skips and throttles are not
+            # successes), so fail closed before any batch or
+            # manifest -- a zero-record manifest must never read
+            # as coverage. Reason is the first isolated failure;
+            # every culprit is named in failures[]/failed_sources.
+            first = isolated_failures[0]
+            raise _RunFailed(
+                first["reason"],
+                "all fetched sources failed (%s); first: %s: %s"
+                % (", ".join(failed_sources), first["source"],
+                   first["detail"]),
+                already_recorded=True)
         guard.check()
         for layer, recs in (("raw", all_raw),
                             ("normalized", all_normalized)):
@@ -1485,6 +1553,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                else None),
                 throttled_sources=list(throttled_sources),
                 auth_failed_sources=list(auth_failed_sources),
+                failed_sources=list(failed_sources),
                 window_key=window_key,
                 duplicate_guard=duplicate_guard,
                 storage_excluded_sources=list(
@@ -1509,7 +1578,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     except _RunFailed as exc:
         outcome = "failed"
         reason = exc.reason
-        failures.append({"reason": exc.reason, "detail": exc.detail})
+        if not exc.already_recorded:
+            failures.append({"reason": exc.reason,
+                             "detail": exc.detail})
     except FetchError as exc:
         # Preserve the specific reason (http_404, transport_error,
         # ...): collapsing to fetch_failed hid the Dec 23 throttle
@@ -1572,6 +1643,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                        for src in sources_report),
         "throttled_sources": throttled_sources,
         "auth_failed_sources": auth_failed_sources,
+        "failed_sources": failed_sources,
         "storage_excluded_sources": list(
             storage_excluded_sources),
         "storage_excluded_count": len(storage_excluded_sources),

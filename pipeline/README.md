@@ -177,11 +177,23 @@ terms reading).
   Report and manifest carry `throttled_sources` so throttle rate
   per source/host stays measurable; a tick where every fetched
   source throttled reports `records=0`, `reason="throttled"`,
-  never a bare success. Genuine failures (non-throttle HTTP with
-  its reason preserved, parse, write, caps) still fail the run.
-  No streak escalation yet — no durable cross-run state exists
-  while R2 writes are dormant; the Phase 3 runbook owns the
-  threshold proposal.
+  never a bare success. No streak escalation yet — no durable
+  cross-run state exists while R2 writes are dormant; the Phase 3
+  runbook owns the threshold proposal.
+- Per-source failure isolation (Ben Dec 30, 2026, via Data
+  #pipeline ts 1798697041.816579, after the 22:15 MST tick
+  aborted whole-tick on one source's `feed_parse_error` with no
+  source named in `failures[]`): a non-throttled fetch failure or
+  a feed parse failure is isolated to its source — counted
+  `source_failed` entry with `failure_reason`, the source id
+  named in top-level `failures[]` and in `failed_sources`
+  (report and manifest), partial pages discarded — and the tick
+  continues with surviving sources, outcome success when at
+  least one enabled source fetched successfully. If none did,
+  the tick fails closed before any batch or manifest (all-fail).
+  Auth containment/fail-closed and config-shaped failures
+  (kill switch, caps, missing credentials/contact,
+  `unknown_source_kind`) are unchanged.
 - `fetcher.py` — HTTPS GET with conditional requests (ETag /
   If-Modified-Since), per-host concurrency cap, bounded retries,
   explicit timeout. The only network access in ingest.

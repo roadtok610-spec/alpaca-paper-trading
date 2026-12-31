@@ -504,30 +504,47 @@ class AlpacaNewsAuthFailureTestCase(unittest.TestCase):
         self.assertEqual(report["auth_failed_sources"],
                          ["alpaca-news"])
 
-    def test_non_auth_http_error_still_aborts(self):
+    def test_non_auth_http_error_isolated_not_auth_contained(self):
+        # Superseded Dec 30, 2026 (Ben via Data #pipeline ts
+        # 1798697041.816579): a non-auth fetch failure is now the
+        # general per-source isolation outcome -- counted, named
+        # in failed_sources, healthy sources proceed -- not a
+        # whole-tick abort. It is still not auth containment:
+        # auth_failed_sources stays empty and the entry is
+        # source_failed, never auth_failed.
         transport = _StatusTransport(alpaca_status=404)
         report = run_ingest(
             registry=_alpaca_plus_google_registry(),
             transport=transport, sleep=lambda _s: None,
             environ=dict(_CREDS))
-        self.assertEqual(report["outcome"], "failed")
-        self.assertEqual(report["reason"], "http_404")
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["failed_sources"], ["alpaca-news"])
         self.assertEqual(report["auth_failed_sources"], [])
-        self.assertNotIn(
-            "alpaca-news",
-            [s["source"] for s in report["sources"]])
+        by_id = {s["source"]: s for s in report["sources"]}
+        self.assertTrue(by_id["alpaca-news"]["source_failed"])
+        self.assertEqual(by_id["alpaca-news"]["failure_reason"],
+                         "http_404")
+        self.assertGreater(
+            by_id["google-news-earnings-guidance"]["records"], 0)
 
-    def test_google_401_not_contained(self):
-        # Containment is Alpaca-auth-specific, not a general
-        # per-source failure swallow.
+    def test_google_401_isolated_not_auth_contained(self):
+        # Same Dec 30 ruling: a non-Alpaca 401 is isolated as
+        # source_failed (named, tick continues), never the
+        # Alpaca/Finnhub auth containment, which stays specific
+        # to credentialed families and still fails the run.
         transport = _StatusTransport(google_status=401)
         report = run_ingest(
             registry=_alpaca_plus_google_registry(),
             transport=transport, sleep=lambda _s: None,
             environ=dict(_CREDS))
-        self.assertEqual(report["outcome"], "failed")
-        self.assertEqual(report["reason"], "http_401")
+        self.assertEqual(report["outcome"], "success")
+        self.assertEqual(report["failed_sources"],
+                         ["google-news-earnings-guidance"])
         self.assertEqual(report["auth_failed_sources"], [])
+        by_id = {s["source"]: s for s in report["sources"]}
+        self.assertTrue(
+            by_id["google-news-earnings-guidance"]["source_failed"])
+        self.assertGreater(by_id["alpaca-news"]["records"], 0)
 
 
 if __name__ == "__main__":

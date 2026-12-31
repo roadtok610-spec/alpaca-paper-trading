@@ -56,6 +56,7 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    near_duplicate_hints, failures, registry_version,
                    cadence_state=None,
                    throttled_sources=None, auth_failed_sources=None,
+                   failed_sources=None,
                    window_key=None,
                    duplicate_guard=None,
                    storage_excluded_sources=None):
@@ -96,6 +97,12 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # contained per-source in dry-run, run outcome failed.
         # Empty = none.
         "auth_failed_sources": list(auth_failed_sources or []),
+        # Sources isolated this tick for a fetch/parse failure
+        # (source_failed in their source entries, Dec 30, 2026):
+        # the tick continued with surviving sources, so a
+        # partial-source manifest names its gaps here and in
+        # failures[] -- never silent. Empty = none.
+        "failed_sources": list(failed_sources or []),
         # Duplicate-dispatch guard (Dec 26, 2026 ruling): the
         # q15 window slot this run claimed, and the guard
         # record (claim key, force, superseded claims). A

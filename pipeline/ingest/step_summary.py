@@ -87,6 +87,7 @@ _SCALAR_FIELDS = (
     "triage_report_key", "writes_attempted", "deletes_attempted",
     "items_seen", "records_written", "bytes_written",
     "failures", "throttled_sources", "auth_failed_sources",
+    "failed_sources",
 )
 # Nested counter dicts rendered as ``key=value`` pairs; only
 # int/bool values inside them render.
@@ -469,6 +470,7 @@ def _source_lines(report, previous):
               "duplicates": 0, "dropped_unparseable_date": 0,
               "filtered_form_mismatch": 0,
               "throttled": 0, "skipped": 0, "auth_failed": 0,
+              "source_failed": 0,
               "not_modified": 0, "fresh": 0, "future": 0,
               "unparseable": 0, "new": 0, "new_sources": 0,
               "null_sources": 0}
@@ -563,6 +565,10 @@ def _source_lines(report, previous):
             totals["auth_failed"] += 1
             line += " auth_failed=%s" % _clean(
                 entry.get("auth_reason"), 40)
+        elif entry.get("source_failed") is True:
+            totals["source_failed"] += 1
+            line += " source_failed=%s" % _clean(
+                entry.get("failure_reason"), 40)
         elif entry.get("not_modified") is True:
             totals["not_modified"] += 1
             line += " not_modified"
@@ -763,6 +769,8 @@ def _source_lines(report, previous):
                       totals["skipped"], totals["auth_failed"],
                       totals["not_modified"],
                       totals["dropped_unparseable_date"]))
+    if totals["source_failed"]:
+        total_line += " source_failed=%d" % totals["source_failed"]
     if totals["filtered_form_mismatch"]:
         total_line += (" filtered_form_mismatch=%d"
                        % totals["filtered_form_mismatch"])
