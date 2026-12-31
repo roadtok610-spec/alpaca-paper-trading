@@ -92,7 +92,7 @@ unfetched by the guard and does not block flipping the
 twelve. The four undisputed sources (OilPrice, TheStreet,
 Zero Hedge, CNBC Top News) were accepted Dec 30, 2026
 (Ben's ruling relayed by Primary, #pipeline ts
-1798684152.647229; flag flip assigned #pipeline ts
+1798683984.543869; flag flip assigned #pipeline ts
 1798686440.694149). Whether the Fed or BBC is the fifth
 accepted source is Ben's to confirm (discrepancy flagged
 Dec 30, 2026): no Fed flag flip and no BBC enablement
