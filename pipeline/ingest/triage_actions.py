@@ -1003,6 +1003,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             and bool((record.get("snippet") or "").strip()))
         survivors.append({
             "article_id": article_id,
+            # Title rides along for the scraper's wrong-content
+            # guard (headline_body_mismatch); without it a
+            # fetched wrong page stores under the wrong id.
+            "title": record.get("title"),
             "canonical_url": record.get("canonical_url"),
             "outlet_name": provenance.get("outlet_name"),
             "feed_body_text": (record.get("snippet")

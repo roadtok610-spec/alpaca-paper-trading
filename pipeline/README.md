@@ -105,9 +105,10 @@ constructor change, not a rewrite.
 batch, manifest — with Google News RSS as the only source family and
 one query enabled (earnings/guidance; the other six draft query
 families are registered disabled in `ingest/registry.json`). The
-pipeline is **dormant by construction**: manual runs
-default to dry-run, and the writer is a null writer that records
-would-be objects and writes nothing (`writes_attempted=0`). The real
+pipeline was **dormant by construction** through the build
+(manual runs default to dry-run, and the writer is a null writer
+that records
+would-be objects and writes nothing, `writes_attempted=0`). The real
 R2 writer now exists behind two switches (the
 `PIPELINE_WRITES_ENABLED` repo variable + an explicit write mode);
 either gate off returns the null writer, both gates on with missing
@@ -117,9 +118,11 @@ reads the real kill-switch flag (`control/kill-switch.json`, one
 Class B GET on the run caps ledger) before any fetch or Put:
 absent/explicit-clear proceeds; tripped, malformed, unreadable, or
 missing/invalid config aborts `kill_switch_tripped`. Either gate
-off reads no credentials and makes no R2 request. The variable
-stays unset and activation stays Ben's call (Phase 3 canary go-ahead, including the Google
-terms reading).
+off reads no credentials and makes no R2 request. Phase 4
+recurring writes went live Dec 30, 2026 on Ben's go (both write
+variables set, q15 Worker dispatch `mode=write`); the gates
+above are unchanged, and turning either off returns the surface
+to dormant.
 
 - `registry.py` / `registry.json` — versioned source registry
   (`registry/v1`): enabled flag (default off), host, cadence, rate
@@ -1259,12 +1262,20 @@ terms reading).
   group beats `*`, longest rule wins, Crawl-delay waited between
   same-origin requests; a declared delay over 60s or an invalid
   one defers the article unfetched under its own reason, never
-  fetched early; robots 401/403 disallows all, 5xx fails closed
-  unfetched), redirects followed manually (max 3) with robots
+  fetched early; a robots.txt fetch refused 401/403 fails
+  closed as `robots_fetch_forbidden` with the fetch status,
+  named apart from a parsed rule denial (`robots_disallowed`,
+  which carries the matched rule + fetch status — Dec 31, 2026
+  Reuters/PENN flags), 5xx fails closed `robots_unavailable`
+  with its fetch status), redirects followed manually (max 3)
+  with robots
   re-checked per hop, no paywall/bot-wall circumvention —
   throttled, paywalled, forbidden, gone, unsupported-type, and
   too-short extractions are counted failures with a reason per
-  outlet, never silent; malformed survivor URLs and non-bytes
+  outlet, never silent; a fetched body sharing no distinctive
+  headline token (title carried from the record; EDGAR exempt)
+  fails as `headline_body_mismatch` and is never stored under
+  the wrong article_id; malformed survivor URLs and non-bytes
   response bodies are counted, never batch crashes. Literal
   private/loopback/localhost and all-numeric non-canonical hosts
   are rejected on every hop (SSRF floor; DNS-rebinding defence
