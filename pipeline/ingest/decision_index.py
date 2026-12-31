@@ -69,8 +69,22 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 SCHEMA = "decision-index/v1"
-TRIAGE_REPORT_SCHEMA = "triage-report/v2"
+TRIAGE_REPORT_SCHEMA = "triage-report/v3"
+TRIAGE_REPORT_SCHEMA_V2 = "triage-report/v2"
 TRIAGE_REPORT_SCHEMA_V1 = "triage-report/v1"
+# Audit-sample selection (Data acceptance #pipeline ts
+# 1798706771.405239, split ruling ts 1798710362.237099): the
+# persisted triage report carries the exact sampled IDs in
+# sampled order plus this rule/version and the run_id seed, so
+# the sample reproduces from R2 alone. Hash order applies even
+# when the pool is short (all taken), unlike the in-memory
+# audit_sample() caller-order short-pool return -- caller order
+# is not persisted, so it cannot reproduce from R2.
+AUDIT_SELECTION_VERSION = "audit-sample/v1"
+AUDIT_SELECTION_RULE = (
+    "sha256(run_id + ':' + record_id) hex ascending; "
+    "first sample_size_per_stratum per stratum "
+    "(headline_rejects, not_selected_below_pool)")
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 DECISION_KINDS = ("headline_reject", "brief", "body_reject")
@@ -328,10 +342,27 @@ _TRIAGE_REPORT_COUNT_KEYS_V1 = frozenset({
 # order is semantic, so a same-set/different-rank resubmission
 # is a shifted partition (fail-closed pin-2 guard in
 # triage_actions), not a repair.
-_TRIAGE_REPORT_KEYS = frozenset({
+_TRIAGE_REPORT_KEYS_V2 = frozenset({
     "schema", "run_id", "date", "manifest_key", "reject_ids",
     "ranked_pool_ids", "not_selected_below_pool_ids",
     "already_curated_ids", "rank_tie_break", "counts",
+})
+# triage-report/v3: v2 buckets plus the audit-sample fields
+# above. v1/v2 reports still parse (normalized audit fields
+# named not_recorded_legacy_schema, schema preserved, never
+# silently rewritten as v3); a same-partition repair of a
+# pre-v3 standing report therefore reads as a shifted
+# partition and needs the explicit supersede flag, same as
+# the v1 -> v2 precedent -- fail closed, never a silent
+# in-place upgrade of a standing report.
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V2 | frozenset({
+    "audit_sample_ids", "audit_sample_below_pool_ids",
+    "audit_selection",
+})
+_AUDIT_SELECTION_KEYS = frozenset({
+    "rule", "version", "seed", "sample_size_per_stratum",
+    "headline_reject_pool_size", "below_pool_size",
+    "headline_reject_status", "below_pool_status",
 })
 _TRIAGE_REPORT_COUNT_KEYS = frozenset({
     "items_seen", "headline_rejects", "ranked_pool",
@@ -368,15 +399,116 @@ def _check_tie_break(value):
     return value
 
 
+def _audit_status(pool_size, sample_size):
+    """Named audit-pool state, never silently short."""
+    if sample_size == 0:
+        return "no_sample_requested"
+    if pool_size == 0:
+        return "empty_pool"
+    if pool_size < sample_size:
+        return "short_pool_all_taken"
+    return "sampled"
+
+
+def _audit_sample_ids(pool_ids, sample_size, *, run_id):
+    """Deterministic sample in sampled (hash) order."""
+    ranked = sorted(
+        pool_ids,
+        key=lambda record_id: hashlib.sha256(
+            ("%s:%s" % (run_id, record_id)).encode("utf-8")
+        ).hexdigest())
+    return ranked[:sample_size]
+
+
+def _legacy_audit_selection(reject_count, below_count):
+    return {
+        "rule": AUDIT_SELECTION_RULE,
+        "version": "not_recorded_legacy_schema",
+        "seed": None,
+        "sample_size_per_stratum": None,
+        "headline_reject_pool_size": reject_count,
+        "below_pool_size": below_count,
+        "headline_reject_status":
+            "not_recorded_legacy_schema",
+        "below_pool_status": "not_recorded_legacy_schema",
+    }
+
+
+def _check_audit_fields(report, *, run_id, reject_ids,
+                        below_ids):
+    """Validate v3 audit fields against the buckets: exact
+    sampled IDs in sampled order, reproducible from the
+    stored rule/version/seed alone; any disagreement is
+    corruption, never a smaller sample."""
+    sample = _check_ranked_pool(
+        report["audit_sample_ids"], label="audit_sample_ids")
+    below_sample = _check_ranked_pool(
+        report["audit_sample_below_pool_ids"],
+        label="audit_sample_below_pool_ids")
+    selection = report["audit_selection"]
+    if not isinstance(selection, dict) \
+            or set(selection) != _AUDIT_SELECTION_KEYS:
+        raise _corrupt(
+            "audit_selection keys %r are not exactly %s"
+            % (sorted(selection)
+               if isinstance(selection, dict) else selection,
+               sorted(_AUDIT_SELECTION_KEYS)))
+    if selection["rule"] != AUDIT_SELECTION_RULE \
+            or selection["version"] != AUDIT_SELECTION_VERSION:
+        raise _corrupt(
+            "audit_selection rule/version %r/%r is not %r/%r; "
+            "an unreproducible sample must fail loud"
+            % (selection["rule"], selection["version"],
+               AUDIT_SELECTION_RULE, AUDIT_SELECTION_VERSION))
+    if selection["seed"] != run_id:
+        raise _corrupt(
+            "audit_selection seed %r is not run_id %r"
+            % (selection["seed"], run_id))
+    size = selection["sample_size_per_stratum"]
+    if not isinstance(size, int) or isinstance(size, bool) \
+            or size < 0:
+        raise _corrupt(
+            "audit_selection sample_size_per_stratum %r is "
+            "not a non-negative int" % (size,))
+    expected = {
+        "headline_reject_pool_size": len(reject_ids),
+        "below_pool_size": len(below_ids),
+        "headline_reject_status":
+            _audit_status(len(reject_ids), size),
+        "below_pool_status": _audit_status(len(below_ids), size),
+    }
+    for label, want in expected.items():
+        if selection[label] != want:
+            raise _corrupt(
+                "audit_selection %s %r does not foot to the "
+                "buckets (%r)" % (label, selection[label], want))
+    if sample != _audit_sample_ids(reject_ids, size,
+                                   run_id=run_id):
+        raise _corrupt(
+            "audit_sample_ids %r does not reproduce from "
+            "reject_ids under %s seed %r"
+            % (sample, AUDIT_SELECTION_VERSION, run_id))
+    if below_sample != _audit_sample_ids(below_ids, size,
+                                         run_id=run_id):
+        raise _corrupt(
+            "audit_sample_below_pool_ids %r does not "
+            "reproduce from not_selected_below_pool_ids "
+            "under %s seed %r"
+            % (below_sample, AUDIT_SELECTION_VERSION, run_id))
+    return sample, below_sample, dict(selection)
+
+
 def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v2 (current) and v1 (persisted
-    before maximize-passes; normalized to the v2 bucket
-    names with an empty below-pool bucket and its schema
-    preserved, so close can exact-cover old runs and a v1
-    report is never silently rewritten as v2). The report is
+    Accepts triage-report/v3 (current), v2 and v1 (persisted
+    before the audit fields / maximize-passes; normalized to
+    the current bucket names with its schema preserved, so
+    close can exact-cover old runs and a legacy report is
+    never silently rewritten as v3; normalized audit fields
+    for legacy reports are named not_recorded_legacy_schema,
+    never a fabricated sample). The report is
     the only persisted home of the already_curated and
     below-pool lists close exact-covers against, so a corrupt
     or mismatched report must fail loud named, never degrade
@@ -404,13 +536,17 @@ def _validate_triage_report(report, *, expected_date=None,
     if schema == TRIAGE_REPORT_SCHEMA_V1:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V1,
                             _TRIAGE_REPORT_COUNT_KEYS_V1)
+    elif schema == TRIAGE_REPORT_SCHEMA_V2:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V2,
+                            _TRIAGE_REPORT_COUNT_KEYS)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
-            "triage report schema %r is not %r or %r"
+            "triage report schema %r is not %r, %r or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V2,
                TRIAGE_REPORT_SCHEMA_V1))
     if set(report) != keys:
         raise _corrupt(
@@ -485,6 +621,16 @@ def _validate_triage_report(report, *, expected_date=None,
                 "triage report counts.%s %r does not foot to "
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
+    if schema == TRIAGE_REPORT_SCHEMA:
+        (audit_sample_ids, audit_sample_below_pool_ids,
+         audit_selection) = _check_audit_fields(
+            report, run_id=run_id,
+            reject_ids=buckets["reject_ids"], below_ids=below)
+    else:
+        audit_sample_ids = []
+        audit_sample_below_pool_ids = []
+        audit_selection = _legacy_audit_selection(
+            len(buckets["reject_ids"]), len(below))
     return {
         "schema": schema,
         "run_id": run_id,
@@ -496,6 +642,10 @@ def _validate_triage_report(report, *, expected_date=None,
         "not_selected_below_pool_ids": below,
         "already_curated_ids": buckets["already_curated_ids"],
         "rank_tie_break": tie_break,
+        "audit_sample_ids": audit_sample_ids,
+        "audit_sample_below_pool_ids":
+            audit_sample_below_pool_ids,
+        "audit_selection": audit_selection,
         "counts": expected_counts,
     }
 
@@ -504,8 +654,16 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         reject_ids, survivor_ids=None,
                         ranked_pool_ids=None, below_pool_ids=(),
                         already_curated_ids=(),
-                        rank_tie_break=None):
-    """The persisted triage report, triage-report/v2.
+                        rank_tie_break=None,
+                        audit_sample_size=0):
+    """The persisted triage report, triage-report/v3.
+
+    ``audit_sample_size`` is per stratum (headline rejects
+    and below-pool); the sampled IDs are derived here from
+    the sorted buckets under AUDIT_SELECTION_RULE, so the
+    persisted report alone reproduces them. Zero is the
+    explicit no-sample-requested state, named in
+    audit_selection, never an absent field.
 
     ``ranked_pool_ids`` order = rank, preserved verbatim;
     ``survivor_ids`` is the legacy alias for the same bucket.
@@ -544,6 +702,13 @@ def build_triage_report(*, run_id, date_str, manifest_key,
         below_pool_ids, "not_selected_below_pool_ids")
     already = _check_id_bucket(
         already_curated_ids, "already_curated_ids")
+    if not isinstance(audit_sample_size, int) \
+            or isinstance(audit_sample_size, bool) \
+            or audit_sample_size < 0:
+        raise _corrupt(
+            "audit_sample_size %r is not a non-negative int"
+            % (audit_sample_size,))
+    checked_run_id = _check_run_id(run_id)
     return _validate_triage_report({
         "schema": TRIAGE_REPORT_SCHEMA,
         "run_id": run_id,
@@ -554,6 +719,23 @@ def build_triage_report(*, run_id, date_str, manifest_key,
         "not_selected_below_pool_ids": below,
         "already_curated_ids": already,
         "rank_tie_break": rank_tie_break,
+        "audit_sample_ids": _audit_sample_ids(
+            rejects, audit_sample_size,
+            run_id=checked_run_id),
+        "audit_sample_below_pool_ids": _audit_sample_ids(
+            below, audit_sample_size, run_id=checked_run_id),
+        "audit_selection": {
+            "rule": AUDIT_SELECTION_RULE,
+            "version": AUDIT_SELECTION_VERSION,
+            "seed": checked_run_id,
+            "sample_size_per_stratum": audit_sample_size,
+            "headline_reject_pool_size": len(rejects),
+            "below_pool_size": len(below),
+            "headline_reject_status":
+                _audit_status(len(rejects), audit_sample_size),
+            "below_pool_status":
+                _audit_status(len(below), audit_sample_size),
+        },
         "counts": {
             "items_seen": len(rejects) + len(pool)
             + len(below) + len(already),
@@ -567,8 +749,9 @@ def build_triage_report(*, run_id, date_str, manifest_key,
 
 
 def _stored_triage_report(validated):
-    """The on-disk shape for a validated report (v2 keys, or
-    v1 keys for a legacy report being re-serialized)."""
+    """The on-disk shape for a validated report (v3 keys, or
+    v1/v2 keys for a legacy report being re-serialized --
+    normalized legacy audit fields never land on disk)."""
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
         return {
             "schema": TRIAGE_REPORT_SCHEMA_V1,
@@ -582,6 +765,9 @@ def _stored_triage_report(validated):
             "counts": {k: validated["counts"][k] for k in
                        _TRIAGE_REPORT_COUNT_KEYS_V1},
         }
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V2:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V2}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -603,7 +789,7 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v2 or legacy v1. Any
+    Accepts bytes/str/dict, schema v3, v2 or legacy v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.
     """

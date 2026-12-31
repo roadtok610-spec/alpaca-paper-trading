@@ -186,7 +186,6 @@ from .headline_triage import (
     WAVE_TIME_BUDGET_SECONDS,
     WAVE_TRANCHES,
     TriageError,
-    audit_sample,
     build_headline_reject_log,
     curated_rejects_key,
     manifest_record_ids,
@@ -439,8 +438,8 @@ def _load_run(store, run_id, caps):
 def _validate_audit_sample_size(audit_sample_size):
     """Refuse a bad audit sample size before any store read,
     Put, or fetch (Data BLOCK on #300: it was validated only
-    inside audit_sample, after the reject-log Put and survivor
-    fetches). Same rules audit_sample enforces."""
+    inside the sample derivation, after the reject-log Put and
+    survivor fetches)."""
     if not isinstance(audit_sample_size, int) \
             or isinstance(audit_sample_size, bool):
         raise TriageError(
@@ -724,10 +723,27 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                           else None),
             below_pool_ids=below_pool_ids,
             already_curated_ids=already_curated_ids,
-            rank_tie_break=rank_tie_break)
+            rank_tie_break=rank_tie_break,
+            audit_sample_size=audit_sample_size)
     except DecisionIndexError as exc:
         raise TriageActionsError(exc.reason, exc.detail) from exc
     report_body = serialize_triage_report(submitted_report)
+    # The persisted report is the single source for the audit
+    # sample (Data acceptance ts 1798706771.405239): stdout
+    # mirrors it, never a second derivation that could drift
+    # (short-pool order included).
+    false_negative_sampling.update({
+        "selection_rule":
+            submitted_report["audit_selection"]["rule"],
+        "selection_version":
+            submitted_report["audit_selection"]["version"],
+        "headline_reject_status":
+            submitted_report["audit_selection"]
+            ["headline_reject_status"],
+        "below_pool_status":
+            submitted_report["audit_selection"]
+            ["below_pool_status"],
+    })
     # Repair-overwrite / shifted-partition guard (#312 BLOCK
     # 1; Data pin 2 Dec 27): read/validate the STANDING
     # report (highest superseding version) before the first
@@ -1067,10 +1083,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "superseded_partition_version":
             superseded_partition_version,
         "triage_report": submitted_report,
-        "audit_sample_ids": audit_sample(
-            reject_ids, audit_sample_size, run_id=run_id),
-        "audit_sample_below_pool_ids": audit_sample(
-            below_pool_ids, audit_sample_size, run_id=run_id),
+        "audit_sample_ids":
+            list(submitted_report["audit_sample_ids"]),
+        "audit_sample_below_pool_ids": list(
+            submitted_report["audit_sample_below_pool_ids"]),
         "false_negative_sampling": false_negative_sampling,
         "resurface_count": (
             len(resurface_ids)
