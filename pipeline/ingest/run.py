@@ -57,6 +57,19 @@ throttled_skip with partial pages discarded, a later-page parse
 failure fails the run. The page token is in-memory only and is
 redacted from failure details. Merging enables no source, no
 cadence, and no write; Phase 4 stays Ben-gated.
+
+Storage acceptance (Dec 30, 2026, Primary queue #pipeline
+ts 1798672093.592329): acceptance is the registry's
+machine-readable storage_accepted flag, true only where Ben's
+ruling covers the source (Dec 29, 2026 ruling) and absent =
+not accepted. Dry-run/shadow fetches every enabled source
+unchanged; write mode excludes an enabled source Ben has not
+accepted -- not fetched, a counted skipped_storage_not_accepted
+source entry, named in storage_excluded_sources in report and
+manifest -- so a writes flip can never store an unaccepted
+source because an operator missed a registry note. If every
+enabled source is unaccepted, write mode refuses outright
+(storage_not_accepted) before any fetch or claim.
 """
 import json
 import os
@@ -114,7 +127,8 @@ from .normalize import (
     build_raw_observation,
     require_source_id,
 )
-from .registry import RegistryError, enabled_sources, feed_url
+from .registry import (RegistryError, enabled_sources, feed_url,
+                       storage_accepted)
 from .pagination import (
     PAGINATED_FAMILIES,
     PaginationTracker,
@@ -453,6 +467,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     sources_report = []
     throttled_sources = []
     auth_failed_sources = []
+    storage_excluded_sources = []
     auth_failure_reason = None
     failures = []
     hints_all = []
@@ -543,6 +558,22 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         if not enabled:
             raise _RunFailed("no_enabled_sources",
                              "registry has no enabled source")
+        # Storage-acceptance guard (see module docstring):
+        # write mode only, computed before any fetch, claim,
+        # or preflight so an excluded source needs no
+        # credentials/contact and burns no window.
+        if mode == "write":
+            storage_excluded_sources = [
+                entry["id"] for entry in enabled
+                if not storage_accepted(entry)]
+            if len(storage_excluded_sources) == len(enabled):
+                raise _RunFailed(
+                    "storage_not_accepted",
+                    "write mode refused: no enabled source is "
+                    "storage-accepted (excluded %s); Ben's "
+                    "explicit storage acceptance must precede "
+                    "any write dispatch"
+                    % ", ".join(storage_excluded_sources))
         if cadence_state is not None:
             try:
                 validate_cadence_state(
@@ -571,7 +602,8 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # header only and never enters the report/manifest.
         edgar_headers = {}
         for entry in enabled:
-            if entry["family"] != "edgar":
+            if entry["family"] != "edgar" or \
+                    entry["id"] in storage_excluded_sources:
                 continue
             secret_name = entry.get(
                 "user_agent_contact_secret_name") or ""
@@ -668,6 +700,34 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 }
         for entry in enabled:
             guard.check()
+            if entry["id"] in storage_excluded_sources:
+                # Write-mode storage exclusion: not fetched,
+                # never silent -- a counted source entry with
+                # the named reason, mirroring the cadence-skip
+                # shape. Records stay 0 so the seen-set marks
+                # nothing seen for a source that did not run.
+                try:
+                    skipped_url = feed_url(entry)
+                except RegistryError:
+                    skipped_url = None
+                _append_source({
+                    "source": entry["id"],
+                    "family": entry["family"],
+                    "feed_url": skipped_url,
+                    "fetched_at": None,
+                    "items_seen": 0,
+                    "records": 0,
+                    "duplicates": 0,
+                    "failures": [],
+                    "record_ids": [],
+                    "content_hashes": [],
+                    "skipped_storage_not_accepted": True,
+                    "attempt_outcome":
+                        "skipped_storage_not_accepted",
+                    "poll_interval_minutes":
+                        entry["poll_interval_minutes"],
+                })
+                continue
             if cadence_validated.get("enabled"):
                 plan = plan_tick(
                     cadence_validated, entry["id"], now,
@@ -1372,7 +1432,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         # say so instead of a bare success. Mixed ticks keep
         # reason=None and carry the count in throttled_sources.
         fetched = [src for src in sources_report
-                   if not src.get("skipped_cadence")]
+                   if not src.get("skipped_cadence")
+                   and not src.get(
+                       "skipped_storage_not_accepted")]
         manifest_reason = (
             "throttled" if throttled_sources and fetched and all(
                 src.get("throttled_skip") for src in fetched)
@@ -1424,7 +1486,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 throttled_sources=list(throttled_sources),
                 auth_failed_sources=list(auth_failed_sources),
                 window_key=window_key,
-                duplicate_guard=duplicate_guard)
+                duplicate_guard=duplicate_guard,
+                storage_excluded_sources=list(
+                    storage_excluded_sources))
             body = json.dumps(manifest, sort_keys=True).encode("utf-8")
             if len(body) == manifest_size:
                 break
@@ -1508,6 +1572,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                        for src in sources_report),
         "throttled_sources": throttled_sources,
         "auth_failed_sources": auth_failed_sources,
+        "storage_excluded_sources": list(
+            storage_excluded_sources),
+        "storage_excluded_count": len(storage_excluded_sources),
         "sources": sources_report,
         "objects": objects,
         "manifest_key": manifest_key_value,

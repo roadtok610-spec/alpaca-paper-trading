@@ -57,7 +57,8 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    cadence_state=None,
                    throttled_sources=None, auth_failed_sources=None,
                    window_key=None,
-                   duplicate_guard=None):
+                   duplicate_guard=None,
+                   storage_excluded_sources=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -103,4 +104,12 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # silent either way.
         "window_key": window_key,
         "duplicate_guard": duplicate_guard,
+        # Enabled sources write mode excluded because Ben has
+        # not accepted storing their records (registry
+        # storage_accepted, Dec 30, 2026): named here and in
+        # their source entries, never a silent partial tick.
+        # Empty in dry-run (shadow measures every enabled
+        # source) and when every enabled source is accepted.
+        "storage_excluded_sources": list(
+            storage_excluded_sources or []),
     }

@@ -123,7 +123,25 @@ terms reading).
 
 - `registry.py` / `registry.json` — versioned source registry
   (`registry/v1`): enabled flag (default off), host, cadence, rate
-  limit, reconciliation class, terms status.
+  limit, reconciliation class, terms status, and
+  `storage_accepted` (Dec 30, 2026): Ben's storage ruling as a
+  machine-readable flag, `true` only where a ruling covers the
+  source (Dec 29, 2026 ruling, #pipeline ts 1798580652.779559:
+  then-current sources plus Finnhub/Yahoo), absent/`false` =
+  not accepted, fail-closed. Dry-run/shadow fetches every
+  enabled source unchanged; write mode excludes an enabled
+  unaccepted source unfetched, counted
+  `skipped_storage_not_accepted` and named in
+  `storage_excluded_sources` (report + manifest), and refuses
+  outright (`storage_not_accepted`) when no enabled source is
+  accepted — so a writes flip cannot store a source on the
+  strength of a registry note nobody read. At the Dec 30, 2026
+  inventory the enabled-but-unaccepted five are
+  `federal-reserve-press-releases`, `oilprice-main`,
+  `thestreet-full`, `zero-hedge-feed`, and `cnbc-top-news`;
+  accepting any of them is Ben's explicit call, recorded by
+  flipping its flag in a reviewed change. The writes flip
+  itself stays Ben-gated notify-and-wait regardless.
 - `cadence.py` — `poll_interval_minutes` enforcement
   (attempts-counting, Primary's ruling on the FMP design note):
   cadence keys off the last *attempt*, failure backoff treats
