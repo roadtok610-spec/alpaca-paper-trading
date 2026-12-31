@@ -1168,7 +1168,11 @@ to dormant.
   also runs `step_summary.py` with `if: always()` after its
   dispatch step: a capped (8 KiB) allowlisted readout of the
   report JSON appended to `$GITHUB_STEP_SUMMARY` -- outcome,
-  run_id/date/mode, per-source fetched-article counts for
+  run_id/date/mode, the named-source lists
+  (throttled/failed/auth-failed/storage-excluded, with a
+  `degraded:` headline when any is non-empty so a contained
+  success tick cannot read as clean) and top-level failures
+  as count + reason tallies, per-source fetched-article counts for
   ingest (items_seen / records / dropped_stale / duplicates,
   throttled and cadence-skipped sources with their reason, an
   equation-checked total, and the fresh/new headline:
