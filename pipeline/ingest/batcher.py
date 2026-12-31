@@ -59,7 +59,10 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    failed_sources=None,
                    window_key=None,
                    duplicate_guard=None,
-                   storage_excluded_sources=None):
+                   storage_excluded_sources=None,
+                   source_records=None,
+                   degraded_sources=None,
+                   prior_manifest=None):
     """One per-run manifest: what happened, in lookupable form."""
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -119,4 +122,16 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # source) and when every enabled source is accepted.
         "storage_excluded_sources": list(
             storage_excluded_sources or []),
+        # Degraded-source delta (manifest_delta.py; Data ruling
+        # Dec 31, 2026): per-source records_contributed for ALL
+        # sources (clean ticks included, so the first degraded
+        # tick after a clean run has a comparator), degraded
+        # entries carrying delta_vs_last_successful with the
+        # comparator carried forward through consecutive
+        # throttles, and the prior-manifest read's own status.
+        # Empty degraded_sources = no source degraded; a null
+        # delta is explicit unknown, never 0.
+        "source_records": list(source_records or []),
+        "degraded_sources": list(degraded_sources or []),
+        "prior_manifest": prior_manifest,
     }

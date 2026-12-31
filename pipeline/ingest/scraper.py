@@ -550,6 +550,30 @@ class RobotsRules:
     def crawl_delay(self, token=ROBOTS_TOKEN):
         return self._group_for(token)[1]
 
+    def crawl_delay_group(self, token=ROBOTS_TOKEN):
+        """Group that declared the governing crawl-delay.
+
+        Distinct from matched_group when an exact-token group
+        exists but declares no delay and the delay is inherited
+        from "*": the delay outcome must name "*", not our
+        token (Data nit Dec 31, 2026). None when no group
+        applies at all.
+        """
+        exact_found = exact_declares = False
+        star_declares = False
+        for agents, _rules, delay, invalid in self._groups:
+            declares = delay is not None or invalid
+            if token in agents:
+                exact_found = True
+                exact_declares = exact_declares or declares
+            elif "*" in agents:
+                star_declares = star_declares or declares
+        if exact_declares:
+            return token
+        if star_declares:
+            return "*"
+        return token if exact_found else None
+
     def crawl_delay_invalid(self, token=ROBOTS_TOKEN):
         return self._group_for(token)[2]
 
@@ -1135,7 +1159,7 @@ class _Scraper:
             if rules.crawl_delay_invalid():
                 result["reason"] = "crawl_delay_invalid"
                 result["robots_matched_user_agent_group"] = \
-                    rules.matched_group(current)
+                    rules.crawl_delay_group()
                 result["robots_txt_url"] = rules.robots_url
                 result["robots_fetch_status"] = rules.fetch_status
                 return result
@@ -1147,7 +1171,7 @@ class _Scraper:
                 # the host declared.
                 result["reason"] = "crawl_delay_exceeded"
                 result["robots_matched_user_agent_group"] = \
-                    rules.matched_group(current)
+                    rules.crawl_delay_group()
                 result["robots_txt_url"] = rules.robots_url
                 result["robots_fetch_status"] = rules.fetch_status
                 return result
