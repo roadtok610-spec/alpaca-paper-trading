@@ -17,8 +17,9 @@ explicitly wires later) with e.g.::
         pipeline.tests.test_e2e_live_body -v
 
 ``ALPACA_LIVE_BODY_SOURCES`` optionally narrows the run to a
-comma-separated list of registry source ids; an unknown id
-fails loudly instead of silently testing nothing.
+comma-separated list of registry source ids; an unknown id,
+or a value naming no id at all, fails loudly instead of
+silently testing nothing.
 
 Scope, exactly: enabled registry sources of kind ``rss`` /
 ``atom`` carrying a ``feed_url`` -- the sources whose body
@@ -93,6 +94,11 @@ def live_sources(registry, only=None):
         return eligible
     wanted = [source_id.strip() for source_id in only
               if source_id and source_id.strip()]
+    if not wanted:
+        raise ValueError(
+            "%s names no source id (empty or punctuation-only); "
+            "unset it to run every eligible source"
+            % SOURCES_ENV)
     by_id = {entry["id"]: entry for entry in eligible}
     unknown = [source_id for source_id in wanted
                if source_id not in by_id]
@@ -134,9 +140,10 @@ def check_live_source(entry, feed_transport=None,
                       scrape_transport=None):
     """One source end to end; returns the outcome dict.
 
-    Raises AssertionError on breakage (unfetchable/unparseable
-    feed, no link, unnamed scrape outcome, any write attempt);
-    a named scrape refusal returns normally.
+    Raises AssertionError on breakage (unparseable/empty feed,
+    no link, unnamed scrape outcome, any write attempt); an
+    unfetchable feed propagates fetch_feed's FetchError. A
+    named scrape refusal returns normally.
     """
     fetched = fetch_feed(entry["feed_url"],
                          feed_transport or UrllibTransport())
@@ -211,6 +218,11 @@ class LiveGateTest(unittest.TestCase):
             live_sources(registry, only=["c-off"])
         with self.assertRaises(ValueError):
             live_sources(registry, only=["nope"])
+        # Empty / punctuation-only narrowing must not pass
+        # vacuously by selecting nothing (Data #402 nit 1).
+        for only in ([], [""], [" ", ","], ",,,".split(",")):
+            with self.assertRaises(ValueError):
+                live_sources(registry, only=only)
 
     def test_registry_selection_matches_enabled_feed_sources(self):
         # Against the real registry: every selected source is
