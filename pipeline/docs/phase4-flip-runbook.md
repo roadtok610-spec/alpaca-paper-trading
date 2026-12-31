@@ -37,20 +37,21 @@ secrets by exact comparison against `'true'` / `'1'` /
 exactly `true` — no surrounding whitespace — so the secret
 mapping and the CLI check cannot disagree.
 
-**The recurring-dispatch gap, stated plainly:** setting
-`PIPELINE_WRITES_ENABLED=true` does not make the q15 ticks
-write. The Cloudflare trigger Worker
-(`pipeline/trigger-worker/worker.js`) hardcodes
-`inputs: {mode: "dry-run"}` on every cron dispatch, and no
-workflow carries a schedule trigger. Today the only write
-path is a manual `mode=write` dispatch. Recurring writes
-additionally require a separate reviewed change to the
-Worker's dispatch mode (plus its Workers Builds deploy) at
-whatever cadence Ben rules at flip time — that change is not
-authorized by this runbook and must not ride along silently
-with the variable flip. Until it lands, a set variable plus
-manual dispatch is the whole flip, and the q15 shadow ticks
-keep running dry-run unchanged.
+**Recurring dispatch, stated plainly:** the Cloudflare
+trigger Worker (`pipeline/trigger-worker/worker.js`)
+dispatches `inputs: {mode: "write"}` on every q15 cron tick
+(the reviewed Worker change Data proposed #pipeline
+ts 1798692540.212319, Dec 30, 2026), and no workflow carries
+a schedule trigger. That makes merging/deploying the Worker
+change itself the recurring-writes step (§4.5): with
+`PIPELINE_WRITES_ENABLED` set, every q15 tick writes; with
+the variable unset, every tick fails closed
+`writes_not_enabled` before any fetch. So the Worker change
+must not merge/deploy before the first manual write verifies
+(§4.3) and Ben's go names recurring writes — and rollback
+(§6) deletes the variable first, then reverts the Worker
+mode to `dry-run`. Curation still has no recurring dispatch:
+§4.4 is manual per-run, whoever Ben's go names to dispatch it.
 
 ## 2. Sources the first write dispatch will and will not store
 
@@ -143,7 +144,9 @@ enable them.
 
 1. **Set the ingest variable.** Create repo variable
    `PIPELINE_WRITES_ENABLED` with value exactly `true`.
-   Nothing has written yet; q15 ticks are still dry-run.
+   Nothing has written yet; the deployed Worker still
+   dispatches dry-run until the held Worker PR merges (§4.5),
+   so q15 ticks write nothing.
 2. **First write dispatch (manual, single).** Dispatch
    `pipeline-ingest.yml` on `main` with `mode=write`,
    `window_key` empty (derives the current q15 slot) or the
@@ -174,15 +177,18 @@ enable them.
    are not part of the flip; each keeps needing its own
    Ben-authorized window.
 5. **Recurring dispatch, only as its own ruled step.** If
-   Ben's flip ruling includes recurring writes, the Worker
-   dispatch-mode change (§1) lands as a separate reviewed
-   PR and deploy after step 3 verifies, at the cadence Ben
-   names. If it does not, the flip ends as a verified
-   first-write window: delete the variable(s) again (§6)
-   and verify dormant, exactly like the canary cycles —
-   leaving a variable set with no recurring dispatch behind
-   it only widens the manual-dispatch surface for no
-   benefit.
+   Ben's flip ruling includes recurring writes, merge the
+   held Worker dispatch-mode PR (§1; Data sole review, QA
+   second-check, Primary merges) and let Workers Builds
+   deploy it, only after step 3 verifies; the next q15 tick
+   is then the first recurring write — verify it from its
+   run-log report (§5 checks) and announce it. Cadence is
+   q15 unless Ben names another (a cadence change is a
+   `wrangler.toml` cron change in its own reviewed PR). If
+   Ben's ruling does not include recurring writes, do not
+   merge the Worker PR: the flip ends as a verified
+   first-write window, delete the variable(s) again (§6)
+   and verify dormant, exactly like the canary cycles.
 
 ## 5. First-write verification (report + manifest)
 

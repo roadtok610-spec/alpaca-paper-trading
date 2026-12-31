@@ -1,6 +1,10 @@
 // Cloudflare Cron Trigger Worker for the Alpaca news pipeline.
 // One job only: every 15 minutes, POST a workflow_dispatch to the
-// GitHub Actions ingest workflow. All ingest compute (fetch, parse,
+// GitHub Actions ingest workflow in mode=write (recurring ingest;
+// the workflow itself fails closed writes_not_enabled unless
+// PIPELINE_WRITES_ENABLED is set, so merging/deploying this
+// Worker change is the recurring-writes step — runbook §4.5).
+// All ingest compute (fetch, parse,
 // dedupe, normalize, manifest) stays in GitHub Actions; this Worker
 // never fetches news, never parses, never touches R2.
 // Binding: env.GITHUB_TOKEN (Worker secret, fine-grained token with
@@ -77,7 +81,7 @@ const SLACK_CHAT_POST_MESSAGE_URL = "https://slack.com/api/chat.postMessage";
 export async function notifySlackFailure(env, message, fetchFn = fetch) {
   const text =
     `${WORKER_NAME}: dispatch failed at ${new Date().toISOString()} — ` +
-    `pipeline-ingest.yml, ref main, mode dry-run — ${message}`;
+    `pipeline-ingest.yml, ref main, mode write — ${message}`;
   const initFor = (headers, body) => {
     const init = { method: "POST", headers, body: JSON.stringify(body) };
     if (typeof AbortSignal?.timeout === "function") {
@@ -145,7 +149,7 @@ async function reportFailureOnce(env, err, fetchFn = fetch) {
   await notifySlackFailure(env, notifyMessageFor(err), fetchFn);
 }
 
-// Dispatch one dry-run ingest tick. Success is HTTP 204 (GitHub's
+// Dispatch one mode=write ingest tick. Success is HTTP 204 (GitHub's
 // dispatch endpoint returns no body). Any failure that stops the
 // tick — missing GITHUB_TOKEN, a fetch/network throw talking to
 // GitHub, a non-2xx response (thrown error carries GitHub's
@@ -178,7 +182,7 @@ export async function dispatchIngest(env, fetchFn = fetch) {
         "User-Agent": "alpaca-paper-trading-cloudflare-trigger",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ ref: "main", inputs: { mode: "dry-run" } }),
+      body: JSON.stringify({ ref: "main", inputs: { mode: "write" } }),
     });
     if (res.status < 200 || res.status >= 300) {
       throw new Error(
