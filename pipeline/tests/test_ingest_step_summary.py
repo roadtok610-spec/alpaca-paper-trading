@@ -636,5 +636,59 @@ class IngestReadoutTests(unittest.TestCase):
         self.assertIn("prior_artifact_expired", text)
 
 
+class ContainedDegradationTests(unittest.TestCase):
+    """QA morning report Dec 31: contained-red ticks (Google
+    throttled 7 ticks, outcome success, failures[] empty) must
+    not read as clean in the step summary. The top-level named
+    source lists were in the scalar allowlist but are lists, so
+    the scalar renderer silently dropped them."""
+
+    def test_throttled_sources_render_named_with_degraded_line(self):
+        text = render_summary(_ingest_report(), "Pipeline ingest")
+        self.assertIn(
+            "- throttled_sources: google-news-earnings (1)", text)
+        self.assertIn("- degraded:", text)
+        self.assertIn("throttled_sources=1", text)
+
+    def test_failed_and_auth_and_storage_excluded_render(self):
+        report = _ingest_report()
+        report["throttled_sources"] = []
+        report["failed_sources"] = ["benzinga"]
+        report["auth_failed_sources"] = ["finnhub"]
+        report["storage_excluded_sources"] = ["yahoo-finance"]
+        report["failures"] = [
+            {"source": "benzinga", "reason": "http_403",
+             "detail": "secret-detail"},
+            {"reason": "http_401", "detail": "secret-detail"},
+        ]
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("- throttled_sources: none (0)", text)
+        self.assertIn("- failed_sources: benzinga (1)", text)
+        self.assertIn("- auth_failed_sources: finnhub (1)", text)
+        self.assertIn(
+            "- storage_excluded_sources: yahoo-finance (1)", text)
+        self.assertIn("- failures: 2 (http_401=1, http_403=1)",
+                      text)
+        self.assertNotIn("secret-detail", text)
+        self.assertIn("failed_sources=1", text)
+
+    def test_clean_tick_has_no_degraded_line(self):
+        report = _ingest_report()
+        report["throttled_sources"] = []
+        report["failed_sources"] = []
+        report["auth_failed_sources"] = []
+        report["failures"] = []
+        text = render_summary(report, "Pipeline ingest")
+        self.assertNotIn("- degraded:", text)
+        self.assertIn("- failures: 0", text)
+
+    def test_malformed_list_entries_counted_not_rendered(self):
+        report = _ingest_report()
+        report["throttled_sources"] = ["ok-source", 42, None]
+        text = render_summary(report, "Pipeline ingest")
+        self.assertIn("- throttled_sources: ok-source (3)", text)
+        self.assertIn("2 unnamed", text)
+
+
 if __name__ == "__main__":
     unittest.main()

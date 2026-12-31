@@ -55,6 +55,19 @@ Contract, pinned by tests:
   pagination line (pages, cap hits, truncated sources,
   stop_reason counts) so market-hours truncation is observable
   against first_seen in the same readout.
+- Contained degradation is named at the top, not buried in
+  per-source rows: the report's named-source lists
+  (``throttled_sources``, ``failed_sources``,
+  ``auth_failed_sources``, ``storage_excluded_sources``)
+  render with their source IDs and counts (``none (0)`` when
+  empty), ``failures`` renders as a count with reason tallies
+  (never ``detail``), and any non-empty list adds a
+  ``degraded:`` line so a success-outcome tick that lost
+  sources to throttling/isolation cannot read as clean (QA
+  morning report Dec 31, 2026: Google News throttled 7 ticks
+  with ``failures[]`` empty). These lists were previously in
+  the scalar allowlist, where the scalar renderer silently
+  dropped them.
 - Dedupe/close index gaps render as counts + reasons only
   (``index_gap_count``, ``degraded_zero_filtration``, close
   ``index_gap`` reason/run count), never gap details or IDs,
@@ -86,9 +99,15 @@ _SCALAR_FIELDS = (
     "manifest_key", "rejects_key", "reject_log_lines",
     "triage_report_key", "writes_attempted", "deletes_attempted",
     "items_seen", "records_written", "bytes_written",
-    "failures", "throttled_sources", "auth_failed_sources",
-    "failed_sources",
 )
+# Named-source lists rendered by _degradation_lines, in display
+# order. Lists, not scalars: keeping them in _SCALAR_FIELDS
+# silently dropped them (the scalar renderer skips non-scalars).
+_SOURCE_LIST_FIELDS = (
+    "throttled_sources", "failed_sources",
+    "auth_failed_sources", "storage_excluded_sources",
+)
+_SOURCE_LIST_CAP = 24
 # Nested counter dicts rendered as ``key=value`` pairs; only
 # int/bool values inside them render.
 _COUNTER_FIELDS = ("cap_usage", "usage")
@@ -133,6 +152,75 @@ def _reason_counts(name, counts):
     if not pairs:
         return None
     return "- %s: %s" % (name, ", ".join(pairs))
+
+
+
+def _source_list_line(name, value):
+    """One named-source list line, or None if not a list."""
+    if not isinstance(value, list):
+        return None
+    names = [_clean(item, 60) for item in value
+             if isinstance(item, str) and item]
+    unnamed = len(value) - len(names)
+    shown = names[:_SOURCE_LIST_CAP]
+    rendered = ", ".join(shown) if shown else "none"
+    if len(names) > _SOURCE_LIST_CAP:
+        rendered += ", +%d more" % (len(names) - _SOURCE_LIST_CAP)
+    line = "- %s: %s (%d)" % (name, rendered, len(value))
+    if unnamed:
+        line += " [%d unnamed]" % unnamed
+    return line
+
+
+def _failures_line(value):
+    """Top-level failures as count + reason tallies, no detail."""
+    if not isinstance(value, list):
+        return None
+    if not value:
+        return "- failures: 0"
+    reasons = {}
+    for failure in value:
+        if isinstance(failure, dict) and isinstance(
+                failure.get("reason"), str) and failure["reason"]:
+            reason = _clean(failure["reason"], 40)
+            reasons[reason] = reasons.get(reason, 0) + 1
+    line = "- failures: %d" % len(value)
+    if reasons:
+        line += " (%s)" % ", ".join(
+            "%s=%d" % (reason, reasons[reason])
+            for reason in sorted(reasons))
+    unnamed = len(value) - sum(reasons.values())
+    if unnamed:
+        line += " [%d unnamed]" % unnamed
+    return line
+
+
+def _degradation_lines(report):
+    """Named-source lists + failures + degraded headline.
+
+    The degraded line fires on any non-empty named-source list
+    regardless of outcome: a success tick that lost sources is
+    contained, not clean, and the readout must say so where a
+    scanner looks first. Outcome itself is unchanged.
+    """
+    lines = []
+    degraded = []
+    for key in _SOURCE_LIST_FIELDS:
+        if key not in report:
+            continue
+        line = _source_list_line(key, report[key])
+        if line is None:
+            continue
+        lines.append(line)
+        if report[key]:
+            degraded.append("%s=%d" % (key, len(report[key])))
+    line = _failures_line(report.get("failures"))
+    if line is not None:
+        lines.append(line)
+    if degraded:
+        lines.insert(0, "- degraded: %s (contained; outcome "
+                        "unchanged)" % ", ".join(degraded))
+    return lines
 
 
 def _duplicate_guard_line(report):
@@ -836,6 +924,7 @@ def render_summary(report, title, previous=None):
             and isinstance(report.get("dry_run"), bool):
         lines.append("- mode: %s" % (
             "dry-run" if report["dry_run"] else "write"))
+    lines.extend(_degradation_lines(report))
     # "detail" never renders (#317 follow-up nit): at some call
     # sites it is str(exc), not clean by construction. The named
     # reason above is the readout; detail stays in the artifact.
