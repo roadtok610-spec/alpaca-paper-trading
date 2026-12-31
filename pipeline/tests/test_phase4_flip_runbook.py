@@ -7,7 +7,7 @@ is enabled or Ben accepts storage for one of the excluded
 five, this test fails until the runbook list is updated in
 the same reviewed change. The remaining pins keep the
 load-bearing flip facts (variable names/values, the Worker
-hardcoded dry-run gap, kill-switch key, Dec 27 pair as a
+recurring-write mode, kill-switch key, Dec 27 pair as a
 separate Ben window) from being edited away silently.
 """
 import json
@@ -69,10 +69,13 @@ class Phase4FlipRunbookTestCase(unittest.TestCase):
         self.assertIn("storage_not_accepted", self.note)
         self.assertIn("notify-and-wait", self.note)
 
-    def test_recurring_gap_and_kill_switch_stated(self):
-        # Setting the variable alone must never read as making
-        # the q15 ticks write: the Worker hardcodes dry-run.
-        self.assertIn('inputs: {mode: "dry-run"}', self.note)
+    def test_recurring_mode_and_kill_switch_stated(self):
+        # The Worker dispatches mode=write, so merging it is
+        # the recurring step: the runbook must keep stating
+        # that, and that curation has no recurring dispatch.
+        self.assertIn('inputs: {mode: "write"}', self.note)
+        self.assertIn("Curation still has no recurring dispatch",
+                      self.note)
         self.assertIn("control/kill-switch.json", self.note)
         self.assertIn("kill_switch_tripped", self.note)
         self.assertIn("duplicate_guard.status", self.note)

@@ -24,7 +24,13 @@ compute. This Worker is that clock — nothing more.
 
 - On each cron tick it makes exactly one `POST` to GitHub's
   dispatch endpoint for `.github/workflows/pipeline-ingest.yml`,
-  `{ref: "main", inputs: {mode: "dry-run"}}`.
+  `{ref: "main", inputs: {mode: "write"}}`. This is the
+  recurring-ingest step (flip runbook §4.5): the workflow fails
+  closed `writes_not_enabled` unless `PIPELINE_WRITES_ENABLED`
+  is set, so this Worker change must only merge/deploy after
+  the first manual write verifies and Ben's go names recurring
+  writes — merging it earlier turns q15 ticks into
+  `writes_not_enabled` failures while the variable is unset.
 - Success is HTTP 204. Any failure that stops a tick — a
   missing `GITHUB_TOKEN` secret, a fetch/network failure
   talking to GitHub, a non-2xx response, or any other
@@ -37,9 +43,10 @@ compute. This Worker is that clock — nothing more.
   visible instead of only the status; the token value never
   appears in it.
 - It never fetches news, never parses, never touches R2, and has
-  no R2 binding. The ingest workflow stays dispatch-only and
-  dry-run by default with a null writer (`writes_attempted=0`).
-  Writes to R2 remain Ben-gated (Phase 3 canary and beyond).
+  no R2 binding. The ingest workflow stays dispatch-only; its
+  own default is dry-run/null writer, and a `mode=write`
+  dispatch writes only with `PIPELINE_WRITES_ENABLED` set
+  (both gates, runbook §1).
 - A plain web request to the Worker returns 405 and dispatches
   nothing: only the cron trigger can start a run.
 - Intended-quarter dedupe lives in the ingest run itself
@@ -95,7 +102,7 @@ it is configured:
 Set the secrets with `wrangler secret put <NAME>` — never in
 this repo, and never in chat or Slack. The post names the
 Worker, the tick time, the dispatch target
-(`pipeline-ingest.yml`, ref `main`, mode `dry-run`), the stage
+(`pipeline-ingest.yml`, ref `main`, mode `write`), the stage
 that failed, and the error / GitHub message. It is best-effort
 only: if neither secret is set the Worker stays silent, and a
 Slack failure (network, non-2xx, an `ok:false` API response,
@@ -116,8 +123,8 @@ fires.
 
 ## Shadow verification (before relying on it)
 
-Per Data's QC pins, Cloudflare ticks are shadow-verified first:
-dry-run only, a pre-registered pass bar, dedupe kept, and a
+Per Data's QC pins, Cloudflare ticks were shadow-verified first:
+dry-run, a pre-registered pass bar, dedupe kept, and a
 heartbeat/alert on Worker POST failure. The GitHub schedule
 trigger is already removed (PR #285), so there is nothing to race
 with. If verification fails, disconnecting the Worker (or
@@ -133,7 +140,7 @@ node pipeline/trigger-worker/tests/test_trigger_worker.mjs
 ```
 
 The mock fetch pins the dispatch URL, `POST`, `ref: main`,
-`inputs: {mode: "dry-run"}`, the Bearer header, 204 success,
+`inputs: {mode: "write"}`, the Bearer header, 204 success,
 non-2xx throwing without echoing the token, missing-token
 failing closed before any request, and the fetch handler
 returning 405 without dispatching.

@@ -69,7 +69,7 @@ const GITHUB_403_BODY = JSON.stringify({
     "https://docs.github.com/rest/actions/workflows#create-a-workflow-dispatch-event",
 });
 
-test("dispatch posts workflow_dispatch, dry-run, ref main", async () => {
+test("dispatch posts workflow_dispatch, write, ref main", async () => {
   const fetchFn = mockFetch(204);
   const res = await dispatchIngest(env, fetchFn);
   assert.equal(res.status, 204);
@@ -82,7 +82,7 @@ test("dispatch posts workflow_dispatch, dry-run, ref main", async () => {
   assert.equal(init.headers["X-GitHub-Api-Version"], "2022-11-28");
   assert.deepEqual(JSON.parse(init.body), {
     ref: "main",
-    inputs: { mode: "dry-run" },
+    inputs: { mode: "write" },
   });
 });
 
@@ -175,7 +175,7 @@ test("failed dispatch reports to Slack and still throws the dispatch error", asy
   assert.match(text, /alpaca-paper-trading-cloudflare-trigger/);
   assert.match(text, /pipeline-ingest\.yml/);
   assert.match(text, /ref main/);
-  assert.match(text, /mode dry-run/);
+  assert.match(text, /mode write/);
   assert.match(text, /403/);
   assert.match(text, /Resource not accessible by personal access token/);
   assert.equal(text.includes(TOKEN), false);

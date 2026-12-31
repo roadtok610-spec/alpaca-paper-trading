@@ -741,12 +741,12 @@ terms reading).
   registry so they cannot drift, first-write report/manifest
   verification, kill-switch/rollback (delete variables first;
   no repo tooling writes the flag), and the Dec 27 superseding
-  pair as a separate Ben-window item. States the recurring
-  gap plainly: the trigger Worker hardcodes `mode: "dry-run"`,
-  so recurring writes need their own reviewed Worker change —
-  the variable alone flips nothing scheduled. Prep only;
-  merging enables/schedules/writes nothing, flip stays
-  Ben-gated notify-and-wait.
+  pair as a separate Ben-window item. States recurring
+  dispatch plainly: the trigger Worker dispatches
+  `mode: "write"`, so merging/deploying that Worker change
+  is the recurring-writes step (held until the first manual
+  write verifies, §4.5) and curation has no recurring
+  dispatch. Flip stays Ben-gated notify-and-wait.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15
@@ -1473,8 +1473,9 @@ before this merges.
 ## Cron trigger (Cloudflare → GitHub Actions)
 
 - `trigger-worker/` — Cloudflare Cron Trigger Worker that POSTs
-  `workflow_dispatch` (dry-run only) to the ingest workflow every
-  15 minutes; GitHub Actions keeps all ingest compute. Added after
+  `workflow_dispatch` (`mode: "write"`; the workflow fails
+  closed unless `PIPELINE_WRITES_ENABLED` is set) to the
+  ingest workflow every 15 minutes; GitHub Actions keeps all ingest compute. Added after
   the Dec 22, 2026 Phase 2 shadow day, when GitHub's own scheduler
   fired once in 39 intended quarters: Ben's switch-plan decision
   moves the clock to Cloudflare. Deployed Dec 22, 2026 via Workers
