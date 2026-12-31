@@ -61,7 +61,7 @@ name: Pipeline headline triage (dormant, manual dispatch)
         default: ""
         type: string
       rank_tie_break:
-        description: "Tie-break used inside equal headline merit (priors tiebreak-only). Required with a ranked pool."
+        description: "Tie-break used inside equal headline merit (priors tiebreak-only). Required with a ranked pool. Max 200 chars, one line -- over-limit fails before any store read (rank_tie_break_too_long), never truncated."
         required: false
         default: ""
         type: string

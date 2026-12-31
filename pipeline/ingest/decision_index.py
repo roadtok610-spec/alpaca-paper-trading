@@ -481,14 +481,49 @@ def _check_ranked_pool(ids, label="ranked_pool_ids"):
     return checked
 
 
+RANK_TIE_BREAK_MAX_CHARS = 200
+
+
+def validate_rank_tie_break_input(value):
+    """Dispatch-path guard for the declared tie-break.
+
+    Cycles 8 and 16 (Dec 31, 2026) each burned a first triage
+    dispatch on a rank_tie_break over the limit, discovered only
+    after the manifest load. This check runs before any store
+    read and names the actual length, the limit and the excess
+    so the redispatch is a mechanical shorten, not a guess. It
+    never truncates: the declaration stays the operator's words,
+    shortened by the operator, not silently rewritten by code.
+    """
+    if not isinstance(value, str) or not value.strip() \
+            or "\n" in value:
+        raise DecisionIndexError(
+            "invalid_rank_tie_break",
+            "rank_tie_break must be non-empty one-line text "
+            "(<=%d chars); pool order = rank must carry the "
+            "tie-break used, priors tiebreak-only"
+            % RANK_TIE_BREAK_MAX_CHARS)
+    if len(value) > RANK_TIE_BREAK_MAX_CHARS:
+        raise DecisionIndexError(
+            "rank_tie_break_too_long",
+            "rank_tie_break is %d chars, limit is %d "
+            "(%d over); shorten the declaration and "
+            "redispatch -- nothing was read, fetched, or "
+            "written" % (len(value), RANK_TIE_BREAK_MAX_CHARS,
+                         len(value) - RANK_TIE_BREAK_MAX_CHARS))
+    return value
+
+
 def _check_tie_break(value):
     if not isinstance(value, str) or not value.strip() \
-            or len(value) > 200 or "\n" in value:
+            or len(value) > RANK_TIE_BREAK_MAX_CHARS \
+            or "\n" in value:
         raise _corrupt(
             "rank_tie_break %r is not a declared tie-break "
-            "(non-empty text, <=200 chars, one line); pool "
+            "(non-empty text, <=%d chars, one line); pool "
             "order = rank must carry the tie-break used, "
-            "priors tiebreak-only" % (value,))
+            "priors tiebreak-only"
+            % (value, RANK_TIE_BREAK_MAX_CHARS))
     return value
 
 
@@ -1920,6 +1955,36 @@ def _check_id_bucket(ids, label):
     return sorted(checked)
 
 
+def exact_cover_expected_vs_actual(manifest_record_ids, buckets):
+    """Expected-vs-actual counts for one exact-cover check.
+
+    ``buckets`` maps bucket name to its submitted record_ids.
+    Expected is the manifest record count the buckets must
+    partition; actual is each bucket's submitted count plus
+    the unknown / overlap / missing tallies. Logged in the
+    close report and named in every mismatch detail so a
+    fail-closed close (cycle 3, Dec 31, 2026) shows the
+    arithmetic gap at a glance, not only offender IDs.
+    """
+    manifest_set = set(manifest_record_ids)
+    submitted = [rid for ids in buckets.values() for rid in ids]
+    seen = set()
+    overlap = set()
+    for record_id in submitted:
+        if record_id in seen:
+            overlap.add(record_id)
+        seen.add(record_id)
+    return {
+        "expected_manifest_records": len(manifest_set),
+        "actual_bucket_counts": {
+            name: len(ids) for name, ids in buckets.items()},
+        "actual_submitted_total": len(submitted),
+        "unknown_count": len(set(submitted) - manifest_set),
+        "overlap_count": len(overlap),
+        "missing_count": len(manifest_set - seen),
+    }
+
+
 def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
                          brief_ids, body_reject_ids,
                          already_curated_ids,
@@ -1996,14 +2061,25 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
             overlap.add(record_id)
         seen.add(record_id)
     missing = sorted(manifest_set - seen)
+    expected_vs_actual = exact_cover_expected_vs_actual(
+        manifest_ids, buckets)
     if unknown or overlap or missing:
         raise DecisionIndexError(
             "decision_index_exact_cover_mismatch",
-            "exact cover broken: unknown=%s overlap=%s missing=%s; "
-            "headline rejects + briefs + body rejects + "
-            "already_curated + below-pool + pool-undecided "
-            "must partition the manifest exactly, ID-level"
-            % (unknown, sorted(overlap), missing))
+            "exact cover broken: expected %d manifest records, "
+            "actual buckets %s (submitted total %d, unknown %d, "
+            "overlap %d, missing %d); unknown=%s overlap=%s "
+            "missing=%s; headline rejects + briefs + body "
+            "rejects + already_curated + below-pool + "
+            "pool-undecided must partition the manifest "
+            "exactly, ID-level"
+            % (expected_vs_actual["expected_manifest_records"],
+               expected_vs_actual["actual_bucket_counts"],
+               expected_vs_actual["actual_submitted_total"],
+               expected_vs_actual["unknown_count"],
+               expected_vs_actual["overlap_count"],
+               expected_vs_actual["missing_count"],
+               unknown, sorted(overlap), missing))
     return {
         "manifest_records": len(manifest_ids),
         "headline_reject": len(headline),
@@ -2013,6 +2089,7 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
         "ranked_pool": len(pool),
         "not_selected_below_pool": len(below),
         "pool_undecided": len(undecided),
+        "expected_vs_actual": expected_vs_actual,
         "complete": True,
     }
 

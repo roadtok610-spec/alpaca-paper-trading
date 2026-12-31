@@ -91,6 +91,7 @@ from .decision_index import (
     TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
     build_closed_run,
+    exact_cover_expected_vs_actual,
     index_key,
     merge_run,
     parse_index,
@@ -468,6 +469,24 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             "never conflated with zero"
             % (run_id, len(report["reject_ids"])))
 
+    # Expected-vs-actual exact-cover logging (item (4),
+    # Primary Dec 31, 2026): computed from the same buckets
+    # build_closed_run verifies, carried in the close report
+    # on success and named in the mismatch detail on failure,
+    # so the arithmetic is in the run log either way.
+    pool_undecided_ids = sorted(
+        set(report["ranked_pool_ids"])
+        - set(brief_ids) - set(body_ids))
+    exact_cover = exact_cover_expected_vs_actual(
+        [pair[0] for pair in pairs], {
+            "headline_reject": report["reject_ids"],
+            "brief": brief_ids,
+            "body_reject": body_ids,
+            "already_curated": report["already_curated_ids"],
+            "not_selected_below_pool": report[
+                "not_selected_below_pool_ids"],
+            "pool_undecided": pool_undecided_ids,
+        })
     try:
         run_entry = build_closed_run(
             run_id=run_id, manifest_key=manifest_key,
@@ -612,6 +631,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             "pool_undecided": run_entry["pool_undecided_count"],
         },
         "entries": len(run_entry["entries"]),
+        "exact_cover": dict(exact_cover, complete=True),
         "scrape_results_key": scrape_results_key,
         "scrape_results_status": scrape_results_status,
         "scrape_results_summary": scrape_results_summary,
