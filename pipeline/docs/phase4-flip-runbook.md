@@ -179,13 +179,16 @@ enable them.
 
 ## 5. First-write verification (report + manifest)
 
-Read the dispatch's full report from the run log or step
-summary — the workflow cats `pipeline-ingest-report.json`
-to the run log and renders it into the step summary, so
-that text is the automated verification route; do not
+Read the dispatch's full report from the run log only —
+the workflow cats `pipeline-ingest-report.json` there, and
+that text is the automated verification route. The step
+summary is not the full report: it is a capped 8 KiB
+allowlist readout (`MAX_SUMMARY_BYTES` in
+`pipeline/ingest/step_summary.py`), truncated by design, so
+do not verify the checks below from it alone. Do not
 download the report artifact in an automated run (an
-attended manual read of the artifact is the alternative) —
-and check, in order:
+attended manual read of the artifact is the alternative).
+Check, in order:
 
 - `outcome` is `success` (a `reason: "throttled"` tick with
   named `throttled_sources` is a counted non-failure, not a
