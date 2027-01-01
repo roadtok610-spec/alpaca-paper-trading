@@ -640,7 +640,11 @@ def derive_unfetchable_domain_flags(
 
     Pool flags in rank order (remainder included -- wherever
     the item lands in the pool), then below-pool flags in
-    bucket order. ``rank_before_tie_break`` comes from the
+    sorted bucket order (record_id order, matching
+    _check_id_bucket) regardless of submitted order -- the
+    validator pins flag order to the sorted bucket, so
+    deriving in submitted order fails closed on any unsorted
+    below-pool submission (cycle 33, canonical flags). ``rank_before_tie_break`` comes from the
     operator-submitted pre-prior pool order; without it a pool
     flag's before-rank is None here and the report validator
     refuses to persist it, so the before/after log cannot
@@ -667,7 +671,7 @@ def derive_unfetchable_domain_flags(
             "rank_before_tie_break": pre_rank.get(record_id),
             "rank_after_tie_break": index + 1,
         })
-    for record_id in below_pool_ids:
+    for record_id in sorted(below_pool_ids):
         match = _unfetchable_match(records_by_id.get(record_id))
         if match is None:
             continue
@@ -871,8 +875,13 @@ def _canonical_url_reason(record, shared_urls):
 def derive_canonical_url_flags(
         records_by_id, ranked_pool_ids, below_pool_ids):
     """Log-only canonical-URL flags, pool rank order then
-    below-pool bucket order (same footing as the v5
-    unfetchable flags). Headline rejects and already-curated
+    below-pool sorted bucket order (record_id order,
+    matching _check_id_bucket; same footing as the v5
+    unfetchable flags) regardless of submitted order -- the
+    validator pins flag order to the sorted bucket, so
+    deriving in submitted order failed triage closed 4x in
+    cycle 33 whenever flagged below-pool items were not
+    already monotonic in record_id. Headline rejects and already-curated
     items are not flagged: no brief copies their URL, and
     flagging them would bury the pool signal. A record absent
     from ``records_by_id`` flags missing -- never silently
@@ -890,7 +899,7 @@ def derive_canonical_url_flags(
     flags = []
     buckets = (
         ("ranked_pool", ranked_pool_ids),
-        ("not_selected_below_pool", below_pool_ids),
+        ("not_selected_below_pool", sorted(below_pool_ids)),
     )
     for bucket, ids in buckets:
         for index, record_id in enumerate(ids):

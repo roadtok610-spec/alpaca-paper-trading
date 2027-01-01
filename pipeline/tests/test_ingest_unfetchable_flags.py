@@ -90,6 +90,35 @@ class DeriveFlagsTestCase(unittest.TestCase):
         self.assertIsNone(flags[1]["rank_before_tie_break"])
         self.assertIsNone(flags[1]["rank_after_tie_break"])
 
+    def test_below_pool_flags_sorted_bucket_order(self):
+        # Same ordering contract as canonical_url_flags
+        # (cycle 33): below-pool flags in sorted record_id
+        # bucket order regardless of submitted order, so
+        # build_triage_report never fails closed on an
+        # unsorted below_pool submission.
+        pool = [rid(1)]
+        below = [rid(32), rid(10), rid(24)]
+        records = {rid(1): record(
+            rid(1), "https://example.com/one")}
+        for r in below:
+            records[r] = record(
+                r, "https://www.reuters.com/markets/%s" % r)
+        flags = derive_unfetchable_domain_flags(
+            records, pool, below, list(pool))
+        self.assertEqual(
+            [f["record_id"] for f in flags],
+            [rid(10), rid(24), rid(32)])
+        report = build_triage_report(
+            run_id=RUN, date_str=DATE,
+            manifest_key=MANIFEST_KEY,
+            reject_ids=[rid(9)],
+            ranked_pool_ids=pool,
+            below_pool_ids=below,
+            rank_tie_break="merit_only",
+            unfetchable_domain_flags=flags)
+        self.assertEqual(
+            report["unfetchable_domain_flags"], flags)
+
     def test_publisher_domain_only_no_lookalikes(self):
         pool = [rid(1), rid(2), rid(3), rid(4)]
         records = {
