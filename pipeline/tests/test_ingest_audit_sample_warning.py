@@ -197,6 +197,66 @@ class StepSummaryWarningTestCase(unittest.TestCase):
                 "Pipeline headline triage")
             self.assertNotIn("audit_sample_size_below_spec", text)
 
+    def test_negative_counts_are_malformed_and_not_rendered(self):
+        # #417 readout nit: a malformed warning must never
+        # render negative counts; any negative field drops
+        # the whole warning line.
+        base = warning(1, (10, 1), (8, 1))
+        variants = []
+        for key in ("requested_audit_sample_size",
+                    "spec_audit_sample_size"):
+            value = dict(base)
+            value[key] = -1
+            variants.append(value)
+        for key in ("strata_sizes", "sampled_counts"):
+            for stratum in ("headline_rejects",
+                            "not_selected_below_pool"):
+                value = dict(base)
+                value[key] = dict(base[key])
+                value[key][stratum] = -1
+                variants.append(value)
+        for value in variants:
+            text = render_summary(
+                {"outcome": "success",
+                 "false_negative_sampling": {
+                     "audit_sample_size_warning": value}},
+                "Pipeline headline triage")
+            self.assertNotIn("audit_sample_size_below_spec", text)
+            self.assertNotIn("=-1", text)
+
+    def test_duplicate_reasons_render_once_in_order(self):
+        # #417 readout nit: duplicate (malformed) reasons
+        # dedupe before rendering, first occurrence wins;
+        # unknown and non-string reasons still drop.
+        value = warning(1, (10, 1), (8, 1))
+        value["reasons"] = [
+            "sampled_below_min_spec_stratum_size:"
+            "headline_rejects",
+            "requested_below_spec_with_non_empty_strata",
+            "sampled_below_min_spec_stratum_size:"
+            "headline_rejects",
+            "unknown_reason",
+            ["not", "a", "string"],
+            "requested_below_spec_with_non_empty_strata",
+        ]
+        text = render_summary(
+            {"outcome": "success",
+             "false_negative_sampling": {
+                 "audit_sample_size_warning": value}},
+            "Pipeline headline triage")
+        self.assertEqual(
+            text.count("sampled_below_min_spec_stratum_size:"
+                       "headline_rejects"), 1)
+        self.assertEqual(
+            text.count(
+                "requested_below_spec_with_non_empty_strata"), 1)
+        self.assertLess(
+            text.index("sampled_below_min_spec_stratum_size:"
+                       "headline_rejects"),
+            text.index(
+                "requested_below_spec_with_non_empty_strata"))
+        self.assertNotIn("unknown_reason", text)
+
 
 if __name__ == "__main__":
     unittest.main()
