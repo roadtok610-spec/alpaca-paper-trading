@@ -909,7 +909,7 @@ to dormant.
   sampled order with `audit_selection` rule/version/seed
   and empty/short-pool status named, reproducible from R2
   alone) and `scrape_results_key` naming the separate
-  `scrape-results/v1` object at
+  `scrape-results/v2` object (legacy v1 still parses at close, never upgraded; v2 adds bounded sanitized `transport_error_class`/`transport_error_message` on `transport_error` only, explicit null elsewhere, no headers/credentials, no retry) at
   `curated-index/scrape-results/<date>/<run-id>[.v<n>].json`
   the dispatch Puts after scrape: one entry per ranked-pool
   item in rank order incl. not-attempted/deferred remainder,
