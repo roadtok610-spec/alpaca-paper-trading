@@ -61,6 +61,20 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   log-if-present + index attempt, counted even when absent),
   one Put; cap projection for the Put is checked before it,
   and an idempotent no-op spends no Put at all.
+- Move-since-publication inputs (Primary ruling #pipeline
+  ts 1798761986.024289, option (a)): Data may submit
+  decision-time labelled prices with the close dispatch; they
+  persist as one move-since-publication/v1 object beside the
+  index (price + source + as-of + publication timestamp,
+  labelled outside research, computed move derived by code,
+  missing recorded missing). Absent input is not_submitted and
+  changes nothing. An identical resubmission is a no-op; a
+  different-bytes resubmission fails loud
+  (``move_inputs_conflict``) -- no overwrite, no backfill.
+  First submission after the run is already indexed (absent
+  at first close) fails loud ``move_inputs_late_submission``
+  with zero Puts -- hindsight prices never land on a closed
+  decision. Submitted timestamps after close now are refused.
 - A v4 triage report names its scrape-results object
   (scrape-results/v1, Data ruling option A): missing
   (``scrape_results_missing``) or invalid fails loud, nothing
@@ -87,20 +101,25 @@ from .cross_tick_dedupe import (
     select_headline_log,
 )
 from .decision_index import (
+    MOVE_INPUTS_SCHEMA,
     PENDING_AGE_BOUND_SECONDS,
     TRIAGE_REPORT_PREFIX,
     DecisionIndexError,
     build_closed_run,
+    build_move_inputs,
     exact_cover_expected_vs_actual,
     index_key,
+    move_inputs_key,
     merge_run,
     parse_index,
+    parse_move_inputs,
     parse_scrape_results,
     parse_triage_report,
     parse_triage_report_key,
     pending_run_age_seconds,
     select_triage_report_key,
     serialize_index,
+    serialize_move_inputs,
 )
 from .headline_triage import TriageError, curated_rejects_key
 from .triage_actions import LocalDirectoryStore
@@ -283,7 +302,7 @@ def _load_manifest(store, manifest_key, caps, *,
 
 def run_close_dispatch(store, *, run_id, date_str, writer=None,
                        dry_run=True, now=None,
-                       kill_switch_guard=None):
+                       kill_switch_guard=None, move_inputs=None):
     """One close-run dispatch; returns the counted report.
 
     Order is deliberate: dormancy + kill-switch checks before
@@ -507,6 +526,59 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
 
+    # Move-since-publication inputs (ruling above): built and
+    # footed against the standing report's ranked pool before
+    # any Put, so a non-pool or malformed entry indexes
+    # nothing. The existing-object read is Class B, counted
+    # even when absent, like the index attempt.
+    move_key = None
+    move_body = None
+    move_status = "not_submitted"
+    move_counts = None
+    if move_inputs is not None:
+        try:
+            move_obj = build_move_inputs(
+                run_id=run_id, date_str=date_str,
+                manifest_key=manifest_key,
+                triage_report_key=report_key,
+                ranked_pool_ids=report["ranked_pool_ids"],
+                entries=move_inputs, now=now)
+        except DecisionIndexError as exc:
+            raise CloseActionsError(
+                "invalid_move_inputs", exc.detail) from exc
+        move_key = move_inputs_key(date_str, run_id)
+        move_body = serialize_move_inputs(move_obj)
+        move_counts = move_obj["counts"]
+        existing_move = _get_bytes(store, move_key, caps)
+        if existing_move is None:
+            move_status = "recorded"
+        elif existing_move == move_body:
+            move_status = "already_recorded"
+            move_body = None
+        else:
+            # No overwrite, no backfill (Data condition): the
+            # standing decision-time inputs are the record; a
+            # later price would contaminate the calibration
+            # set. Name both shapes, change nothing.
+            try:
+                standing = parse_move_inputs(
+                    existing_move, expected_date=date_str,
+                    expected_run_id=run_id)
+                standing_detail = (
+                    "standing %s counts %r"
+                    % (MOVE_INPUTS_SCHEMA, standing["counts"]))
+            except DecisionIndexError as exc:
+                standing_detail = (
+                    "standing object is unreadable (%s)"
+                    % exc.detail)
+            raise CloseActionsError(
+                "move_inputs_conflict",
+                "move inputs at %r already stand with "
+                "different bytes (%s); submitted counts %r. "
+                "Decision-time inputs are never overwritten "
+                "or backfilled -- nothing was indexed"
+                % (move_key, standing_detail, move_counts))
+
     idx_key = index_key(date_str)
     index_body = _get_bytes(store, idx_key, caps)
     pending_others = []
@@ -578,6 +650,27 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             if other_id != run_id
             and other_id not in indexed_ids)
 
+    # Late-submission guard (Data/QA #415 BLOCK): inputs
+    # absent at first close must not land on a later re-close
+    # once the run stands in the index -- that is the backfill
+    # the freeze exists to prevent, with merely claimed as-ofs.
+    # move_status "recorded" means inputs were submitted and
+    # no move object stands; identical already_recorded and
+    # the move-standing/index-absent recovery (index Put
+    # failed after move Put) are untouched, as is
+    # dry-run-absent -> write-with-inputs (a dry run indexes
+    # nothing, so the run is not yet in the index).
+    if move_status == "recorded" and existing is not None \
+            and run_id in {run["run_id"]
+                           for run in existing["runs"]}:
+        raise CloseActionsError(
+            "move_inputs_late_submission",
+            "run %r already stands in index %r and no move "
+            "inputs stand at %r; submitting decision-time "
+            "prices now would backfill a closed decision -- "
+            "refusing, nothing was Put"
+            % (run_id, idx_key, move_key))
+
     generated_at = now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
     try:
@@ -587,17 +680,33 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
 
+    # Cap projection covers every Put this dispatch owes
+    # (move inputs + index) before the first one lands, so a
+    # cap refusal never leaves a half-closed run. Move inputs
+    # Put first: a failure after it re-closes idempotently
+    # (already_recorded), never re-prices.
+    pending_puts = []
+    if move_body is not None:
+        pending_puts.append((move_key, move_body))
     if merge_report["outcome"] != "idempotent_noop":
-        body = serialize_index(merged)
-        if caps.class_a_attempts + 1 > CLASS_A_PER_RUN \
-                or caps.put_attempts + 1 > PUT_PER_RUN \
-                or caps.bytes_written + len(body) > BYTES_PER_RUN:
+        pending_puts.append((idx_key, serialize_index(merged)))
+    if pending_puts:
+        total_bytes = sum(len(b) for _k, b in pending_puts)
+        if caps.class_a_attempts + len(pending_puts) \
+                > CLASS_A_PER_RUN \
+                or caps.put_attempts + len(pending_puts) \
+                > PUT_PER_RUN \
+                or caps.bytes_written + total_bytes \
+                > BYTES_PER_RUN:
             raise CapExceeded(
-                "cap projection refuses before the index Put: "
-                "1 Class A / 1 Put / %d bytes do not fit the "
-                "remaining ledger %s"
-                % (len(body), caps.usage()))
-        writer.put(idx_key, body, content_type="application/json")
+                "cap projection refuses before the close "
+                "Puts: %d Class A / %d Put / %d bytes do not "
+                "fit the remaining ledger %s"
+                % (len(pending_puts), len(pending_puts),
+                   total_bytes, caps.usage()))
+        for put_key, put_body in pending_puts:
+            writer.put(put_key, put_body,
+                       content_type="application/json")
 
     return {
         "outcome": merge_report["outcome"],
@@ -635,6 +744,9 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
         "scrape_results_key": scrape_results_key,
         "scrape_results_status": scrape_results_status,
         "scrape_results_summary": scrape_results_summary,
+        "move_inputs_key": move_key,
+        "move_inputs_status": move_status,
+        "move_inputs_counts": move_counts,
         "runs_in_index": merge_report["runs"],
         "pending_other_runs": pending_others,
         "index_gap": index_gap,
@@ -663,6 +775,11 @@ def main(argv=None):
     parser.add_argument("--store-dir", default=None,
                         help="Local store directory (fixtures/dev "
                              "only; the workflow never passes it).")
+    parser.add_argument(
+        "--move-inputs-json", default="",
+        help="Data-submitted move-since-publication entries "
+             "as a JSON list (option (a) labelled decision-time "
+             "prices; empty = not submitted).")
     parser.add_argument("--report", default=None)
     args = parser.parse_args(argv)
 
@@ -709,11 +826,26 @@ def main(argv=None):
             store = make_r2_store(args.mode, True, caps=caps)
             guard = make_kill_switch_guard(
                 args.mode, True, caps=caps)
+        move_inputs = None
+        if args.move_inputs_json.strip():
+            try:
+                move_inputs = json.loads(args.move_inputs_json)
+            except ValueError as exc:
+                raise CloseActionsError(
+                    "invalid_move_inputs",
+                    "move_inputs_json is not JSON: %s; nothing "
+                    "was read or written" % exc)
+            if not isinstance(move_inputs, list):
+                raise CloseActionsError(
+                    "invalid_move_inputs",
+                    "move_inputs_json must be a JSON list of "
+                    "entries, got %r; nothing was read or "
+                    "written" % (move_inputs,))
         report = run_close_dispatch(
             store, run_id=args.run_id, date_str=args.date,
             writer=writer, dry_run=(args.mode == "dry-run"),
             now=datetime.now(timezone.utc),
-            kill_switch_guard=guard)
+            kill_switch_guard=guard, move_inputs=move_inputs)
         return emit(report, 0)
     except (CloseActionsError, DecisionIndexError,
             WritePathUnavailable, R2StoreError, R2WriteError,

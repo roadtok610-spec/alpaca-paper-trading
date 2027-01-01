@@ -33,6 +33,11 @@ name: Pipeline close run (dormant, manual dispatch)
         description: "Run date YYYY-MM-DD (UTC)."
         required: true
         type: string
+      move_inputs_json:
+        description: "Optional Data-submitted move-since-publication entries as a JSON list (recorded: record_id, ticker, status, publication_timestamp, reference_price, reference_price_as_of, decision_price, decision_price_as_of, price_source; missing: record_id, ticker, status, publication_timestamp, missing_reason). Labelled outside research, computed move derived by code, missing recorded missing, no backfill. Empty = not submitted."
+        required: false
+        default: ""
+        type: string
       mode:
         description: "Run mode. Dry-run writes nothing and holds no R2 credentials; write also requires the CURATION_WRITES_ENABLED repo variable (Ben gate)."
         required: true
@@ -70,11 +75,13 @@ jobs:
           CLOSE_RUN_ID: ${{ inputs.run_id }}
           CLOSE_DATE: ${{ inputs.date }}
           CLOSE_MODE: ${{ inputs.mode }}
+          CLOSE_MOVE_INPUTS_JSON: ${{ inputs.move_inputs_json }}
         run: |
           python3 -m pipeline.ingest.close_actions \
             --run-id "$CLOSE_RUN_ID" \
             --date "$CLOSE_DATE" \
             --mode "$CLOSE_MODE" \
+            --move-inputs-json "$CLOSE_MOVE_INPUTS_JSON" \
             --report pipeline-close-report.json
           cat pipeline-close-report.json
       - name: Step summary (report readout)

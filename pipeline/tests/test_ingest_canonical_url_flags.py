@@ -123,6 +123,22 @@ class DeriveFlagsTestCase(unittest.TestCase):
             [(rid(1), "shared_canonical_url"),
              (rid(2), "shared_canonical_url")])
 
+    def test_bare_question_mark_is_not_a_query(self):
+        # Data nit on #414 (APPROVE WITH NITS @b1f78f2), bound
+        # as follow-up by Primary ts 1798769158.264909: a bare
+        # "?" carries no article identity, so /news? is still a
+        # generic landing; /news?p=1 keeps the query exemption.
+        pool = [rid(1), rid(2)]
+        records = {
+            rid(1): record(rid(1), "https://example.com/news?"),
+            rid(2): record(rid(2),
+                           "https://example.com/news?p=1"),
+        }
+        flags = derive_canonical_url_flags(records, pool, [])
+        self.assertEqual(
+            [(f["record_id"], f["reason"]) for f in flags],
+            [(rid(1), "generic_landing_url")])
+
     def test_missing_record_is_missing_canonical(self):
         flags = derive_canonical_url_flags({}, [rid(1)], [])
         self.assertEqual(len(flags), 1)
