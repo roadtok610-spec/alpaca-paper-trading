@@ -72,9 +72,10 @@ class FinnhubRegistryTestCase(unittest.TestCase):
         # joined the same day shadow q30; TheStreet joined
         # Dec 30, 2026 shadow q30; Zero Hedge joined Dec 30,
         # 2026 shadow q30; CNBC Top News joined Dec 30, 2026
-        # shadow q30, last in registry order.
-        self.assertEqual(enabled[-1]["id"], "cnbc-top-news")
-        self.assertEqual(len(enabled), 13)
+        # shadow q30; BBC Business enabled Jan 1, 2027 q30
+        # (Ben ruling via Primary), last in registry order.
+        self.assertEqual(enabled[-1]["id"], "bbc-business")
+        self.assertEqual(len(enabled), 14)
 
     def test_feed_url_carries_no_token(self):
         # The recorded feed_url must be safe to print in every

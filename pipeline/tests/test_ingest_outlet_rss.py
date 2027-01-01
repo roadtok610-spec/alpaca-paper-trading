@@ -23,10 +23,15 @@ cnbc-finance is a slow curated section feed, Top News churns,
 Business News is slow curated too and stays unregistered;
 storage not covered by Ben's Dec 29 ruling, shadow-only).
 BBC Business registered DISABLED Dec 30, 2026 (Ben option (a)
-terms ruling via Primary; the firsthand feed/body probe is
-still owed -- both QA's and Pipeline's permitted probe routes
-refused BBC URLs, non-evidence about the BBC -- so nothing
-polls it until the flip PR lands that evidence). Nothing polls
+terms ruling via Primary; both QA's and Pipeline's permitted
+probe routes refused BBC URLs, non-evidence about the BBC),
+then ENABLED Jan 1, 2027 on Ben's direct ruling via Primary
+(#pipeline ts 1798842655.379009): flip enabled +
+storage_accepted, first ticks are the feed/body verification,
+disable again on bot-wall/robots evidence. terms_status
+"verified" records Ben's paper/non-commercial reading (the
+Business Insider pattern), NOT a firsthand feed/robots/body
+probe, which remains UNVERIFIED until those ticks. Nothing polls
 the disabled outlets: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
@@ -140,7 +145,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "oilprice-main",
                                     "thestreet-full",
                                     "zero-hedge-feed",
-                                    "cnbc-top-news")
+                                    "cnbc-top-news",
+                                    "bbc-business")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -190,7 +196,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "oilprice-main",
                           "thestreet-full",
                           "zero-hedge-feed",
-                          "cnbc-top-news"])
+                          "cnbc-top-news",
+                          "bbc-business"])
 
     def test_nasdaq_removed_registered_disabled(self):
         # Ben ruling Dec 29, 2026 via Primary (#pipeline
@@ -233,27 +240,34 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertIn("STORAGE NOT COVERED", top["notes"])
         self.assertIn("1798581128.078689", top["notes"])
 
-    def test_bbc_business_registered_disabled_pending_probe(self):
-        # Ben option (a) via Primary (#pipeline
-        # ts 1798644500.087259): paper/non-commercial reading
-        # covers BBC like Business Insider, shadow-first once
-        # a permitted route verifies feed/body firsthand.
-        # Neither QA's nor Pipeline's probe route could load
-        # a BBC URL (non-evidence about the BBC), so this
-        # slice registers it DISABLED with the probe still
-        # owed; enabling without terms verification is
-        # rejected per-outlet below, q30 floor pinned in
-        # registry validation.
+    def test_bbc_business_enabled_ben_ruling_first_ticks_probe(self):
+        # Registered DISABLED Dec 30, 2026 (Ben option (a) via
+        # Primary, #pipeline ts 1798644500.087259; neither
+        # QA's nor Pipeline's probe route could load a BBC
+        # URL, non-evidence about the BBC). ENABLED Jan 1,
+        # 2027 on Ben's direct ruling via Primary (#pipeline
+        # ts 1798842655.379009): enabled + storage_accepted,
+        # q30 tick-phase offset 0 (balances the offset-0 /
+        # offset-15 outlet split 4/4), first ticks are the
+        # feed/body verification, disable again on
+        # bot-wall/robots evidence. terms_status "verified"
+        # records Ben's paper/non-commercial reading (the
+        # Business Insider pattern), not a firsthand probe:
+        # the notes must keep saying UNVERIFIED until the
+        # first ticks land, so nobody reads the flip as
+        # probe evidence it does not have.
         by_id = {s["id"]: s for s in self.outlets}
         bbc = by_id["bbc-business"]
-        self.assertFalse(bbc["enabled"])
-        self.assertEqual(bbc["terms_status"],
-                         "pending-verification")
+        self.assertTrue(bbc["enabled"])
+        self.assertTrue(bbc["storage_accepted"])
+        self.assertEqual(bbc["terms_status"], "verified")
         self.assertEqual(bbc["poll_interval_minutes"], 30)
-        self.assertNotIn("cadence_mode", bbc)
+        self.assertEqual(bbc["cadence_mode"], "tick-phase")
+        self.assertEqual(bbc["phase_offset_minutes"], 0)
         self.assertIn("1798644500.087259", bbc["notes"])
+        self.assertIn("1798842655.379009", bbc["notes"])
         self.assertIn("UNVERIFIED", bbc["notes"])
-        self.assertNotIn(
+        self.assertIn(
             "bbc-business",
             [s["id"] for s in enabled_sources(self.registry)])
 
