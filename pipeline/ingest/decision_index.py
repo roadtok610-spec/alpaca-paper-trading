@@ -104,7 +104,8 @@ TRIAGE_REPORT_SCHEMA_V4 = "triage-report/v4"
 TRIAGE_REPORT_SCHEMA_V3 = "triage-report/v3"
 TRIAGE_REPORT_SCHEMA_V2 = "triage-report/v2"
 TRIAGE_REPORT_SCHEMA_V1 = "triage-report/v1"
-SCRAPE_RESULTS_SCHEMA = "scrape-results/v1"
+SCRAPE_RESULTS_SCHEMA = "scrape-results/v2"
+SCRAPE_RESULTS_SCHEMA_V1 = "scrape-results/v1"
 # Audit-sample selection (Data acceptance #pipeline ts
 # 1798706771.405239, split ruling ts 1798710362.237099): the
 # persisted triage report carries the exact sampled IDs in
@@ -1921,7 +1922,7 @@ def parse_triage_report(payload, *, expected_date=None,
         expected_run_id=expected_run_id)
 
 
-# --- scrape-results/v1 -------------------------------------------
+# --- scrape-results/v2 (v1 legacy parse) ------------------------
 # Per-item scrape outcomes persisted as their own object Put
 # after scrape (Data ruling #pipeline ts 1798717546.934369
 # option A; QA edges ts 1798718157.926739; Primary assignment
@@ -1931,7 +1932,13 @@ def parse_triage_report(payload, *, expected_date=None,
 # deferred remainder, named in R2 rather than inferred -- so
 # a cycle's scrape reasons (robots rule/group/URL, bot-wall,
 # decode, headline/body mismatch) reproduce from R2 alone
-# instead of dispatch stdout. final_url only (no decoded_url:
+# instead of dispatch stdout. v2 (Primary assignment
+# #pipeline ts 1798769158.791019) adds transport_error_class /
+# transport_error_message: bounded sanitized exception detail
+# on reason=transport_error only, explicit null elsewhere, so
+# timeout vs reset vs masked status reproduces from R2. v1
+# objects still parse (detail absent, never upgraded, detail
+# smuggled into v1 is corrupt). final_url only (no decoded_url:
 # it duplicates the record/decode path), explicit null where
 # no fetch landed (feed-body materialized, not-attempted).
 SCRAPE_RESULT_STATUSES = (
@@ -1959,7 +1966,7 @@ _SCRAPE_SUMMARY_KEYS = frozenset({
     "not_attempted_time_budget", "failed_by_reason",
     "target_scraped", "target_reached", "pool_exhausted",
     "stop_reason"})
-_SCRAPE_ENTRY_KEYS = frozenset({
+_SCRAPE_ENTRY_KEYS_V1 = frozenset({
     "article_id", "rank", "tranche", "status", "reason",
     "outlet", "final_url", "body_key", "body_source",
     "body_depth", "robots_fetch_status",
@@ -1967,6 +1974,10 @@ _SCRAPE_ENTRY_KEYS = frozenset({
     "robots_txt_url", "decode_reason", "extracted_chars",
     "size", "fetched_at", "extractor",
     "headline_tokens_checked", "headline_tokens_matched"})
+_SCRAPE_ENTRY_KEYS = _SCRAPE_ENTRY_KEYS_V1 | frozenset({
+    "transport_error_class", "transport_error_message"})
+_TRANSPORT_CLASS_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _SCRAPE_STOP_REASONS = frozenset({
     "target_reached", "deferred_cap", "time_budget",
     "pool_exhausted"})
@@ -2037,6 +2048,10 @@ def _scrape_entry_from_result(result, position):
             result.get("headline_tokens_checked"),
         "headline_tokens_matched":
             result.get("headline_tokens_matched"),
+        "transport_error_class":
+            result.get("transport_error_class"),
+        "transport_error_message":
+            result.get("transport_error_message"),
     }
 
 
@@ -2084,7 +2099,7 @@ def _scrape_summary(entries, *, target_scraped, stop_reason):
 def build_scrape_results(*, run_id, date_str, manifest_key,
                          partition_version, triage_report_key,
                          scrape):
-    """The persisted scrape-results object, scrape-results/v1.
+    """The persisted scrape-results object, scrape-results/v2.
 
     ``scrape`` is the scrape_survivors report dict; entries
     are whitelisted from its results[] in rank order and the
@@ -2116,13 +2131,17 @@ def build_scrape_results(*, run_id, date_str, manifest_key,
     })
 
 
-def _validate_scrape_entry(entry, position):
+def _validate_scrape_entry(entry, position,
+                           schema=SCRAPE_RESULTS_SCHEMA):
+    expected_keys = (_SCRAPE_ENTRY_KEYS_V1
+                     if schema == SCRAPE_RESULTS_SCHEMA_V1
+                     else _SCRAPE_ENTRY_KEYS)
     if not isinstance(entry, dict) \
-            or set(entry) != _SCRAPE_ENTRY_KEYS:
+            or set(entry) != expected_keys:
         raise _corrupt(
             "scrape result entry keys %r are not exactly %s"
             % (sorted(entry) if isinstance(entry, dict)
-               else entry, sorted(_SCRAPE_ENTRY_KEYS)))
+               else entry, sorted(expected_keys)))
     article_id = _check_record_id(
         entry["article_id"], label="article_id")
     if entry["rank"] != position + 1:
@@ -2287,6 +2306,27 @@ def _validate_scrape_entry(entry, position):
         raise _corrupt(
             "scrape result %s headline tokens %r/%r do not foot"
             % (article_id, checked, matched))
+    if schema != SCRAPE_RESULTS_SCHEMA_V1:
+        error_class = _check_optional_text(
+            entry["transport_error_class"],
+            "transport_error_class", max_len=100)
+        error_message = _check_optional_text(
+            entry["transport_error_message"],
+            "transport_error_message", max_len=300)
+        if reason == "transport_error":
+            if error_class is None or not _TRANSPORT_CLASS_RE \
+                    .match(error_class):
+                raise _corrupt(
+                    "scrape result %s transport_error without "
+                    "a bounded exception class (%r)"
+                    % (article_id, error_class))
+        elif error_class is not None \
+                or error_message is not None:
+            raise _corrupt(
+                "scrape result %s reason %r carries transport "
+                "detail %r/%r; detail is transport_error only"
+                % (article_id, reason, error_class,
+                   error_message))
     return dict(entry)
 
 
@@ -2308,10 +2348,12 @@ def _validate_scrape_results(obj, *, expected_date=None,
             "scrape results keys %r are not exactly %s"
             % (sorted(obj) if isinstance(obj, dict) else obj,
                sorted(_SCRAPE_RESULTS_KEYS)))
-    if obj["schema"] != SCRAPE_RESULTS_SCHEMA:
+    if obj["schema"] not in (SCRAPE_RESULTS_SCHEMA,
+                             SCRAPE_RESULTS_SCHEMA_V1):
         raise _corrupt(
-            "scrape results schema %r is not %r"
-            % (obj["schema"], SCRAPE_RESULTS_SCHEMA))
+            "scrape results schema %r is not %r or legacy %r"
+            % (obj["schema"], SCRAPE_RESULTS_SCHEMA,
+               SCRAPE_RESULTS_SCHEMA_V1))
     run_id = _check_run_id(obj["run_id"])
     date_str = _check_date(obj["date"])
     if expected_run_id is not None and run_id != expected_run_id:
@@ -2373,7 +2415,8 @@ def _validate_scrape_results(obj, *, expected_date=None,
         raise _corrupt(
             "scrape results has %d entries, over the ruled "
             "pool cap 24" % len(obj["results"]))
-    entries = [_validate_scrape_entry(entry, position)
+    entries = [_validate_scrape_entry(
+                   entry, position, schema=obj["schema"])
                for position, entry in enumerate(obj["results"])]
     if ranked_pool_ids is not None and [
             e["article_id"] for e in entries] \

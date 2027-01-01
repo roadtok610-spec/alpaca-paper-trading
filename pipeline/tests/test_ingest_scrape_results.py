@@ -150,7 +150,7 @@ class CoreTestCase(unittest.TestCase):
             triage_report_key=triage_report_key(DATE, RUN),
             scrape=scrape_dict(
                 [scraped_entry(2, 1), materialized]))
-        self.assertEqual(obj["schema"], "scrape-results/v1")
+        self.assertEqual(obj["schema"], "scrape-results/v2")
         first, second = obj["results"]
         # final_url only: decoded/source URLs never persist.
         self.assertNotIn("decoded_url", first)

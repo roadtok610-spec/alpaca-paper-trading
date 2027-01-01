@@ -201,6 +201,68 @@ class ScraperError(Exception):
     mirroring headline triage -- a body must never land under a
     guessed or duplicated article_id."""
 
+# Transport-error detail (Primary assignment #pipeline ts
+# 1798769158.791019): a transport_error persists the bounded,
+# sanitized exception class + truncated message so timeout vs
+# connection-reset vs masked status is distinguishable from
+# scrape-results/v2. No headers, no credentials: credential-
+# shaped values and URL userinfo are redacted before the
+# message is truncated, control characters collapse to spaces.
+TRANSPORT_ERROR_MESSAGE_MAX = 300
+# Credential shapes pinned by Data/QA BLOCK on PR #416
+# (#prs ts 1798789568.629289 / 1798790202.087389): the
+# Authorization branch consumes scheme + credential (Basic,
+# not only Bearer), quoted keys/values match (headers-dict
+# repr), and Cookie consumes every name=value pair, not
+# just the first. A quoted value is consumed whole.
+_TRANSPORT_AUTH_RE = re.compile(
+    r"(?i)(['\"]?authorization['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|"
+    r"(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s'\"]+)")
+_TRANSPORT_COOKIE_RE = re.compile(
+    r"(?i)(['\"]?(?:set-)?cookie['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|"
+    r"[^\s;,'\"]+(?:\s*;\s*[^\s;,'\"=]+=[^\s;,'\"]*)*)")
+_TRANSPORT_SECRET_RE = re.compile(
+    r"(?i)(['\"]?(?:api[_-]?key|access[_-]?token|token|"
+    r"secret|password)['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"]+)")
+_TRANSPORT_BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
+_TRANSPORT_USERINFO_RE = re.compile(
+    r"(https?://)[^/@\s]+@")
+_TRANSPORT_CLASS_RE = re.compile(r"[^A-Za-z0-9_.]")
+
+
+def transport_error_detail(exc):
+    """(class, message-or-None) for a transport exception."""
+    cls = type(exc)
+    name = "%s.%s" % (cls.__module__, cls.__qualname__)
+    # Truncation must not end on a dot: the scrape-results
+    # validator rejects a trailing-dot class name.
+    name = _TRANSPORT_CLASS_RE.sub("", name)[:100] \
+        .rstrip(".") or "UnknownTransportError"
+    try:
+        message = str(exc)
+    except Exception:
+        message = ""
+    message = _TRANSPORT_AUTH_RE.sub(
+        r"\1[redacted]", message)
+    message = _TRANSPORT_COOKIE_RE.sub(
+        r"\1[redacted]", message)
+    message = _TRANSPORT_SECRET_RE.sub(
+        r"\1[redacted]", message)
+    message = _TRANSPORT_BEARER_RE.sub(
+        "Bearer [redacted]", message)
+    message = _TRANSPORT_USERINFO_RE.sub(r"\1[redacted]@",
+                                         message)
+    message = " ".join(message.split())
+    message = "".join(
+        ch if ch.isprintable() else " " for ch in message)
+    message = " ".join(message.split())
+    return name, (message[:TRANSPORT_ERROR_MESSAGE_MAX]
+                  or None)
+
+
 
 def body_key(date_str, article_id):
     """bodies/<YYYY-MM-DD>/<article_id>.txt, validated not sanitised."""
@@ -1179,12 +1241,20 @@ class _Scraper:
             self.article_fetches += 1
             try:
                 status, headers, body = self._get(current)
-            except Exception:
+            except Exception as exc:
                 result["reason"] = "transport_error"
+                (result["transport_error_class"],
+                 result["transport_error_message"]) = \
+                    transport_error_detail(exc)
                 return result
             if not isinstance(status, int) \
                     or isinstance(status, bool):
                 result["reason"] = "transport_error"
+                result["transport_error_class"] = \
+                    "pipeline.NonIntegerStatus"
+                result["transport_error_message"] = \
+                    "transport returned status of type %s" \
+                    % type(status).__name__
                 return result
             if status in (301, 302, 303, 307, 308):
                 location = _header(headers, "location")

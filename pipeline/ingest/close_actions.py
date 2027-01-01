@@ -76,7 +76,7 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   with zero Puts -- hindsight prices never land on a closed
   decision. Submitted timestamps after close now are refused.
 - A v4 triage report names its scrape-results object
-  (scrape-results/v1, Data ruling option A): missing
+  (scrape-results/v2, legacy v1 still parses): missing
   (``scrape_results_missing``) or invalid fails loud, nothing
   indexed; legacy v1-v3 reports close with scrape-results
   state ``not_recorded_legacy_schema``.
