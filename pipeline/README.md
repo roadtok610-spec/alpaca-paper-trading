@@ -180,9 +180,29 @@ to dormant.
   Report and manifest carry `throttled_sources` so throttle rate
   per source/host stays measurable; a tick where every fetched
   source throttled reports `records=0`, `reason="throttled"`,
-  never a bare success. No streak escalation yet — no durable
-  cross-run state exists while R2 writes are dormant; the Phase 3
-  runbook owns the threshold proposal.
+  never a bare success.
+  Google throttle ruling (Primary, Jan 1, 2027, #pipeline ts
+  1798805227.827429): keep `google-news-earnings-guidance` at q15,
+  with no rotation and no cooldown. The `http_429` is treated as a
+  per-IP budget signal on shared Actions runners — our 4 req/hr is
+  not the load driving it, so polling less does not buy a cleaner
+  IP and a cooldown after a random-IP 429 only lengthens the gap
+  between draws. Evidence so far is latency, not loss: throttled
+  ticks have been singles with recovery on the next tick, `failures[]`
+  empty, no compounding failure, and the next clean tick re-fetches
+  the feed window; a streak of >=3 has never tripped post-ruling.
+  Replacement revisit triggers, counted on a literal rolling-24h
+  basis (the QA monitor names the basis and denominator, and reports
+  due ticks, throttled count, success %, and longest gap per rolling
+  24h): revisit if (a) streak >=3 consecutive throttled due ticks,
+  (b) success rate <50% of due ticks over rolling 24h, (c) a throttle
+  coincides with another source failing, or (d) there is any evidence
+  of permanent loss (a story that aged out of the feed window between
+  successes). The earlier >=4 zero-record ticks/rolling-24h count
+  trigger is retired — it fires on noise already accepted. The new
+  triggers evaluate from Primary's Jan 1 post; (b) first has a full
+  window Jan 2 ~05:04 MST, while (a)/(c)/(d) trip immediately if they
+  occur. This ruling changes no cadence or registry behaviour.
 - Per-source failure isolation (Ben Dec 30, 2026, via Data
   #pipeline ts 1798697041.816579, after the 22:15 MST tick
   aborted whole-tick on one source's `feed_parse_error` with no
