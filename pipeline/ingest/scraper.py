@@ -209,9 +209,24 @@ class ScraperError(Exception):
 # shaped values and URL userinfo are redacted before the
 # message is truncated, control characters collapse to spaces.
 TRANSPORT_ERROR_MESSAGE_MAX = 300
+# Credential shapes pinned by Data/QA BLOCK on PR #416
+# (#prs ts 1798789568.629289 / 1798790202.087389): the
+# Authorization branch consumes scheme + credential (Basic,
+# not only Bearer), quoted keys/values match (headers-dict
+# repr), and Cookie consumes every name=value pair, not
+# just the first. A quoted value is consumed whole.
+_TRANSPORT_AUTH_RE = re.compile(
+    r"(?i)(['\"]?authorization['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|"
+    r"(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s'\"]+)")
+_TRANSPORT_COOKIE_RE = re.compile(
+    r"(?i)(['\"]?(?:set-)?cookie['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|"
+    r"[^\s;,'\"]+(?:\s*;\s*[^\s;,'\"=]+=[^\s;,'\"]*)*)")
 _TRANSPORT_SECRET_RE = re.compile(
-    r"(?i)\b(authorization|cookie|api[_-]?key|access[_-]?token|"
-    r"token|secret|password)\b(\s*[:=]\s*)(?:bearer\s+)?\S+")
+    r"(?i)(['\"]?(?:api[_-]?key|access[_-]?token|token|"
+    r"secret|password)['\"]?\s*[:=]\s*)"
+    r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"]+)")
 _TRANSPORT_BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
 _TRANSPORT_USERINFO_RE = re.compile(
     r"(https?://)[^/@\s]+@")
@@ -222,14 +237,20 @@ def transport_error_detail(exc):
     """(class, message-or-None) for a transport exception."""
     cls = type(exc)
     name = "%s.%s" % (cls.__module__, cls.__qualname__)
+    # Truncation must not end on a dot: the scrape-results
+    # validator rejects a trailing-dot class name.
     name = _TRANSPORT_CLASS_RE.sub("", name)[:100] \
-        or "UnknownTransportError"
+        .rstrip(".") or "UnknownTransportError"
     try:
         message = str(exc)
     except Exception:
         message = ""
+    message = _TRANSPORT_AUTH_RE.sub(
+        r"\1[redacted]", message)
+    message = _TRANSPORT_COOKIE_RE.sub(
+        r"\1[redacted]", message)
     message = _TRANSPORT_SECRET_RE.sub(
-        r"\1\2[redacted]", message)
+        r"\1[redacted]", message)
     message = _TRANSPORT_BEARER_RE.sub(
         "Bearer [redacted]", message)
     message = _TRANSPORT_USERINFO_RE.sub(r"\1[redacted]@",

@@ -86,6 +86,47 @@ class ScraperDetailTestCase(unittest.TestCase):
         self.assertNotIn("\n", message)
         self.assertLessEqual(len(message), 300)
 
+    def test_block_credential_shapes_redacted(self):
+        # Data/QA BLOCK shapes on PR #416 (#prs ts
+        # 1798789568.629289 / 1798790202.087389): Basic
+        # scheme + credential, quoted keys/values, and
+        # every Cookie pair -- not just the first.
+        shapes = [
+            "Authorization: Basic %s",
+            "{'Authorization': 'Basic %s'}",
+            '{"api_key": "%s"}',
+            "{'api_key': '%s'}",
+            "{'Cookie': 'session=%s'}",
+            "Cookie: session=%s; theme=other-value retrying",
+            "Cookie: a=first-value; b=%s",
+        ]
+        for shape in shapes:
+            secret = "s3cr3t-shape-value"
+            with self.subTest(shape=shape):
+                result = scrape_one(
+                    ConnectionError(shape % secret))
+                message = result["transport_error_message"]
+                self.assertNotIn(secret, message)
+                self.assertNotIn("other-value", message)
+                self.assertNotIn("first-value", message)
+                self.assertIn("[redacted]", message)
+        # Text after the cookie pairs survives redaction.
+        result = scrape_one(ConnectionError(
+            "Cookie: a=first-value; b=second-value retrying"))
+        self.assertIn("retrying",
+                      result["transport_error_message"])
+
+    def test_class_name_truncation_never_ends_on_dot(self):
+        # 99-char module + "." lands exactly on the
+        # 100-char bound; the validator rejects a
+        # trailing-dot class name.
+        cls = type("Boom", (Exception,),
+                   {"__module__": "a" * 99})
+        result = scrape_one(cls("boom"))
+        name = result["transport_error_class"]
+        self.assertEqual(name, "a" * 99)
+        self.assertFalse(name.endswith("."))
+
     def test_empty_message_is_explicit_null(self):
         result = scrape_one(TimeoutError())
         self.assertEqual(result["transport_error_class"],
