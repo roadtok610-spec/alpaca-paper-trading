@@ -139,6 +139,40 @@ class DeriveFlagsTestCase(unittest.TestCase):
             [(f["record_id"], f["reason"]) for f in flags],
             [(rid(1), "generic_landing_url")])
 
+    def test_below_pool_flags_sorted_bucket_order(self):
+        # Cycle 33 (Jan 1): triage failed closed 4x because
+        # derive emitted below-pool flags in submitted order
+        # while build_triage_report sorts non-pool buckets by
+        # record_id (_check_id_bucket) and the validator pins
+        # flag order to that sorted bucket. Submitted order
+        # must not matter: flags come out pool rank order,
+        # then below-pool in sorted record_id order, and the
+        # report builds without the operator pre-sorting
+        # below_pool_ids.
+        pool = [rid(1)]
+        below = [rid(32), rid(10), rid(24), rid(6)]
+        records = {
+            rid(1): record(rid(1), "https://example.com/news"),
+        }
+        for r in below:
+            records[r] = record(r, "https://example.com/news")
+        flags = derive_canonical_url_flags(records, pool, below)
+        self.assertEqual(
+            [f["record_id"] for f in flags],
+            [rid(1), rid(6), rid(10), rid(24), rid(32)])
+        report = build_triage_report(
+            run_id=RUN, date_str=DATE,
+            manifest_key=MANIFEST_KEY,
+            reject_ids=[rid(9)],
+            ranked_pool_ids=pool,
+            below_pool_ids=below,
+            rank_tie_break="merit_only",
+            canonical_url_flags=flags)
+        self.assertEqual(
+            report["not_selected_below_pool_ids"],
+            [rid(6), rid(10), rid(24), rid(32)])
+        self.assertEqual(report["canonical_url_flags"], flags)
+
     def test_missing_record_is_missing_canonical(self):
         flags = derive_canonical_url_flags({}, [rid(1)], [])
         self.assertEqual(len(flags), 1)
