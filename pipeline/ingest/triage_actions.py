@@ -502,6 +502,46 @@ def _load_run(store, run_id, caps):
     return manifest_key, manifest, records
 
 
+AUDIT_SAMPLE_SPEC_SIZE = 5
+
+
+def audit_sample_size_warning(requested, *, strata_sizes,
+                              sampled_counts):
+    """Named below-spec audit warning, or None (Primary ruling
+    #curation ts 1798787170.591359).
+
+    The spec is 5 sampled per stratum. Warn -- never fail
+    loud, so a deliberate test dispatch still runs -- when
+    (a) the requested size is below spec with non-empty
+    strata, or (b) a sampled count is below
+    min(spec, stratum size), catching a code-side shortfall
+    even at a spec-sized request. The warning carries the
+    requested size, the spec, the strata sizes and the
+    sampled counts so the thinning is visible in-cycle.
+    """
+    reasons = []
+    if requested < AUDIT_SAMPLE_SPEC_SIZE \
+            and any(size > 0 for size in strata_sizes.values()):
+        reasons.append(
+            "requested_below_spec_with_non_empty_strata")
+    for stratum, size in strata_sizes.items():
+        if sampled_counts[stratum] < min(
+                AUDIT_SAMPLE_SPEC_SIZE, size):
+            reasons.append(
+                "sampled_below_min_spec_stratum_size:%s"
+                % stratum)
+    if not reasons:
+        return None
+    return {
+        "warning": "audit_sample_size_below_spec",
+        "requested_audit_sample_size": requested,
+        "spec_audit_sample_size": AUDIT_SAMPLE_SPEC_SIZE,
+        "strata_sizes": dict(strata_sizes),
+        "sampled_counts": dict(sampled_counts),
+        "reasons": reasons,
+    }
+
+
 def _validate_audit_sample_size(audit_sample_size):
     """Refuse a bad audit sample size before any store read,
     Put, or fetch (Data BLOCK on #300: it was validated only
@@ -1116,6 +1156,25 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "below_pool_status":
             submitted_report["audit_selection"]
             ["below_pool_status"],
+        # Named below-spec warning (explicit null when the
+        # sample meets spec), derived from the persisted
+        # report's actual sampled lists so a code-side
+        # shortfall warns too. Warning only, never fail-loud.
+        "audit_sample_size_warning":
+            audit_sample_size_warning(
+                audit_sample_size,
+                strata_sizes={
+                    "headline_rejects": len(reject_ids),
+                    "not_selected_below_pool":
+                        len(below_pool_ids),
+                },
+                sampled_counts={
+                    "headline_rejects": len(
+                        submitted_report["audit_sample_ids"]),
+                    "not_selected_below_pool": len(
+                        submitted_report[
+                            "audit_sample_below_pool_ids"]),
+                }),
     })
     # Repair-overwrite / shifted-partition guard (#312 BLOCK
     # 1; Data pin 2 Dec 27): read/validate the STANDING
