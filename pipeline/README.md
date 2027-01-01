@@ -188,7 +188,8 @@ to dormant.
   not the load driving it, so polling less does not buy a cleaner
   IP and a cooldown after a random-IP 429 only lengthens the gap
   between draws. Evidence so far is latency, not loss: throttled
-  ticks have been singles with recovery on the next tick, `failures[]`
+  ticks have been mostly singles, longest streak 2, with recovery
+  on the next tick, `failures[]`
   empty, no compounding failure, and the next clean tick re-fetches
   the feed window; a streak of >=3 has never tripped post-ruling.
   Replacement revisit triggers, counted on a literal rolling-24h
