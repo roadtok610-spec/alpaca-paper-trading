@@ -309,6 +309,57 @@ def _index_gap_lines(report):
     return lines
 
 
+_AUDIT_WARNING_STRATA = ("headline_rejects",
+                         "not_selected_below_pool")
+_AUDIT_WARNING_REASONS = frozenset({
+    "requested_below_spec_with_non_empty_strata",
+    "sampled_below_min_spec_stratum_size:headline_rejects",
+    "sampled_below_min_spec_stratum_size:"
+    "not_selected_below_pool",
+})
+
+
+def _audit_sample_warning_line(report):
+    """Below-spec audit warning readout (Primary ruling
+    #curation ts 1798787170.591359): counts only, allowlisted
+    warning/reason names, never sample IDs. A malformed or
+    absent warning renders nothing -- the summary is a
+    readout, not a gate."""
+    sampling = report.get("false_negative_sampling")
+    if not isinstance(sampling, dict):
+        return None
+    warning = sampling.get("audit_sample_size_warning")
+    if not isinstance(warning, dict) \
+            or warning.get("warning") \
+            != "audit_sample_size_below_spec":
+        return None
+    requested = warning.get("requested_audit_sample_size")
+    spec = warning.get("spec_audit_sample_size")
+    strata = warning.get("strata_sizes")
+    sampled = warning.get("sampled_counts")
+    if not _is_count(requested) or not _is_count(spec) \
+            or not isinstance(strata, dict) \
+            or not isinstance(sampled, dict) \
+            or not all(_is_count(strata.get(k))
+                       and _is_count(sampled.get(k))
+                       for k in _AUDIT_WARNING_STRATA):
+        return None
+    line = ("- WARNING audit_sample_size_below_spec: "
+            "requested=%d spec=%d strata %s sampled %s"
+            % (requested, spec,
+               " ".join("%s=%d" % (k, strata[k])
+                        for k in _AUDIT_WARNING_STRATA),
+               " ".join("%s=%d" % (k, sampled[k])
+                        for k in _AUDIT_WARNING_STRATA)))
+    reasons = warning.get("reasons")
+    if isinstance(reasons, list):
+        known = [r for r in reasons
+                 if r in _AUDIT_WARNING_REASONS]
+        if known:
+            line += " reasons: " + ", ".join(known)
+    return line
+
+
 def _completeness_line(report):
     completeness = report.get("completeness")
     if not isinstance(completeness, dict):
@@ -943,6 +994,9 @@ def render_summary(report, title, previous=None):
     audit = report.get("audit_sample_ids")
     if isinstance(audit, list):
         lines.append("- audit_sample_size: %d" % len(audit))
+    line = _audit_sample_warning_line(report)
+    if line:
+        lines.append(line)
     if _is_count(report.get("resurface_count")):
         lines.append("- resurface_count: %d"
                      % report["resurface_count"])

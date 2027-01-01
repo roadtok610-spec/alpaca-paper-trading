@@ -908,7 +908,13 @@ to dormant.
   (`audit_sample_ids` / `audit_sample_below_pool_ids` in
   sampled order with `audit_selection` rule/version/seed
   and empty/short-pool status named, reproducible from R2
-  alone) and `scrape_results_key` naming the separate
+  alone; spec 5 per stratum -- a requested size below 5 with
+  non-empty strata, or a sampled count below min(5, stratum
+  size), warns by name `audit_sample_size_below_spec` in the
+  dispatch report's `false_negative_sampling` and the step
+  summary, carrying requested size, spec, strata sizes and
+  sampled counts, never fail-loud) and `scrape_results_key`
+  naming the separate
   `scrape-results/v2` object (legacy v1 still parses at close, never upgraded; v2 adds bounded sanitized `transport_error_class`/`transport_error_message` on `transport_error` only, explicit null elsewhere, no headers/credentials, no retry) at
   `curated-index/scrape-results/<date>/<run-id>[.v<n>].json`
   the dispatch Puts after scrape: one entry per ranked-pool
