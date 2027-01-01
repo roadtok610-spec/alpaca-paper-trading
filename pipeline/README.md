@@ -890,10 +890,14 @@ to dormant.
   and cap projection pinning 37/40/53/56. No R2/workflow
   imports,
   no writer in the core. Slice 2a adds the strict
-  triage-report schema (now `triage-report/v5`: v2
+  triage-report schema (now `triage-report/v6`: v2
   maximize-passes buckets -- ranked pool order = rank
   verbatim incl. declared `rank_tie_break`, below-pool
-  fourth bucket -- plus the mechanical
+  fourth bucket -- plus log-only canonical-URL validation
+  flags (`canonical-url-validation/v1`: missing / malformed /
+  aggregator-token / generic-landing / outlet-homepage /
+  shared canonical URLs in the ranked pool or below-pool;
+  no reject-behaviour change) and the mechanical
   proven-unfetchable-domain flag (`proven-unfetchable-domains/v1`,
   reuters.com only: every flagged item in the ranked pool
   incl. remainder or below-pool, with pool rank and rank
