@@ -804,6 +804,15 @@ to dormant.
   is the recurring-writes step (held until the first manual
   write verifies, §4.5) and curation has no recurring
   dispatch. Flip stays Ben-gated notify-and-wait.
+- `docs/event-level-dedupe-design.md` — event-level dedupe design
+  note (QA Dec 31, 2026 audit: 4 double-accepted event groups;
+  exact `(record_id, content_hash)` dedupe cannot catch the same
+  event arriving as different records): log-only deterministic
+  candidate flags first (`event-candidate/v1`, mirroring the
+  canonical-URL flags pattern), Data-confirmed verdicts second,
+  suppression only on measured precision and never auto-rejecting;
+  ingest never drops records. Proposal only — no behaviour or
+  schema change until Data reviews and Primary rules.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15
