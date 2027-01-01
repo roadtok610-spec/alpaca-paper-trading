@@ -130,7 +130,11 @@ def _clean(value, cap=_FIELD_CAP):
 
 
 def _is_count(value):
-    return isinstance(value, int) and not isinstance(value, bool)
+    # Counts are never negative: a negative value is
+    # malformed readout input, not a count to render
+    # (#417 readout nit; same shape as manifest_delta).
+    return isinstance(value, int) \
+        and not isinstance(value, bool) and value >= 0
 
 
 def _counter_line(name, counters):
@@ -353,8 +357,13 @@ def _audit_sample_warning_line(report):
                         for k in _AUDIT_WARNING_STRATA)))
     reasons = warning.get("reasons")
     if isinstance(reasons, list):
-        known = [r for r in reasons
-                 if r in _AUDIT_WARNING_REASONS]
+        # Dedupe before rendering, first occurrence wins
+        # (#417 readout nit); non-string reasons drop
+        # instead of raising on the allowlist lookup.
+        known = list(dict.fromkeys(
+            r for r in reasons
+            if isinstance(r, str)
+            and r in _AUDIT_WARNING_REASONS))
         if known:
             line += " reasons: " + ", ".join(known)
     return line
