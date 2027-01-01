@@ -183,6 +183,18 @@ with the pre-prior order) -- the cycle-13 copper-Reuters
 miss was exactly a carry trigger that lived in memory
 instead of the artifact. No ranking semantics change: code
 flags and logs, Data still ranks.
+
+Canonical-URL validation (triage-report/v6, Primary ruling
+#pipeline ts 1798761986.024289): the dispatch derives
+log-only canonical-URL flags from the run records
+(canonical-url-validation/v1 deterministic shapes: missing /
+malformed / aggregator token / generic landing / outlet
+homepage / shared across records) for the ranked pool and
+below-pool, persists them in the report, and mirrors them on
+stdout. No reject-behaviour change and no ranking semantics
+change: a flagged item stays exactly where Data put it; the
+flag exists so a brief never copies a generic canonical URL
+unchecked (QA audit ts 1798751424.123349).
 """
 import argparse
 import json
@@ -211,6 +223,7 @@ from .decision_index import (
     DecisionIndexError,
     build_scrape_results,
     build_triage_report,
+    derive_canonical_url_flags,
     derive_unfetchable_domain_flags,
     parse_scrape_results,
     parse_triage_report,
@@ -1031,6 +1044,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     unfetchable_flags = derive_unfetchable_domain_flags(
         by_id, ranked_pool_ids, below_pool_ids,
         pre_tie_break_ranked_pool_ids)
+    canonical_url_flags = derive_canonical_url_flags(
+        by_id, ranked_pool_ids, below_pool_ids)
     flagged_pool = [f for f in unfetchable_flags
                     if f["bucket"] == "ranked_pool"]
     if flagged_pool and pre_tie_break_ranked_pool_ids is None:
@@ -1078,7 +1093,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 partition_version=version,
                 unfetchable_domain_flags=unfetchable_flags,
                 pre_tie_break_ranked_pool_ids=(
-                    pre_tie_break_ranked_pool_ids))
+                    pre_tie_break_ranked_pool_ids),
+                canonical_url_flags=canonical_url_flags)
         except DecisionIndexError as exc:
             raise TriageActionsError(
                 exc.reason, exc.detail) from exc
@@ -1568,6 +1584,11 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 "unfetchable_domain_list_version"],
         "unfetchable_domain_flags":
             submitted_report["unfetchable_domain_flags"],
+        "canonical_url_validation_version":
+            submitted_report[
+                "canonical_url_validation_version"],
+        "canonical_url_flags":
+            submitted_report["canonical_url_flags"],
         "audit_sample_ids":
             list(submitted_report["audit_sample_ids"]),
         "audit_sample_below_pool_ids": list(

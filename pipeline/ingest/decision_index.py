@@ -85,7 +85,21 @@ SCHEMA = "decision-index/v1"
 # of memory across cycles (the cycle-13 copper-Reuters miss).
 # v1-v4 reports still parse, flag state named
 # not_recorded_legacy_schema, never upgraded.
-TRIAGE_REPORT_SCHEMA = "triage-report/v5"
+# triage-report/v6 (Primary ruling #pipeline
+# ts 1798761986.024289, Data confirm ts 1798760751.662529,
+# QA concur ts 1798761368.500889): v5 plus log-only
+# canonical-URL validation flags -- deterministic URL-shape
+# reasons a canonical URL is provably not an article page
+# (missing / malformed / aggregator token / generic landing /
+# outlet homepage / shared across records), derived in the
+# dispatch from the run records. No reject-behaviour change:
+# code flags and logs, Data still decides. Shape only -- a
+# well-formed article URL for the wrong article (QA audit
+# ts 1798751424.123349) is not detectable here and is never
+# claimed. v1-v5 reports still parse, flag state named
+# not_recorded_legacy_schema, never upgraded.
+TRIAGE_REPORT_SCHEMA = "triage-report/v6"
+TRIAGE_REPORT_SCHEMA_V5 = "triage-report/v5"
 TRIAGE_REPORT_SCHEMA_V4 = "triage-report/v4"
 TRIAGE_REPORT_SCHEMA_V3 = "triage-report/v3"
 TRIAGE_REPORT_SCHEMA_V2 = "triage-report/v2"
@@ -113,6 +127,18 @@ AUDIT_SELECTION_RULE = (
 # group *, rule /, 0 bodies at ruling time).
 UNFETCHABLE_DOMAIN_LIST_VERSION = "proven-unfetchable-domains/v1"
 UNFETCHABLE_DOMAINS = ("reuters.com",)
+# Canonical-URL validation (ruling above): versioned rule set
+# so a reason/shape change is a new version, never a silent
+# redefinition of flags already persisted.
+CANONICAL_URL_VALIDATION_VERSION = "canonical-url-validation/v1"
+CANONICAL_URL_FLAG_REASONS = (
+    "missing_canonical_url",
+    "malformed_canonical_url",
+    "aggregator_token_url",
+    "generic_landing_url",
+    "outlet_homepage_url",
+    "shared_canonical_url",
+)
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 SCRAPE_RESULTS_PREFIX = "curated-index/scrape-results/"
@@ -442,10 +468,18 @@ _TRIAGE_REPORT_KEYS_V3 = _TRIAGE_REPORT_KEYS_V2 | frozenset({
 _TRIAGE_REPORT_KEYS_V4 = _TRIAGE_REPORT_KEYS_V3 | frozenset({
     "scrape_results_key",
 })
-_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V4 | frozenset({
+_TRIAGE_REPORT_KEYS_V5 = _TRIAGE_REPORT_KEYS_V4 | frozenset({
     "unfetchable_domain_list_version",
     "unfetchable_domain_flags",
     "pre_tie_break_ranked_pool_ids",
+})
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V5 | frozenset({
+    "canonical_url_validation_version",
+    "canonical_url_flags",
+})
+_CANONICAL_URL_FLAG_KEYS = frozenset({
+    "record_id", "bucket", "pool_rank", "reason",
+    "canonical_url_host", "source_family",
 })
 _UNFETCHABLE_FLAG_KEYS = frozenset({
     "record_id", "domain", "matched_by", "bucket",
@@ -744,6 +778,197 @@ def _check_unfetchable_fields(report, *, pool, below):
     return version, [dict(f) for f in flags], pre
 
 
+# Path shapes that are a landing/index page, never an article:
+# root, or one generic segment with no query. A query string
+# (e.g. /?p=12345) can carry the article identity, so generic
+# shapes with a query are not flagged on shape alone.
+_GENERIC_LANDING_PATHS = frozenset({
+    "", "/", "/home", "/index", "/index.html", "/news",
+    "/newsroom", "/press", "/press-releases",
+    "/press_releases", "/media", "/stories",
+})
+
+
+def _url_parts(url):
+    """(scheme, host, path, has_query) hand-parsed, or Nones.
+
+    Same stdlib-minimal import pin as _url_host.
+    """
+    match = re.match(
+        r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)([^?#]*)"
+        r"(\?[^#]*)?(?:#.*)?$", url.strip())
+    if not match:
+        return None, None, None, False
+    authority = match.group(2).rsplit("@", 1)[-1]
+    host = authority.split(":", 1)[0].strip().lower()
+    return (match.group(1).lower(), host or None,
+            match.group(3) or "", bool(match.group(4)))
+
+
+def _canonical_url_reason(record, shared_urls):
+    """(reason, host) for a normalized record, or (None, host).
+
+    Deterministic shape only, first match wins in audit
+    severity order. ``shared_urls`` is the set of canonical
+    URLs carried by 2+ distinct records in pool+below-pool.
+    """
+    if not isinstance(record, dict):
+        return "missing_canonical_url", None
+    url = record.get("canonical_url")
+    if not isinstance(url, str) or not url.strip():
+        return "missing_canonical_url", None
+    scheme, host, path, has_query = _url_parts(url)
+    if scheme not in ("http", "https") or not host:
+        return "malformed_canonical_url", host
+    if _host_matches_domain(host, "news.google.com"):
+        return "aggregator_token_url", host
+    provenance = record.get("provenance") or {}
+    outlet_url = provenance.get("outlet_url")
+    if isinstance(outlet_url, str) and outlet_url.strip() \
+            and url.strip().rstrip("/") \
+            == outlet_url.strip().rstrip("/"):
+        return "outlet_homepage_url", host
+    if path.rstrip("/").lower() in _GENERIC_LANDING_PATHS \
+            and not has_query:
+        return "generic_landing_url", host
+    if url.strip() in shared_urls:
+        return "shared_canonical_url", host
+    return None, host
+
+
+def derive_canonical_url_flags(
+        records_by_id, ranked_pool_ids, below_pool_ids):
+    """Log-only canonical-URL flags, pool rank order then
+    below-pool bucket order (same footing as the v5
+    unfetchable flags). Headline rejects and already-curated
+    items are not flagged: no brief copies their URL, and
+    flagging them would bury the pool signal. A record absent
+    from ``records_by_id`` flags missing -- never silently
+    unflagged."""
+    url_owners = {}
+    for record_id in list(ranked_pool_ids) + list(below_pool_ids):
+        record = records_by_id.get(record_id)
+        if isinstance(record, dict):
+            url = record.get("canonical_url")
+            if isinstance(url, str) and url.strip():
+                url_owners.setdefault(url.strip(), set()).add(
+                    record_id)
+    shared_urls = {url for url, owners in url_owners.items()
+                   if len(owners) > 1}
+    flags = []
+    buckets = (
+        ("ranked_pool", ranked_pool_ids),
+        ("not_selected_below_pool", below_pool_ids),
+    )
+    for bucket, ids in buckets:
+        for index, record_id in enumerate(ids):
+            record = records_by_id.get(record_id)
+            reason, host = _canonical_url_reason(
+                record, shared_urls)
+            if reason is None:
+                continue
+            source = (record.get("source")
+                      if isinstance(record, dict) else None)
+            flags.append({
+                "record_id": record_id,
+                "bucket": bucket,
+                "pool_rank": (index + 1
+                              if bucket == "ranked_pool"
+                              else None),
+                "reason": reason,
+                "canonical_url_host": host,
+                "source_family": (source if isinstance(
+                    source, str) and source.strip() else None),
+            })
+    return flags
+
+
+def _check_canonical_url_fields(report, *, pool, below):
+    """Validate v6 flag fields against the buckets.
+
+    The validator holds no records, so it cannot re-derive
+    reasons; it pins version, exact keys, reason enum, bucket
+    membership, pool rank = position, below-pool rank null,
+    and pool-then-below order -- a flag that does not foot
+    is corruption, never a silently dropped warning."""
+    version = report["canonical_url_validation_version"]
+    if version != CANONICAL_URL_VALIDATION_VERSION:
+        raise _corrupt(
+            "canonical_url_validation_version %r is not %r; "
+            "an unversioned flag list cannot be audited"
+            % (version, CANONICAL_URL_VALIDATION_VERSION))
+    flags = report["canonical_url_flags"]
+    if not isinstance(flags, list):
+        raise _corrupt(
+            "canonical_url_flags %r is not a list" % (flags,))
+    pool_rank = {r: i + 1 for i, r in enumerate(pool)}
+    below_index = {r: i for i, r in enumerate(below)}
+    seen = set()
+    order_keys = []
+    for flag in flags:
+        if not isinstance(flag, dict) \
+                or set(flag) != _CANONICAL_URL_FLAG_KEYS:
+            raise _corrupt(
+                "canonical_url flag keys %r are not exactly %s"
+                % (sorted(flag) if isinstance(flag, dict)
+                   else flag, sorted(_CANONICAL_URL_FLAG_KEYS)))
+        record_id = _check_record_id(
+            flag["record_id"], label="canonical_url flag")
+        if record_id in seen:
+            raise _corrupt(
+                "canonical_url_flags lists %s twice" % record_id)
+        seen.add(record_id)
+        if flag["reason"] not in CANONICAL_URL_FLAG_REASONS:
+            raise _corrupt(
+                "canonical_url flag reason %r is not on %s %r"
+                % (flag["reason"],
+                   CANONICAL_URL_VALIDATION_VERSION,
+                   list(CANONICAL_URL_FLAG_REASONS)))
+        for label in ("canonical_url_host", "source_family"):
+            value = flag[label]
+            if value is not None and (
+                    not isinstance(value, str)
+                    or not value.strip()):
+                raise _corrupt(
+                    "canonical_url flag %s %r is not a "
+                    "non-empty string or null" % (label, value))
+        if flag["bucket"] == "ranked_pool":
+            if record_id not in pool_rank:
+                raise _corrupt(
+                    "canonical_url flag %s claims ranked_pool "
+                    "but is not in the pool" % record_id)
+            if flag["pool_rank"] != pool_rank[record_id]:
+                raise _corrupt(
+                    "canonical_url flag %s pool_rank %r does "
+                    "not foot to pool position %d"
+                    % (record_id, flag["pool_rank"],
+                       pool_rank[record_id]))
+            order_keys.append((0, pool_rank[record_id]))
+        elif flag["bucket"] == "not_selected_below_pool":
+            if record_id not in below_index:
+                raise _corrupt(
+                    "canonical_url flag %s claims "
+                    "not_selected_below_pool but is not in "
+                    "that bucket" % record_id)
+            if flag["pool_rank"] is not None:
+                raise _corrupt(
+                    "canonical_url flag %s below-pool "
+                    "pool_rank %r must be explicit null; it "
+                    "was never ranked"
+                    % (record_id, flag["pool_rank"]))
+            order_keys.append((1, below_index[record_id]))
+        else:
+            raise _corrupt(
+                "canonical_url flag bucket %r is not "
+                "ranked_pool / not_selected_below_pool"
+                % (flag["bucket"],))
+    if order_keys != sorted(order_keys):
+        raise _corrupt(
+            "canonical_url_flags order %r is not pool rank "
+            "order then below-pool bucket order" % (order_keys,))
+    return version, [dict(f) for f in flags]
+
+
 def _audit_status(pool_size, sample_size):
     """Named audit-pool state, never silently short."""
     if sample_size == 0:
@@ -847,12 +1072,13 @@ def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v5 (current), v4, v3, v2 and v1
-    (persisted before unfetchable-domain flags /
+    Accepts triage-report/v6 (current), v5, v4, v3, v2 and
+    v1 (persisted before canonical-URL flags /
+    unfetchable-domain flags /
     scrape-results / audit fields / maximize-passes;
     normalized to the current bucket names with its schema
     preserved, so close can exact-cover old runs and a legacy
-    report is never silently rewritten as v5; normalized
+    report is never silently rewritten as v6; normalized
     audit / scrape-results / flag fields for legacy reports
     are named not_recorded_legacy_schema, never a fabricated
     sample, key or flag). The report is
@@ -899,14 +1125,18 @@ def _validate_triage_report(report, *, expected_date=None,
     elif schema == TRIAGE_REPORT_SCHEMA_V4:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V4,
                             _TRIAGE_REPORT_COUNT_KEYS)
+    elif schema == TRIAGE_REPORT_SCHEMA_V5:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V5,
+                            _TRIAGE_REPORT_COUNT_KEYS)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
-            "triage report schema %r is not %r, %r, %r, %r "
-            "or %r"
+            "triage report schema %r is not %r, %r, %r, %r, "
+            "%r or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V5,
                TRIAGE_REPORT_SCHEMA_V4,
                TRIAGE_REPORT_SCHEMA_V3,
                TRIAGE_REPORT_SCHEMA_V2,
@@ -985,6 +1215,7 @@ def _validate_triage_report(report, *, expected_date=None,
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4,
                   TRIAGE_REPORT_SCHEMA_V3):
         (audit_sample_ids, audit_sample_below_pool_ids,
@@ -997,6 +1228,7 @@ def _validate_triage_report(report, *, expected_date=None,
         audit_selection = _legacy_audit_selection(
             len(buckets["reject_ids"]), len(below))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4):
         results_key = report["scrape_results_key"]
         _d, _r, partition_version = parse_scrape_results_key(
@@ -1006,7 +1238,8 @@ def _validate_triage_report(report, *, expected_date=None,
         results_key = None
         partition_version = None
         scrape_results_status = "not_recorded_legacy_schema"
-    if schema == TRIAGE_REPORT_SCHEMA:
+    if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V5):
         (unfetchable_version, unfetchable_flags,
          pre_tie_break_ids) = _check_unfetchable_fields(
             report, pool=pool, below=below)
@@ -1014,6 +1247,13 @@ def _validate_triage_report(report, *, expected_date=None,
         unfetchable_version = "not_recorded_legacy_schema"
         unfetchable_flags = []
         pre_tie_break_ids = None
+    if schema == TRIAGE_REPORT_SCHEMA:
+        (canonical_url_version,
+         canonical_url_flags) = _check_canonical_url_fields(
+            report, pool=pool, below=below)
+    else:
+        canonical_url_version = "not_recorded_legacy_schema"
+        canonical_url_flags = []
     if normalized_status is not None \
             and normalized_status != scrape_results_status:
         raise _corrupt(
@@ -1049,6 +1289,9 @@ def _validate_triage_report(report, *, expected_date=None,
             unfetchable_version,
         "unfetchable_domain_flags": unfetchable_flags,
         "pre_tie_break_ranked_pool_ids": pre_tie_break_ids,
+        "canonical_url_validation_version":
+            canonical_url_version,
+        "canonical_url_flags": canonical_url_flags,
         "counts": expected_counts,
     }
 
@@ -1061,8 +1304,13 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         audit_sample_size=0,
                         partition_version=0,
                         unfetchable_domain_flags=(),
-                        pre_tie_break_ranked_pool_ids=None):
-    """The persisted triage report, triage-report/v5.
+                        pre_tie_break_ranked_pool_ids=None,
+                        canonical_url_flags=()):
+    """The persisted triage report, triage-report/v6.
+
+    ``canonical_url_flags`` are derived by the caller from
+    the run records (derive_canonical_url_flags), log-only:
+    they never change a bucket, a rank, or a decision.
 
     ``unfetchable_domain_flags`` are derived by the caller
     from the run records (derive_unfetchable_domain_flags);
@@ -1153,6 +1401,10 @@ def build_triage_report(*, run_id, date_str, manifest_key,
             list(pre_tie_break_ranked_pool_ids)
             if pre_tie_break_ranked_pool_ids is not None
             else None),
+        "canonical_url_validation_version":
+            CANONICAL_URL_VALIDATION_VERSION,
+        "canonical_url_flags":
+            [dict(f) for f in canonical_url_flags],
         "audit_selection": {
             "rule": AUDIT_SELECTION_RULE,
             "version": AUDIT_SELECTION_VERSION,
@@ -1178,8 +1430,8 @@ def build_triage_report(*, run_id, date_str, manifest_key,
 
 
 def _stored_triage_report(validated):
-    """The on-disk shape for a validated report (v5 keys, or
-    v1-v4 keys for a legacy report being re-serialized --
+    """The on-disk shape for a validated report (v6 keys, or
+    v1-v5 keys for a legacy report being re-serialized --
     normalized legacy fields never land on disk)."""
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
         return {
@@ -1203,6 +1455,9 @@ def _stored_triage_report(validated):
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V4:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V4}
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V5:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V5}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -1224,7 +1479,8 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v5, v4, v3, v2 or v1. Any
+    Accepts bytes/str/dict, schema v6, v5, v4, v3, v2 or
+    v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.
     """
