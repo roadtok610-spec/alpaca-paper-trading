@@ -150,6 +150,30 @@ class MoveInputsCoreTestCase(unittest.TestCase):
             with self.assertRaises(DecisionIndexError, msg=over):
                 build([recorded(**over)])
 
+    def test_future_timestamps_refused_at_build(self):
+        # Data/QA #415 secondary: no submitted timestamp after
+        # close now (strict, no skew). decision >= reference
+        # >= publication, so future decision and future
+        # missing-publication pin the bound.
+        def build_now(entries):
+            return build_move_inputs(
+                run_id=RUN, date_str=DATE,
+                manifest_key=MANIFEST_KEY,
+                triage_report_key=triage_report_key(DATE, RUN),
+                ranked_pool_ids=POOL, entries=entries, now=NOW)
+        with self.assertRaises(DecisionIndexError):
+            build_now([recorded(
+                decision_price_as_of="2026-12-25T12:00:01Z")])
+        with self.assertRaises(DecisionIndexError):
+            build_now([missing(
+                publication_timestamp="2026-12-25T12:00:01Z")])
+        # Exactly at close now is allowed; stored parsing
+        # without now stays timeless.
+        obj = build_now([recorded(
+            decision_price_as_of="2026-12-25T12:00:00Z")])
+        self.assertEqual(parse_move_inputs(
+            serialize_move_inputs(obj)), obj)
+
     def test_entries_must_be_pool_items_once(self):
         with self.assertRaises(DecisionIndexError):
             build([recorded(9)])  # not in pool
@@ -307,6 +331,65 @@ class MoveInputsCloseTestCase(unittest.TestCase):
                                     missing()])
         self.assertEqual(ctx.exception.reason,
                          "move_inputs_conflict")
+
+    def test_absent_then_submitted_is_late_submission(self):
+        # Data/QA #415 BLOCK: first close absent (index lands),
+        # re-close with inputs must refuse, zero Puts.
+        writer = FakeRealWriter()
+        first = self.close(seed(), writer=writer,
+                           dry_run=False)
+        self.assertEqual(first["move_inputs_status"],
+                         "not_submitted")
+        extra = {k: b for k, b in writer.puts}
+        writer2 = FakeRealWriter()
+        with self.assertRaises(CloseActionsError) as ctx:
+            self.close(seed(extra), writer=writer2,
+                       dry_run=False,
+                       move_inputs=[recorded(), missing()])
+        self.assertEqual(ctx.exception.reason,
+                         "move_inputs_late_submission")
+        self.assertEqual(writer2.puts, [])
+
+    def test_move_standing_index_absent_recovers(self):
+        # Move Put landed, index Put failed: re-close with
+        # identical inputs is already_recorded and the index
+        # lands -- the recovery path the guard must preserve.
+        writer = FakeRealWriter()
+        self.close(seed(), writer=writer, dry_run=False,
+                   move_inputs=[recorded(), missing()])
+        move_only = {k: b for k, b in writer.puts
+                     if k == move_inputs_key(DATE, RUN)}
+        writer2 = FakeRealWriter()
+        report = self.close(seed(move_only), writer=writer2,
+                            dry_run=False,
+                            move_inputs=[recorded(), missing()])
+        self.assertEqual(report["move_inputs_status"],
+                         "already_recorded")
+        self.assertEqual([k for k, _b in writer2.puts],
+                         [index_key(DATE)])
+
+    def test_dry_run_absent_then_write_with_inputs(self):
+        # A dry run indexes nothing, so write-with-inputs
+        # after it is a first close, not a late submission.
+        self.close(seed())
+        writer = FakeRealWriter()
+        report = self.close(seed(), writer=writer,
+                            dry_run=False,
+                            move_inputs=[recorded(), missing()])
+        self.assertEqual(report["move_inputs_status"],
+                         "recorded")
+        self.assertEqual(len(writer.puts), 2)
+
+    def test_future_decision_as_of_fails_before_any_put(self):
+        writer = FakeRealWriter()
+        with self.assertRaises(CloseActionsError) as ctx:
+            self.close(seed(), writer=writer, dry_run=False,
+                       move_inputs=[recorded(
+                           decision_price_as_of=
+                           "2026-12-25T12:00:01Z")])
+        self.assertEqual(ctx.exception.reason,
+                         "invalid_move_inputs")
+        self.assertEqual(writer.puts, [])
 
     def test_non_pool_entry_fails_before_any_put(self):
         writer = FakeRealWriter()

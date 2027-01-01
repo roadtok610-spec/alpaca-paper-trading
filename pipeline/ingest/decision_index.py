@@ -1067,7 +1067,7 @@ def _computed_move_pct(reference_price, decision_price):
         / reference_price * 100, 4)
 
 
-def _validate_move_entry(entry):
+def _validate_move_entry(entry, *, now=None):
     """One stored entry, strict. The computed move is
     re-derived from the two stored prices: a move that does
     not foot to its inputs is corruption, never a number QA
@@ -1099,6 +1099,19 @@ def _validate_move_entry(entry):
             % (entry["source_label"], MOVE_SOURCE_LABEL))
     published = _check_move_timestamp(
         entry["publication_timestamp"], "publication_timestamp")
+    # Future bound (Data/QA #415 review): at build/close time
+    # no submitted timestamp may lie after close now -- a
+    # future decision/publication as-of is a claim about a
+    # price not yet observable. Strict, no skew allowance:
+    # decision time precedes the close dispatch by
+    # construction. Stored-object parsing passes no now, so
+    # historical objects stay readable.
+    if now is not None and published > now:
+        raise _corrupt(
+            "move entry %s publication_timestamp %r is after "
+            "close now; future timestamps are refused"
+            % (entry["record_id"],
+               entry["publication_timestamp"]))
     status = entry["status"]
     if status == "recorded":
         if entry["missing_reason"] is not None:
@@ -1132,6 +1145,14 @@ def _validate_move_entry(entry):
                 % (entry["record_id"],
                    entry["decision_price_as_of"],
                    entry["reference_price_as_of"]))
+        if now is not None and decision_at > now:
+            # decision >= reference >= publication, so bounding
+            # decision + publication bounds all three.
+            raise _corrupt(
+                "move entry %s decision_price_as_of %r is "
+                "after close now; future timestamps are "
+                "refused" % (entry["record_id"],
+                             entry["decision_price_as_of"]))
         expected = _computed_move_pct(reference, decision)
         if entry["computed_move_pct"] != expected:
             raise _corrupt(
@@ -1161,7 +1182,7 @@ def _validate_move_entry(entry):
 
 
 def _validate_move_inputs(obj, *, expected_date=None,
-                          expected_run_id=None):
+                          expected_run_id=None, now=None):
     if not isinstance(obj, dict) or set(obj) != _MOVE_INPUT_KEYS:
         raise _corrupt(
             "move inputs keys %r are not exactly %s"
@@ -1199,7 +1220,8 @@ def _validate_move_inputs(obj, *, expected_date=None,
             "move inputs entries %r is not a non-empty list; an"
             " empty submission is not a record"
             % (obj["entries"],))
-    entries = [_validate_move_entry(e) for e in obj["entries"]]
+    entries = [_validate_move_entry(e, now=now)
+               for e in obj["entries"]]
     ids = [e["record_id"] for e in entries]
     if len(set(ids)) != len(ids):
         raise _corrupt(
@@ -1234,7 +1256,7 @@ def _validate_move_inputs(obj, *, expected_date=None,
 
 def build_move_inputs(*, run_id, date_str, manifest_key,
                       triage_report_key, ranked_pool_ids,
-                      entries):
+                      entries, now=None):
     """The persisted move-inputs object, move-since-
     publication/v1, from Data's submitted entries.
 
@@ -1247,8 +1269,18 @@ def build_move_inputs(*, run_id, date_str, manifest_key,
     items, once each; they persist in pool-rank order with
     pool_rank stamped. A partial submission is allowed (only
     the items Data priced or named missing); absence of an
-    entry means not submitted, never missing.
+    entry means not submitted, never missing. When ``now``
+    (the close dispatch time) is given, every submitted
+    timestamp must be at or before it -- no future as-of.
     """
+    if now is not None:
+        # Accept the close dispatch's aware UTC now; compare
+        # naive-UTC like the submitted timestamps.
+        if not isinstance(now, datetime) or now.tzinfo is None:
+            raise _corrupt(
+                "move inputs now %r is not an aware datetime"
+                % (now,))
+        now = now.astimezone(timezone.utc).replace(tzinfo=None)
     pool = _check_ranked_pool(ranked_pool_ids)
     pool_rank = {r: i + 1 for i, r in enumerate(pool)}
     if isinstance(entries, (str, bytes, dict)) \
@@ -1326,7 +1358,7 @@ def build_move_inputs(*, run_id, date_str, manifest_key,
             "missing": sum(1 for e in stored
                            if e["status"] == "missing"),
         },
-    })
+    }, now=now)
 
 
 def serialize_move_inputs(obj):

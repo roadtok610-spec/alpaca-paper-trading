@@ -965,7 +965,10 @@ to dormant.
   timestamps; `missing` entries carry a reason and no price
   (never imputed, never backfilled: a different-bytes
   resubmission fails loud `move_inputs_conflict`, identical
-  is a no-op). Absent input is `not_submitted` in the close
+  is a no-op, and a first submission after the run is
+  already indexed fails loud `move_inputs_late_submission`
+  with zero Puts; timestamps after close now are refused).
+  Absent input is `not_submitted` in the close
   report and changes nothing; no market-data fetch exists in
   the pipeline.
   `decision_index_pending_expired` fail-loud is slice-4

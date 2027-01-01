@@ -71,6 +71,10 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   changes nothing. An identical resubmission is a no-op; a
   different-bytes resubmission fails loud
   (``move_inputs_conflict``) -- no overwrite, no backfill.
+  First submission after the run is already indexed (absent
+  at first close) fails loud ``move_inputs_late_submission``
+  with zero Puts -- hindsight prices never land on a closed
+  decision. Submitted timestamps after close now are refused.
 - A v4 triage report names its scrape-results object
   (scrape-results/v1, Data ruling option A): missing
   (``scrape_results_missing``) or invalid fails loud, nothing
@@ -538,7 +542,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
                 manifest_key=manifest_key,
                 triage_report_key=report_key,
                 ranked_pool_ids=report["ranked_pool_ids"],
-                entries=move_inputs)
+                entries=move_inputs, now=now)
         except DecisionIndexError as exc:
             raise CloseActionsError(
                 "invalid_move_inputs", exc.detail) from exc
@@ -645,6 +649,27 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             other_id for other_id in folders
             if other_id != run_id
             and other_id not in indexed_ids)
+
+    # Late-submission guard (Data/QA #415 BLOCK): inputs
+    # absent at first close must not land on a later re-close
+    # once the run stands in the index -- that is the backfill
+    # the freeze exists to prevent, with merely claimed as-ofs.
+    # move_status "recorded" means inputs were submitted and
+    # no move object stands; identical already_recorded and
+    # the move-standing/index-absent recovery (index Put
+    # failed after move Put) are untouched, as is
+    # dry-run-absent -> write-with-inputs (a dry run indexes
+    # nothing, so the run is not yet in the index).
+    if move_status == "recorded" and existing is not None \
+            and run_id in {run["run_id"]
+                           for run in existing["runs"]}:
+        raise CloseActionsError(
+            "move_inputs_late_submission",
+            "run %r already stands in index %r and no move "
+            "inputs stand at %r; submitting decision-time "
+            "prices now would backfill a closed decision -- "
+            "refusing, nothing was Put"
+            % (run_id, idx_key, move_key))
 
     generated_at = now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
