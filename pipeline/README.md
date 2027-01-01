@@ -952,6 +952,22 @@ to dormant.
   `supersede_partition` dispatch input sanctions landing
   the next versioned superseding pair; invalid/conflicting
   fails loud named.
+  Move-since-publication inputs (Primary ruling #pipeline
+  ts 1798761986.024289, option (a)): Data may submit
+  decision-time labelled prices with the close dispatch
+  (`move_inputs_json`); they persist as one
+  `move-since-publication/v1` object at
+  `curated-index/move-inputs/<date>/<run-id>.json` beside the
+  index -- per ranked-pool entry: ticker, publication
+  timestamp, reference + decision price each with its as-of
+  and price source, labelled `outside_research`, computed
+  move derived by code and persisted beside its two input
+  timestamps; `missing` entries carry a reason and no price
+  (never imputed, never backfilled: a different-bytes
+  resubmission fails loud `move_inputs_conflict`, identical
+  is a no-op). Absent input is `not_submitted` in the close
+  report and changes nothing; no market-data fetch exists in
+  the pipeline.
   `decision_index_pending_expired` fail-loud is slice-4
   dedupe behaviour. There is no fresh-run_id-barring rule
   (Primary ruling Dec 28, 2026, issue #344): §4 pending-

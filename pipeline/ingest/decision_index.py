@@ -139,6 +139,24 @@ CANONICAL_URL_FLAG_REASONS = (
     "outlet_homepage_url",
     "shared_canonical_url",
 )
+# Move-since-publication inputs (Primary ruling #pipeline
+# ts 1798761986.024289, Data conditions ts 1798760751.662529,
+# QA addition ts 1798761368.500889): option (a), Data-supplied
+# labelled price at decision time, no market-data fetch in the
+# pipeline. Decision time is body stage -- after the pre-scrape
+# triage report persists -- so inputs ride the close dispatch
+# and persist as their own object beside the index. Price +
+# source + as-of + publication timestamp persist, labelled
+# outside research; missing is recorded missing (never imputed,
+# never backfilled: a standing object with different bytes
+# fails loud at close); the computed move is derived by code
+# from the two stored prices and persisted beside its two
+# input timestamps, so QA second-checks arithmetic on stored
+# inputs, not a re-fetch.
+MOVE_INPUTS_SCHEMA = "move-since-publication/v1"
+MOVE_INPUTS_PREFIX = "curated-index/move-inputs/"
+MOVE_INPUT_STATUSES = ("recorded", "missing")
+MOVE_SOURCE_LABEL = "outside_research"
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 SCRAPE_RESULTS_PREFIX = "curated-index/scrape-results/"
@@ -322,6 +340,16 @@ def scrape_results_key(date_str, run_id, version=0):
     return "%s%s/%s%s.json" % (
         SCRAPE_RESULTS_PREFIX, _check_date(date_str),
         _check_run_id(run_id), suffix)
+
+
+def move_inputs_key(date_str, run_id):
+    """Persisted move-inputs key for one run (see schema note
+    above). Deterministic in (date, run_id); the close dispatch
+    refuses a different-bytes resubmission, so the key names
+    exactly one recorded decision-time input set."""
+    return "%s%s/%s.json" % (
+        MOVE_INPUTS_PREFIX, _check_date(date_str),
+        _check_run_id(run_id))
 
 
 _SCRAPE_RESULTS_KEY_RE = re.compile(
@@ -801,8 +829,11 @@ def _url_parts(url):
         return None, None, None, False
     authority = match.group(2).rsplit("@", 1)[-1]
     host = authority.split(":", 1)[0].strip().lower()
+    # A bare "?" carries no article identity (Data nit on
+    # #414): only a query with content exempts a generic path.
     return (match.group(1).lower(), host or None,
-            match.group(3) or "", bool(match.group(4)))
+            match.group(3) or "",
+            bool(match.group(4)) and len(match.group(4)) > 1)
 
 
 def _canonical_url_reason(record, shared_urls):
@@ -967,6 +998,365 @@ def _check_canonical_url_fields(report, *, pool, below):
             "canonical_url_flags order %r is not pool rank "
             "order then below-pool bucket order" % (order_keys,))
     return version, [dict(f) for f in flags]
+
+
+_MOVE_INPUT_KEYS = frozenset({
+    "schema", "run_id", "date", "manifest_key",
+    "triage_report_key", "entries", "counts",
+})
+_MOVE_ENTRY_KEYS = frozenset({
+    "record_id", "pool_rank", "ticker", "status",
+    "missing_reason", "publication_timestamp",
+    "reference_price", "reference_price_as_of",
+    "decision_price", "decision_price_as_of",
+    "price_source", "source_label", "computed_move_pct",
+})
+_MOVE_SUBMITTED_RECORDED_KEYS = frozenset({
+    "record_id", "ticker", "status", "publication_timestamp",
+    "reference_price", "reference_price_as_of",
+    "decision_price", "decision_price_as_of", "price_source",
+})
+_MOVE_SUBMITTED_MISSING_KEYS = frozenset({
+    "record_id", "ticker", "status", "publication_timestamp",
+    "missing_reason",
+})
+_MOVE_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$")
+
+
+def _check_move_timestamp(value, label):
+    if not isinstance(value, str) \
+            or not _MOVE_TIMESTAMP_RE.match(value):
+        raise _corrupt(
+            "move input %s %r is not YYYY-MM-DDTHH:MM:SSZ"
+            % (label, value))
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        raise _corrupt(
+            "move input %s %r is not a real timestamp"
+            % (label, value))
+
+
+def _check_move_price(value, label):
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or value != value or value in (float("inf"),
+                                           float("-inf")) \
+            or value <= 0:
+        raise _corrupt(
+            "move input %s %r is not a positive finite price"
+            % (label, value))
+    return value
+
+
+def _check_move_text(value, label, *, max_len=200):
+    if not isinstance(value, str) or not value.strip() \
+            or len(value) > max_len or "\n" in value \
+            or "\r" in value:
+        raise _corrupt(
+            "move input %s %r is not one-line text (<=%d chars)"
+            % (label, value, max_len))
+    return value
+
+
+def _computed_move_pct(reference_price, decision_price):
+    return round(
+        (decision_price - reference_price)
+        / reference_price * 100, 4)
+
+
+def _validate_move_entry(entry):
+    """One stored entry, strict. The computed move is
+    re-derived from the two stored prices: a move that does
+    not foot to its inputs is corruption, never a number QA
+    has to trust. Missing entries carry no price at all --
+    a missing that smuggles one in is imputation by shape."""
+    if not isinstance(entry, dict) \
+            or set(entry) != _MOVE_ENTRY_KEYS:
+        raise _corrupt(
+            "move entry keys %r are not exactly %s"
+            % (sorted(entry) if isinstance(entry, dict)
+               else entry, sorted(_MOVE_ENTRY_KEYS)))
+    _check_record_id(entry["record_id"], label="move entry")
+    rank = entry["pool_rank"]
+    if isinstance(rank, bool) or not isinstance(rank, int) \
+            or rank < 1:
+        raise _corrupt(
+            "move entry pool_rank %r is not a positive int"
+            % (rank,))
+    ticker = entry["ticker"]
+    if not isinstance(ticker, str) \
+            or not _TICKER_RE.match(ticker):
+        raise _corrupt(
+            "move entry ticker %r is not a ticker symbol"
+            % (ticker,))
+    if entry["source_label"] != MOVE_SOURCE_LABEL:
+        raise _corrupt(
+            "move entry source_label %r is not %r; decision-time"
+            " prices are outside research and must say so"
+            % (entry["source_label"], MOVE_SOURCE_LABEL))
+    published = _check_move_timestamp(
+        entry["publication_timestamp"], "publication_timestamp")
+    status = entry["status"]
+    if status == "recorded":
+        if entry["missing_reason"] is not None:
+            raise _corrupt(
+                "recorded move entry %s carries missing_reason"
+                " %r" % (entry["record_id"],
+                         entry["missing_reason"]))
+        reference = _check_move_price(
+            entry["reference_price"], "reference_price")
+        decision = _check_move_price(
+            entry["decision_price"], "decision_price")
+        reference_at = _check_move_timestamp(
+            entry["reference_price_as_of"],
+            "reference_price_as_of")
+        decision_at = _check_move_timestamp(
+            entry["decision_price_as_of"],
+            "decision_price_as_of")
+        _check_move_text(entry["price_source"], "price_source")
+        if reference_at < published:
+            raise _corrupt(
+                "move entry %s reference_price_as_of %r is"
+                " before publication_timestamp %r; the"
+                " reference price cannot predate the article"
+                % (entry["record_id"],
+                   entry["reference_price_as_of"],
+                   entry["publication_timestamp"]))
+        if decision_at < reference_at:
+            raise _corrupt(
+                "move entry %s decision_price_as_of %r is"
+                " before reference_price_as_of %r"
+                % (entry["record_id"],
+                   entry["decision_price_as_of"],
+                   entry["reference_price_as_of"]))
+        expected = _computed_move_pct(reference, decision)
+        if entry["computed_move_pct"] != expected:
+            raise _corrupt(
+                "move entry %s computed_move_pct %r does not"
+                " foot to its stored prices (%r); the move is"
+                " arithmetic on stored inputs, not a claim"
+                % (entry["record_id"],
+                   entry["computed_move_pct"], expected))
+    elif status == "missing":
+        _check_move_text(entry["missing_reason"],
+                         "missing_reason")
+        for label in ("reference_price",
+                      "reference_price_as_of", "decision_price",
+                      "decision_price_as_of", "price_source",
+                      "computed_move_pct"):
+            if entry[label] is not None:
+                raise _corrupt(
+                    "missing move entry %s carries %s %r;"
+                    " missing is recorded missing, never"
+                    " imputed" % (entry["record_id"], label,
+                                  entry[label]))
+    else:
+        raise _corrupt(
+            "move entry status %r is not one of %s"
+            % (status, list(MOVE_INPUT_STATUSES)))
+    return dict(entry)
+
+
+def _validate_move_inputs(obj, *, expected_date=None,
+                          expected_run_id=None):
+    if not isinstance(obj, dict) or set(obj) != _MOVE_INPUT_KEYS:
+        raise _corrupt(
+            "move inputs keys %r are not exactly %s"
+            % (sorted(obj) if isinstance(obj, dict) else obj,
+               sorted(_MOVE_INPUT_KEYS)))
+    if obj["schema"] != MOVE_INPUTS_SCHEMA:
+        raise _corrupt(
+            "move inputs schema %r is not %r"
+            % (obj["schema"], MOVE_INPUTS_SCHEMA))
+    run_id = _check_run_id(obj["run_id"])
+    date_str = _check_date(obj["date"])
+    if expected_run_id is not None and run_id != expected_run_id:
+        raise _corrupt(
+            "move inputs run_id %r does not match expected %r"
+            % (run_id, expected_run_id))
+    if expected_date is not None and date_str != expected_date:
+        raise _corrupt(
+            "move inputs date %r does not match expected %r"
+            % (date_str, expected_date))
+    _check_manifest_key(obj["manifest_key"], run_id=run_id,
+                        date_str=date_str)
+    report_key = obj["triage_report_key"]
+    if not isinstance(report_key, str):
+        raise _corrupt(
+            "move inputs triage_report_key %r is not a string"
+            % (report_key,))
+    key_run, _version = parse_triage_report_key(
+        report_key, date_str=date_str)
+    if key_run != run_id:
+        raise _corrupt(
+            "move inputs triage_report_key %r names run %r,"
+            " not %r" % (report_key, key_run, run_id))
+    if not isinstance(obj["entries"], list) or not obj["entries"]:
+        raise _corrupt(
+            "move inputs entries %r is not a non-empty list; an"
+            " empty submission is not a record"
+            % (obj["entries"],))
+    entries = [_validate_move_entry(e) for e in obj["entries"]]
+    ids = [e["record_id"] for e in entries]
+    if len(set(ids)) != len(ids):
+        raise _corrupt(
+            "move inputs list a record_id twice: %r" % (ids,))
+    ranks = [e["pool_rank"] for e in entries]
+    if ranks != sorted(ranks) or len(set(ranks)) != len(ranks):
+        raise _corrupt(
+            "move inputs pool_ranks %r are not unique pool-rank"
+            " order" % (ranks,))
+    counts = obj["counts"]
+    expected_counts = {
+        "entries": len(entries),
+        "recorded": sum(1 for e in entries
+                        if e["status"] == "recorded"),
+        "missing": sum(1 for e in entries
+                       if e["status"] == "missing"),
+    }
+    if counts != expected_counts:
+        raise _corrupt(
+            "move inputs counts %r do not foot to the entries"
+            " (%r)" % (counts, expected_counts))
+    return {
+        "schema": MOVE_INPUTS_SCHEMA,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": obj["manifest_key"],
+        "triage_report_key": report_key,
+        "entries": entries,
+        "counts": expected_counts,
+    }
+
+
+def build_move_inputs(*, run_id, date_str, manifest_key,
+                      triage_report_key, ranked_pool_ids,
+                      entries):
+    """The persisted move-inputs object, move-since-
+    publication/v1, from Data's submitted entries.
+
+    Submitted entries carry exactly the operator fields for
+    their status (recorded: ticker + publication timestamp +
+    reference/decision price, each with its as-of, + price
+    source; missing: ticker + publication timestamp +
+    missing_reason) -- a supplied computed_move_pct is refused,
+    the move is derived here. Entries must be ranked-pool
+    items, once each; they persist in pool-rank order with
+    pool_rank stamped. A partial submission is allowed (only
+    the items Data priced or named missing); absence of an
+    entry means not submitted, never missing.
+    """
+    pool = _check_ranked_pool(ranked_pool_ids)
+    pool_rank = {r: i + 1 for i, r in enumerate(pool)}
+    if isinstance(entries, (str, bytes, dict)) \
+            or entries is None:
+        raise _corrupt(
+            "move inputs entries must be a list of submitted"
+            " entries, not %r" % (entries,))
+    stored = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise _corrupt(
+                "submitted move entry %r is not an object"
+                % (entry,))
+        status = entry.get("status")
+        want = (_MOVE_SUBMITTED_RECORDED_KEYS
+                if status == "recorded"
+                else _MOVE_SUBMITTED_MISSING_KEYS
+                if status == "missing" else None)
+        if want is None or set(entry) != want:
+            raise _corrupt(
+                "submitted move entry keys %r are not exactly"
+                " the %s operator fields %s; the computed move"
+                " is derived, never supplied"
+                % (sorted(entry), status, sorted(want or ())))
+        record_id = _check_record_id(
+            entry["record_id"], label="move entry")
+        if record_id not in pool_rank:
+            raise _corrupt(
+                "move entry %s is not in the ranked pool; only"
+                " pool decisions carry a move input"
+                % record_id)
+        recorded_entry = status == "recorded"
+        stored.append({
+            "record_id": record_id,
+            "pool_rank": pool_rank[record_id],
+            "ticker": entry["ticker"],
+            "status": status,
+            "missing_reason": (None if recorded_entry
+                               else entry["missing_reason"]),
+            "publication_timestamp":
+                entry["publication_timestamp"],
+            "reference_price": (entry["reference_price"]
+                                if recorded_entry else None),
+            "reference_price_as_of": (
+                entry["reference_price_as_of"]
+                if recorded_entry else None),
+            "decision_price": (entry["decision_price"]
+                               if recorded_entry else None),
+            "decision_price_as_of": (
+                entry["decision_price_as_of"]
+                if recorded_entry else None),
+            "price_source": (entry["price_source"]
+                             if recorded_entry else None),
+            "source_label": MOVE_SOURCE_LABEL,
+            "computed_move_pct": (
+                _computed_move_pct(
+                    _check_move_price(entry["reference_price"],
+                                      "reference_price"),
+                    _check_move_price(entry["decision_price"],
+                                      "decision_price"))
+                if recorded_entry else None),
+        })
+    stored.sort(key=lambda e: e["pool_rank"])
+    return _validate_move_inputs({
+        "schema": MOVE_INPUTS_SCHEMA,
+        "run_id": run_id,
+        "date": date_str,
+        "manifest_key": manifest_key,
+        "triage_report_key": triage_report_key,
+        "entries": stored,
+        "counts": {
+            "entries": len(stored),
+            "recorded": sum(1 for e in stored
+                            if e["status"] == "recorded"),
+            "missing": sum(1 for e in stored
+                           if e["status"] == "missing"),
+        },
+    })
+
+
+def serialize_move_inputs(obj):
+    """Canonical bytes for the move-inputs Put (sorted keys,
+    compact; entries stay in pool-rank order)."""
+    validated = _validate_move_inputs(obj)
+    return (json.dumps(validated, sort_keys=True,
+                       separators=(",", ":")) + "\n") \
+        .encode("utf-8")
+
+
+def parse_move_inputs(payload, *, expected_date=None,
+                      expected_run_id=None):
+    """Parse + strictly validate a stored move-inputs object.
+    Any corruption raises ``decision_index_corrupt`` named."""
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise _corrupt(
+                "move inputs are not UTF-8: %s" % exc)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            raise _corrupt(
+                "move inputs are not JSON: %s" % exc)
+    return _validate_move_inputs(
+        payload, expected_date=expected_date,
+        expected_run_id=expected_run_id)
 
 
 def _audit_status(pool_size, sample_size):
