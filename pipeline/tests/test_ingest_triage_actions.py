@@ -149,7 +149,10 @@ class DispatchTestCase(unittest.TestCase):
         # Manifest + batch + existing-triage-report +
         # standing scrape-results read attempts (absent
         # counts, #312 BLOCK fix).
-        self.assertEqual(report["cap_usage"]["class_b_attempts"], 4)
+        # manifest + normalized batch + standing-report check
+        # + headline-log check, plus 3 decision-index reads
+        # for the event-dedupe comparison set (absent here).
+        self.assertEqual(report["cap_usage"]["class_b_attempts"], 7)
 
     def test_feed_body_pool_materializes_without_fetch(self):
         # Benzinga full text + Alpaca summary (Ben Dec 27):

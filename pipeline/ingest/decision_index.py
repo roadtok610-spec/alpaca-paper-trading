@@ -68,6 +68,7 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 
+
 SCHEMA = "decision-index/v1"
 # triage-report/v4 (Data ruling #pipeline ts 1798717546.934369,
 # Primary assignment ts 1798718784.887839): v3 buckets + audit
@@ -98,7 +99,20 @@ SCHEMA = "decision-index/v1"
 # ts 1798751424.123349) is not detectable here and is never
 # claimed. v1-v5 reports still parse, flag state named
 # not_recorded_legacy_schema, never upgraded.
-TRIAGE_REPORT_SCHEMA = "triage-report/v6"
+# triage-report/v7 (Primary ruling #pipeline
+# ts 1798826861.854229, confirmed ts 1798830368.750919 /
+# 1798833957.058659): v6 plus log-only event-dedupe stage-1
+# candidates (event_dedupe.py) -- three separately tagged
+# signal classes against prior-cycle accepts within 48 h,
+# matched tokens + source fields logged, per-class counts
+# including zero, verdict persisted null (stage 2 is Data's;
+# class 3 verdicts split same-event vs
+# same-filer-different-event). Never auto-rejecting: a
+# candidate changes no bucket, rank, or decision. v1-v6
+# reports still parse, candidate state named
+# not_recorded_legacy_schema, never upgraded.
+TRIAGE_REPORT_SCHEMA = "triage-report/v7"
+TRIAGE_REPORT_SCHEMA_V6 = "triage-report/v6"
 TRIAGE_REPORT_SCHEMA_V5 = "triage-report/v5"
 TRIAGE_REPORT_SCHEMA_V4 = "triage-report/v4"
 TRIAGE_REPORT_SCHEMA_V3 = "triage-report/v3"
@@ -132,6 +146,39 @@ UNFETCHABLE_DOMAINS = ("reuters.com",)
 # so a reason/shape change is a new version, never a silent
 # redefinition of flags already persisted.
 CANONICAL_URL_VALIDATION_VERSION = "canonical-url-validation/v1"
+# Event-dedupe stage 1 (triage-report/v7): versioned rule
+# parameters; changing any is a new version, so candidate
+# history stays comparable. The derive logic lives in
+# event_dedupe.py, which imports these constants -- this core
+# stays stdlib-only (purity-pinned).
+EVENT_CANDIDATE_RULE_VERSION = "event-candidate/v1"
+COMPARISON_SET_VERSION = "prior-cycle-accepts/v1"
+STOPWORD_LIST_VERSION = "company-token-stopwords/v1"
+JACCARD_THRESHOLD = 0.6
+WINDOW_HOURS = 48
+SIGNAL_CLASSES = (
+    "headline_jaccard",
+    "company_numeric",
+    "edgar_filer_name",
+)
+CANDIDATE_TAGS = (
+    "headline_extension",
+    "short_common_single_token",
+)
+CORROBORATION_SIGNALS = (
+    "shared_ticker",
+    "shared_host",
+    "shared_numeric_title",
+)
+VERDICTS_BY_CLASS = {
+    "headline_jaccard": ("same_event", "distinct_event"),
+    "company_numeric": ("same_event", "distinct_event"),
+    "edgar_filer_name": ("same_event",
+                         "same_filer_different_event"),
+}
+MATCH_FIELDS = (
+    "title", "url_slug", "tickers", "outlet_name", "cik",
+)
 CANONICAL_URL_FLAG_REASONS = (
     "missing_canonical_url",
     "malformed_canonical_url",
@@ -502,9 +549,29 @@ _TRIAGE_REPORT_KEYS_V5 = _TRIAGE_REPORT_KEYS_V4 | frozenset({
     "unfetchable_domain_flags",
     "pre_tie_break_ranked_pool_ids",
 })
-_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V5 | frozenset({
+_TRIAGE_REPORT_KEYS_V6 = _TRIAGE_REPORT_KEYS_V5 | frozenset({
     "canonical_url_validation_version",
     "canonical_url_flags",
+})
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V6 | frozenset({
+    "event_candidates",
+    "event_candidate_summary",
+})
+_EVENT_CANDIDATE_KEYS = frozenset({
+    "signal_class", "record_id", "bucket", "pool_rank",
+    "prior_record_id", "prior_run_id", "prior_date",
+    "headline_jaccard", "matched_tokens", "tags",
+    "corroboration", "verdict",
+})
+_EVENT_CANDIDATE_SUMMARY_KEYS = frozenset({
+    "rule_version", "comparison_set_version",
+    "stopword_list_version", "jaccard_threshold",
+    "window_hours", "prior_accept_count", "pairs_compared",
+    "skipped_unparseable_published_pairs", "counts_by_class",
+    "comparison_dates",
+})
+_MATCHED_TOKEN_KEYS = frozenset({
+    "token", "current_field", "prior_field",
 })
 _CANONICAL_URL_FLAG_KEYS = frozenset({
     "record_id", "bucket", "pool_rank", "reason",
@@ -1010,6 +1077,202 @@ def _check_canonical_url_fields(report, *, pool, below):
     return version, [dict(f) for f in flags]
 
 
+
+def _check_event_candidate_fields(report, *, pool, below):
+    """Validate v7 event-candidate fields against the buckets.
+
+    The validator holds no records, so it cannot re-derive
+    matches; it pins the rule/comparison-set/stopword versions,
+    exact keys, class/tag/corroboration enums, bucket
+    membership + pool rank footing, matched-token provenance
+    (a verdict Data cannot reconstruct from the log is not a
+    calibration datum), per-class counts footing including
+    zero-count classes, and deterministic order. A candidate
+    that does not foot is corruption, never a silently dropped
+    calibration row. ``verdict`` is null in stage 1; the enum
+    is pinned now (class 3: same-event vs
+    same-filer-different-event) so stage-2 verdicts land in a
+    stable shape.
+    """
+    summary = report["event_candidate_summary"]
+    if not isinstance(summary, dict) \
+            or set(summary) != _EVENT_CANDIDATE_SUMMARY_KEYS:
+        raise _corrupt(
+            "event_candidate_summary keys %r are not exactly %s"
+            % (sorted(summary) if isinstance(summary, dict)
+               else summary,
+               sorted(_EVENT_CANDIDATE_SUMMARY_KEYS)))
+    for label, expected in (
+            ("rule_version", EVENT_CANDIDATE_RULE_VERSION),
+            ("comparison_set_version", COMPARISON_SET_VERSION),
+            ("stopword_list_version", STOPWORD_LIST_VERSION),
+            ("jaccard_threshold", JACCARD_THRESHOLD),
+            ("window_hours", WINDOW_HOURS)):
+        if summary[label] != expected:
+            raise _corrupt(
+                "event_candidate_summary.%s %r is not %r; an "
+                "unversioned candidate list cannot be audited"
+                % (label, summary[label], expected))
+    for label in ("prior_accept_count", "pairs_compared",
+                  "skipped_unparseable_published_pairs"):
+        _check_count(summary[label],
+                     "event_candidate_summary." + label)
+    dates = summary["comparison_dates"]
+    if not isinstance(dates, list):
+        raise _corrupt(
+            "event_candidate_summary.comparison_dates %r is "
+            "not a list" % (dates,))
+    for entry in dates:
+        if not isinstance(entry, dict) or set(entry) != {
+                "date", "status", "brief_count", "run_gaps"}:
+            raise _corrupt(
+                "comparison_dates entry %r does not carry "
+                "exactly date/status/brief_count/run_gaps"
+                % (entry,))
+        _check_date(entry["date"], label="comparison date")
+        if entry["status"] not in (
+                "read", "absent", "malformed_gap"):
+            raise _corrupt(
+                "comparison date %s status %r is not "
+                "read/absent/malformed_gap"
+                % (entry["date"], entry["status"]))
+        _check_count(entry["brief_count"], "brief_count")
+        if not isinstance(entry["run_gaps"], list) or any(
+                not isinstance(g, str) or not g
+                for g in entry["run_gaps"]):
+            raise _corrupt(
+                "comparison date %s run_gaps %r is not a list "
+                "of named gaps" % (entry["date"],
+                                   entry["run_gaps"]))
+    candidates = report["event_candidates"]
+    if not isinstance(candidates, list):
+        raise _corrupt(
+            "event_candidates %r is not a list" % (candidates,))
+    pool_rank = {r: i + 1 for i, r in enumerate(pool)}
+    below_index = {r: i for i, r in enumerate(below)}
+    counts = {cls: 0 for cls in SIGNAL_CLASSES}
+    order_keys = []
+    for cand in candidates:
+        if not isinstance(cand, dict) \
+                or set(cand) != _EVENT_CANDIDATE_KEYS:
+            raise _corrupt(
+                "event candidate keys %r are not exactly %s"
+                % (sorted(cand) if isinstance(cand, dict)
+                   else cand, sorted(_EVENT_CANDIDATE_KEYS)))
+        signal_class = cand["signal_class"]
+        if signal_class not in SIGNAL_CLASSES:
+            raise _corrupt(
+                "event candidate signal_class %r is not one "
+                "of %r" % (signal_class, list(SIGNAL_CLASSES)))
+        counts[signal_class] += 1
+        record_id = _check_record_id(
+            cand["record_id"], label="event candidate")
+        _check_record_id(cand["prior_record_id"],
+                         label="event candidate prior")
+        if cand["prior_record_id"] == record_id:
+            raise _corrupt(
+                "event candidate %s names itself as its prior "
+                "accept; exact repeats are upstream dedupe"
+                % record_id)
+        if not isinstance(cand["prior_run_id"], str) \
+                or not cand["prior_run_id"]:
+            raise _corrupt(
+                "event candidate prior_run_id %r is not a "
+                "non-empty string" % (cand["prior_run_id"],))
+        _check_date(cand["prior_date"], label="prior_date")
+        jaccard = cand["headline_jaccard"]
+        if isinstance(jaccard, bool) \
+                or not isinstance(jaccard, (int, float)) \
+                or not 0 <= jaccard <= 1:
+            raise _corrupt(
+                "event candidate headline_jaccard %r is not "
+                "a score in [0, 1]" % (jaccard,))
+        matched = cand["matched_tokens"]
+        if not isinstance(matched, list) or not matched:
+            raise _corrupt(
+                "event candidate %s/%s matched_tokens %r is "
+                "empty; the log must reconstruct the match"
+                % (record_id, signal_class, matched))
+        for token in matched:
+            if not isinstance(token, dict) \
+                    or set(token) != _MATCHED_TOKEN_KEYS \
+                    or not isinstance(token["token"], str) \
+                    or not token["token"] \
+                    or token["current_field"] not in MATCH_FIELDS \
+                    or token["prior_field"] not in MATCH_FIELDS:
+                raise _corrupt(
+                    "event candidate matched token %r does not "
+                    "carry token + current/prior fields from %r"
+                    % (token, list(MATCH_FIELDS)))
+        if not isinstance(cand["tags"], list) or any(
+                t not in CANDIDATE_TAGS for t in cand["tags"]):
+            raise _corrupt(
+                "event candidate tags %r are not from %r"
+                % (cand["tags"], list(CANDIDATE_TAGS)))
+        if not isinstance(cand["corroboration"], list) or any(
+                c not in CORROBORATION_SIGNALS
+                for c in cand["corroboration"]):
+            raise _corrupt(
+                "event candidate corroboration %r is not from "
+                "%r" % (cand["corroboration"],
+                        list(CORROBORATION_SIGNALS)))
+        if signal_class == "headline_jaccard" \
+                and not cand["corroboration"]:
+            raise _corrupt(
+                "headline_jaccard candidate %s carries no "
+                "corroboration; slug numerics never corroborate"
+                % record_id)
+        verdict = cand["verdict"]
+        if verdict is not None and verdict not in \
+                VERDICTS_BY_CLASS[signal_class]:
+            raise _corrupt(
+                "event candidate verdict %r is not null or "
+                "one of %r for class %s"
+                % (verdict, list(VERDICTS_BY_CLASS[signal_class]),
+                   signal_class))
+        if cand["bucket"] == "ranked_pool":
+            if record_id not in pool_rank:
+                raise _corrupt(
+                    "event candidate %s claims ranked_pool but "
+                    "is not in the pool" % record_id)
+            if cand["pool_rank"] != pool_rank[record_id]:
+                raise _corrupt(
+                    "event candidate %s pool_rank %r does not "
+                    "foot to pool position %d"
+                    % (record_id, cand["pool_rank"],
+                       pool_rank[record_id]))
+            subject_key = (0, pool_rank[record_id])
+        elif cand["bucket"] == "not_selected_below_pool":
+            if record_id not in below_index:
+                raise _corrupt(
+                    "event candidate %s claims "
+                    "not_selected_below_pool but is not in "
+                    "that bucket" % record_id)
+            if cand["pool_rank"] is not None:
+                raise _corrupt(
+                    "event candidate %s below-pool pool_rank "
+                    "%r must be explicit null"
+                    % (record_id, cand["pool_rank"]))
+            subject_key = (1, below_index[record_id])
+        else:
+            raise _corrupt(
+                "event candidate bucket %r is not ranked_pool "
+                "/ not_selected_below_pool" % (cand["bucket"],))
+        order_keys.append((
+            subject_key, cand["prior_record_id"],
+            SIGNAL_CLASSES.index(signal_class)))
+    if order_keys != sorted(order_keys):
+        raise _corrupt(
+            "event_candidates order is not pool rank / "
+            "below-pool bucket order, then prior_record_id, "
+            "then signal class")
+    if summary["counts_by_class"] != counts:
+        raise _corrupt(
+            "event_candidate_summary.counts_by_class %r does "
+            "not foot to the candidates %r (zero-count classes "
+            "included)" % (summary["counts_by_class"], counts))
+    return candidates, summary
+
 _MOVE_INPUT_KEYS = frozenset({
     "schema", "run_id", "date", "manifest_key",
     "triage_report_key", "entries", "counts",
@@ -1504,13 +1767,14 @@ def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v6 (current), v5, v4, v3, v2 and
-    v1 (persisted before canonical-URL flags /
+    Accepts triage-report/v7 (current), v6, v5, v4, v3, v2
+    and v1 (persisted before event candidates /
+    canonical-URL flags /
     unfetchable-domain flags /
     scrape-results / audit fields / maximize-passes;
     normalized to the current bucket names with its schema
     preserved, so close can exact-cover old runs and a legacy
-    report is never silently rewritten as v6; normalized
+    report is never silently rewritten as v7; normalized
     audit / scrape-results / flag fields for legacy reports
     are named not_recorded_legacy_schema, never a fabricated
     sample, key or flag). The report is
@@ -1560,14 +1824,18 @@ def _validate_triage_report(report, *, expected_date=None,
     elif schema == TRIAGE_REPORT_SCHEMA_V5:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V5,
                             _TRIAGE_REPORT_COUNT_KEYS)
+    elif schema == TRIAGE_REPORT_SCHEMA_V6:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V6,
+                            _TRIAGE_REPORT_COUNT_KEYS)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
             "triage report schema %r is not %r, %r, %r, %r, "
-            "%r or %r"
+            "%r, %r or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V6,
                TRIAGE_REPORT_SCHEMA_V5,
                TRIAGE_REPORT_SCHEMA_V4,
                TRIAGE_REPORT_SCHEMA_V3,
@@ -1647,6 +1915,7 @@ def _validate_triage_report(report, *, expected_date=None,
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4,
                   TRIAGE_REPORT_SCHEMA_V3):
@@ -1660,6 +1929,7 @@ def _validate_triage_report(report, *, expected_date=None,
         audit_selection = _legacy_audit_selection(
             len(buckets["reject_ids"]), len(below))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4):
         results_key = report["scrape_results_key"]
@@ -1671,6 +1941,7 @@ def _validate_triage_report(report, *, expected_date=None,
         partition_version = None
         scrape_results_status = "not_recorded_legacy_schema"
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5):
         (unfetchable_version, unfetchable_flags,
          pre_tie_break_ids) = _check_unfetchable_fields(
@@ -1679,13 +1950,22 @@ def _validate_triage_report(report, *, expected_date=None,
         unfetchable_version = "not_recorded_legacy_schema"
         unfetchable_flags = []
         pre_tie_break_ids = None
-    if schema == TRIAGE_REPORT_SCHEMA:
+    if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V6):
         (canonical_url_version,
          canonical_url_flags) = _check_canonical_url_fields(
             report, pool=pool, below=below)
     else:
         canonical_url_version = "not_recorded_legacy_schema"
         canonical_url_flags = []
+    if schema == TRIAGE_REPORT_SCHEMA:
+        (event_candidates,
+         event_candidate_summary) = \
+            _check_event_candidate_fields(
+                report, pool=pool, below=below)
+    else:
+        event_candidates = []
+        event_candidate_summary = "not_recorded_legacy_schema"
     if normalized_status is not None \
             and normalized_status != scrape_results_status:
         raise _corrupt(
@@ -1724,6 +2004,8 @@ def _validate_triage_report(report, *, expected_date=None,
         "canonical_url_validation_version":
             canonical_url_version,
         "canonical_url_flags": canonical_url_flags,
+        "event_candidates": event_candidates,
+        "event_candidate_summary": event_candidate_summary,
         "counts": expected_counts,
     }
 
@@ -1737,8 +2019,17 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         partition_version=0,
                         unfetchable_domain_flags=(),
                         pre_tie_break_ranked_pool_ids=None,
-                        canonical_url_flags=()):
-    """The persisted triage report, triage-report/v6.
+                        canonical_url_flags=(),
+                        event_candidates=(),
+                        event_candidate_summary=None):
+    """The persisted triage report, triage-report/v7.
+
+    ``event_candidates`` / ``event_candidate_summary`` are
+    derived by the caller (event_dedupe.derive_event_candidates
+    against prior-cycle accepts), log-only: they never change a
+    bucket, a rank, or a decision. The default summary is the
+    explicit zero state (no prior accepts supplied), counts
+    including zero per class -- never an absent field.
 
     ``canonical_url_flags`` are derived by the caller from
     the run records (derive_canonical_url_flags), log-only:
@@ -1837,6 +2128,24 @@ def build_triage_report(*, run_id, date_str, manifest_key,
             CANONICAL_URL_VALIDATION_VERSION,
         "canonical_url_flags":
             [dict(f) for f in canonical_url_flags],
+        "event_candidates":
+            [dict(c) for c in event_candidates],
+        "event_candidate_summary": (
+            event_candidate_summary
+            if event_candidate_summary is not None else {
+                "rule_version": EVENT_CANDIDATE_RULE_VERSION,
+                "comparison_set_version":
+                    COMPARISON_SET_VERSION,
+                "stopword_list_version": STOPWORD_LIST_VERSION,
+                "jaccard_threshold": JACCARD_THRESHOLD,
+                "window_hours": WINDOW_HOURS,
+                "prior_accept_count": 0,
+                "pairs_compared": 0,
+                "skipped_unparseable_published_pairs": 0,
+                "counts_by_class": {
+                    cls: 0 for cls in SIGNAL_CLASSES},
+                "comparison_dates": [],
+            }),
         "audit_selection": {
             "rule": AUDIT_SELECTION_RULE,
             "version": AUDIT_SELECTION_VERSION,
@@ -1862,7 +2171,7 @@ def build_triage_report(*, run_id, date_str, manifest_key,
 
 
 def _stored_triage_report(validated):
-    """The on-disk shape for a validated report (v6 keys, or
+    """The on-disk shape for a validated report (v7 keys, or
     v1-v5 keys for a legacy report being re-serialized --
     normalized legacy fields never land on disk)."""
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V1:
@@ -1890,6 +2199,9 @@ def _stored_triage_report(validated):
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V5:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V5}
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V6:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V6}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -1911,7 +2223,7 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v6, v5, v4, v3, v2 or
+    Accepts bytes/str/dict, schema v7, v6, v5, v4, v3, v2 or
     v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.

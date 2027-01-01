@@ -1,9 +1,10 @@
 """Guard tests for the event-level dedupe design note.
 
-The note is a proposal, not an implementation: these tests pin that
-(a) it states the log-only-first staging and the refusal shapes, and
-(b) no event-candidate machinery has leaked into the ingest code
-before Data review and Primary's ruling.
+Stage 1 is built log-only as amended by Primary's ruling
+(#pipeline ts 1798826861.854229); these tests pin that the note
+states the as-built status, the log-only-first staging, and the
+refusal shapes. Behaviour tests live in
+test_ingest_event_dedupe_stage1.py.
 """
 import os
 import unittest
@@ -20,12 +21,12 @@ class EventDedupeDesignNoteTestCase(unittest.TestCase):
         with open(NOTE_PATH, encoding="utf-8") as fh:
             cls.note = fh.read()
 
-    def test_note_states_proposal_and_no_behaviour_change(self):
-        self.assertIn("proposal for Data review and Primary ruling",
+    def test_note_states_as_built_status(self):
+        self.assertIn("stage 1 built log-only as amended",
                       self.note)
-        self.assertIn("Nothing here\nchanges dedupe behaviour",
-                      self.note)
-        self.assertIn("4 double-accepted event groups", self.note)
+        self.assertIn("Nothing is filtered, merged, re-ranked, "
+                      "or auto-rejected", self.note)
+        self.assertIn("4 double-accepted event", self.note)
 
     def test_note_carries_staging_and_refusals(self):
         # Log-only candidates first; suppression gated on measured
@@ -39,13 +40,18 @@ class EventDedupeDesignNoteTestCase(unittest.TestCase):
         # Exact-identity status quo named honestly.
         self.assertIn("(record_id, content_hash)", self.note)
 
-    def test_no_event_candidate_code_yet(self):
+    def test_event_candidate_code_is_stage1_only(self):
+        # The rule version lives in the stage-1 core; no other
+        # ingest module redefines it.
+        holders = []
         for name in os.listdir(INGEST_DIR):
             if not name.endswith(".py"):
                 continue
             with open(os.path.join(INGEST_DIR, name),
                       encoding="utf-8") as fh:
-                self.assertNotIn("event-candidate", fh.read(), name)
+                if "event-candidate/v1" in fh.read():
+                    holders.append(name)
+        self.assertEqual(holders, ["decision_index.py"])
 
 
 if __name__ == "__main__":
