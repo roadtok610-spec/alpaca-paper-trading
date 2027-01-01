@@ -480,9 +480,17 @@ to dormant.
   Primary; noon Dec 30 shadow-source target). Official full RSS
   (`www.thestreet.com/.rss/full/`, 50 items spanning ~16h at
   probe): UUID guids stay the identity, description is a
-  ~40-160-char one-sentence summary so no body is stamped and
-  bodies land via the scraper (`content:encoded` is neither
-  parsed nor stored); a sampled non-Pro article loaded full
+  ~40-160-char one-sentence summary, and since Jan 1, 2027
+  (Ben urgent via Primary #pipeline ts 1798840607.388029)
+  `content:encoded` is parsed at ingest: extracted text at or
+  above the 1000-char `FEED_BODY_MIN_CHARS` floor becomes the
+  record snippet stamped `body_source=thestreet-rss-full-text`
+  and triage materializes it instead of scraping
+  thestreet.com, whose article pages DataDome-403 every
+  Actions-IP fetch (14 TheStreet 403 scrape failures on
+  Jan 1 alone); below the floor the summary stays unstamped
+  and the tick counter names the unstamped rate. A sampled
+  non-Pro article loaded full
   text with no paywall, and `robots.txt`'s single `*` group
   disallows neither `/.rss/` nor article paths. Caveats on
   record: the homepage was DataDome-blocked in the probe
@@ -619,10 +627,11 @@ to dormant.
   length-floored at 1000 extracted chars, `FEED_BODY_MIN_CHARS`
   in `rss.py`, closing Data's #380 nit — table cells also
   extract separated, `td`/`th` are block tags; the same floor
-  covers Zero Hedge and, since Dec 30, 2026, the Business
-  Insider Atom stamp, and each tick report counts
+  covers Zero Hedge, since Dec 30, 2026 the Business
+  Insider Atom stamp, and since Jan 1, 2027 TheStreet's
+  `content:encoded` stamp, and each tick report counts
   `feed_body_stamped`/`feed_body_unstamped` over parsed
-  records for those three families so the shadow unstamped
+  records for those four families so the shadow unstamped
   rate is measured), stamped
   `body_source=benzinga-rss-full-text`, and triage materializes a
   `bodies/` entry from the record
