@@ -333,13 +333,15 @@ def validate_registry(data):
                             # at probe, so q30 loses nothing).
                             "zero-hedge": 30,
                             # BBC Business registered DISABLED
-                            # Dec 30, 2026 (Ben option (a) terms
-                            # ruling via Primary; firsthand
-                            # feed/body probe still owed -- both
-                            # probe routes refused BBC URLs, see
-                            # registry notes); q30 floor pinned
-                            # now so the enablement flip cannot
-                            # poll faster than the other outlets.
+                            # Dec 30, 2026, ENABLED Jan 1, 2027
+                            # on Ben's direct ruling via
+                            # Primary (#pipeline
+                            # ts 1798842655.379009; firsthand
+                            # feed/body probe still owed, first
+                            # ticks verify -- see registry
+                            # notes); q30 floor pinned so it
+                            # cannot poll faster than the other
+                            # outlets.
                             "bbc": 30,
                             # Yahoo registered DISABLED Dec 29,
                             # 2026 (recheck: feed-host robots
