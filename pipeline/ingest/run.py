@@ -1036,6 +1036,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 # due tick (Ben Jan 2): empty/
                                 # unreadable = explicit failure,
                                 # never silent success-0.
+                                yahoo_per_ticker = {}
                                 if prior_store is None:
                                     raise FetchError("no R2 store in this mode",
                                         reason="yahoo_watchlist_unavailable")
@@ -1061,30 +1062,69 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     raise FetchError("watchlist has no tickers",
                                         reason="yahoo_watchlist_empty")
                                 yahoo_per_ticker = {}
+                                # Pace per-ticker POSTs by the
+                                # host interval (rate_limit 4/min
+                                # = 15s spacing; a full 10-ticker
+                                # tick takes ~2+ min, explicit).
+                                # First POST never waits; spacing
+                                # measured from the last POST to
+                                # this host (Data BLOCK #431).
+                                yahoo_last_post_at = \
+                                    last_fetch_at_by_host.get(
+                                        entry["host"])
                                 for symbol in [e["ticker"] for e
                                                in wl_entries]:
-                                    result = fetch_feed(
-                                        page_url, transport,
-                                        conditional_state={},
-                                        sleep=sleep,
-                                        extra_headers=extra_headers,
-                                        max_attempts=1,
-                                        body=json.dumps(
+                                    if yahoo_last_post_at \
+                                            is not None:
+                                        wait = interval - (
+                                            time.monotonic()
+                                            - yahoo_last_post_at)
+                                        if wait > 0:
+                                            sleep(wait)
+                                    try:
+                                        request_body = json.dumps(
                                             build_request_body(
                                                 symbol,
                                                 tab=entry.get(
                                                     "tab", "news"),
                                                 count=entry.get(
                                                     "count", 10))
-                                        ).encode("utf-8"))
+                                        ).encode("utf-8")
+                                    except ValueError as exc:
+                                        raise FetchError(
+                                            str(exc),
+                                            reason="yahoo_request_"
+                                            "invalid")
+                                    result = fetch_feed(
+                                        page_url, transport,
+                                        conditional_state={},
+                                        sleep=sleep,
+                                        extra_headers=extra_headers,
+                                        max_attempts=1,
+                                        body=request_body)
+                                    yahoo_last_post_at = \
+                                        time.monotonic()
                                     if result.not_modified:
-                                        raise _RunFailed(
-                                            "unexpected_not_modified",
+                                        raise FetchError(
                                             "yahoo nexus POST "
-                                            "returned 304")
-                                    _parsed_one = \
-                                        parse_yahoo_nexus_news(
-                                            result.body)
+                                            "returned 304",
+                                            reason="unexpected_"
+                                            "not_modified")
+                                    try:
+                                        _parsed_one = \
+                                            parse_yahoo_nexus_news(
+                                                result.body)
+                                    except FeedParseError as exc:
+                                        # Same counted isolation
+                                        # as the common parse
+                                        # step below: a shape
+                                        # break fails Yahoo only,
+                                        # never the whole tick
+                                        # (Data BLOCK #431).
+                                        raise FetchError(
+                                            str(exc),
+                                            reason="feed_parse_"
+                                            "error")
                                     yahoo_per_ticker[symbol] = {
                                         "records": len(
                                             _parsed_one.records),
@@ -1114,9 +1154,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                         _parsed_one)
                                     last_fetch_at_by_host[
                                         entry["host"]] = \
-                                        time.monotonic()
-                                    if required_sleep > 0:
-                                        sleep(required_sleep)
+                                        yahoo_last_post_at
                                 parsed = merge_parse_results(
                                     yahoo_results)
                             else:
