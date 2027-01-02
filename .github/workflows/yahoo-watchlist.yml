@@ -34,10 +34,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
+          echo "[yahoo-watchlist-workflow] dispatch actor=${{ github.actor }} run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }} ref=${{ github.ref }} sha=${{ github.sha }}"
+          echo "[yahoo-watchlist-workflow] inputs add='${{ inputs.add }}' remove='${{ inputs.remove }}' reason='${{ inputs.reason }}'"
+          echo "[yahoo-watchlist-workflow] target key=config/yahoo-watchlist.json cap=10; secrets present (names only): CLOUDFLARE_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY"
           python3 -m pipeline.ingest.yahoo_watchlist \
             --add "${{ inputs.add }}" \
             --remove "${{ inputs.remove }}" \
             --reason "${{ inputs.reason }}" \
             --actor "${{ github.actor }}"
+          echo "[yahoo-watchlist-workflow] CLI exit=0; see [yahoo-watchlist] lines above and step summary for before/after list, etags, cap state"
