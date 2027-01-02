@@ -322,5 +322,123 @@ class YahooWatchlistTestCase(unittest.TestCase):
                     out.getvalue())
 
 
+
+class YahooBlockFixTestCase(unittest.TestCase):
+    """Data BLOCK #431 (Jan 2): shell injection, parse
+    isolation, per-ticker pacing."""
+
+    def test_workflow_inputs_never_interpolated_in_run(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))),
+            ".github", "workflows", "yahoo-watchlist.yml")
+        with open(path) as fh:
+            text = fh.read()
+        run_block = text.split("run: |", 1)[1]
+        self.assertNotIn("${{ inputs.", run_block)
+        self.assertNotIn("${{ github.", run_block)
+        for name in ("WATCHLIST_ADD", "WATCHLIST_REMOVE",
+                     "WATCHLIST_REASON"):
+            self.assertIn(name + ": ${{ inputs.", text)
+            self.assertIn('"$' + name + '"', run_block)
+
+    def test_registry_count_validated_1_to_50(self):
+        registry = copy.deepcopy(load_registry())
+        entry = [s for s in registry["sources"]
+                 if s["family"] == "yahoo-finance"][0]
+        for bad in (0, 51, "10", True):
+            entry["count"] = bad
+            with self.assertRaises(RegistryError):
+                validate_registry(registry)
+        entry["count"] = 50
+        validate_registry(registry)
+
+    def _yahoo_only_run(self, bodies, tickers=("AAA", "BBB")):
+        from datetime import datetime, timezone
+        from pipeline.ingest.fetcher import Transport
+        from pipeline.ingest.run import run_ingest
+        from pipeline.ingest.yahoo_watchlist import (
+            apply_change, serialize)
+        from pipeline.mock_r2 import MockR2
+
+        registry = copy.deepcopy(load_registry())
+        for source in registry["sources"]:
+            source["enabled"] = (
+                source["family"] == "yahoo-finance")
+            if source["family"] == "yahoo-finance":
+                source["terms_status"] = "verified"
+        entries = []
+        for ticker in tickers:
+            entries = apply_change(
+                entries, add=ticker, actor="primary",
+                reason="watch")
+        class ClaimStore(MockR2):
+            def get_object(self, key):
+                return super().get_object(key)["body"]
+
+            def list_page(self, prefix, token=None):
+                return {"objects": [],
+                        "continuation_token": None}
+
+        store = ClaimStore()
+        store.put_object("config/yahoo-watchlist.json",
+                         serialize(entries))
+        sleeps = []
+
+        class FakeTransport(Transport):
+            def __init__(self):
+                self.posts = 0
+
+            def get(self, url, headers, timeout):
+                raise AssertionError("yahoo must POST")
+
+            def post(self, url, headers, body, timeout):
+                payload = bodies[min(self.posts,
+                                     len(bodies) - 1)]
+                self.posts += 1
+                return payload
+
+        transport = FakeTransport()
+        report = run_ingest(
+            registry=registry, transport=transport,
+            store=MockR2(), claim_store=store,
+            now=datetime(2027, 1, 2, 18, 0,
+                         tzinfo=timezone.utc),
+            run_id="yahoo-block-fix",
+            sleep=sleeps.append)
+        return report, transport, sleeps
+
+    def test_parse_shape_break_isolated_not_tick_crash(self):
+        report, transport, _ = self._yahoo_only_run(
+            [(200, {}, b'{"data": {"unexpected": true}}')])
+        self.assertEqual(transport.posts, 1)
+        source = report["sources"][0]
+        self.assertTrue(source.get("source_failed"))
+        self.assertEqual(source["failure_reason"],
+                         "feed_parse_error")
+
+    def test_304_isolated_not_tick_crash(self):
+        report, _, _ = self._yahoo_only_run(
+            [(304, {}, b"")], tickers=("AAA",))
+        source = report["sources"][0]
+        self.assertTrue(source.get("source_failed"))
+        self.assertEqual(source["failure_reason"],
+                         "unexpected_not_modified")
+
+    def test_per_ticker_posts_paced_by_host_interval(self):
+        ok = (200, {}, envelope([story()]))
+        report, transport, sleeps = self._yahoo_only_run(
+            [ok, ok], tickers=("AAA", "BBB", "CCC"))
+        self.assertEqual(transport.posts, 3)
+        # rate_limit_per_minute 4 -> 15s interval; first POST
+        # never waits, each later POST waits ~the interval
+        # (fake sleep does not advance the monotonic clock).
+        paced = [s for s in sleeps if s > 1]
+        self.assertEqual(len(paced), 2)
+        for wait in paced:
+            self.assertGreater(wait, 14)
+            self.assertLessEqual(wait, 15)
+
+
 if __name__ == "__main__":
     unittest.main()
