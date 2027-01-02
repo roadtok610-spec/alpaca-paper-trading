@@ -189,8 +189,8 @@ class ArtifactRetentionGuardTestCase(unittest.TestCase):
                 self.assertEqual(value, "7", name)
         # backfill, bbc-robots-probe, close, dedupe, deletion,
         # edgar-sizing, ingest x2 (ingest + dedupe block
-        # reports), triage.
-        self.assertEqual(uploads, 9)
+        # reports), press-wire-probe, triage.
+        self.assertEqual(uploads, 10)
 
 
 class TriageWorkflowDormancyTestCase(unittest.TestCase):
