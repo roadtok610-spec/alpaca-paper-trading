@@ -48,7 +48,10 @@ jobs:
           DISPATCH_SHA: ${{ github.sha }}
         run: |
           echo "[yahoo-watchlist-workflow] dispatch actor=$DISPATCH_ACTOR run_id=$DISPATCH_RUN_ID run_attempt=$DISPATCH_RUN_ATTEMPT ref=$DISPATCH_REF sha=$DISPATCH_SHA"
-          echo "[yahoo-watchlist-workflow] inputs add='$WATCHLIST_ADD' remove='$WATCHLIST_REMOVE' reason='$WATCHLIST_REASON'"
+          # Input values are logged by the CLI with %r escaping;
+          # echoing them raw here would let a newline in reason
+          # forge log lines (Data/Pipeline nit #431). Lengths only.
+          echo "[yahoo-watchlist-workflow] inputs add_chars=${#WATCHLIST_ADD} remove_chars=${#WATCHLIST_REMOVE} reason_chars=${#WATCHLIST_REASON}"
           echo "[yahoo-watchlist-workflow] target key=config/yahoo-watchlist.json cap=10; secrets present (names only): CLOUDFLARE_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY"
           python3 -m pipeline.ingest.yahoo_watchlist \
             --add "$WATCHLIST_ADD" \
