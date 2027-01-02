@@ -1047,6 +1047,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 except Exception as exc:
                                     raise FetchError(str(exc),
                                         reason="yahoo_watchlist_unavailable")
+                                print("[yahoo-ingest] watchlist "
+                                      "key=%s entries=%d "
+                                      "tickers=[%s] cap_state=%d/10"
+                                      % (entry["watchlist_key"],
+                                         len(wl_entries),
+                                         ",".join(
+                                             e["ticker"] for e
+                                             in wl_entries),
+                                         len(wl_entries)),
+                                      flush=True)
                                 if not wl_entries:
                                     raise FetchError("watchlist has no tickers",
                                         reason="yahoo_watchlist_empty")
@@ -1080,6 +1090,26 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                             _parsed_one.records),
                                         "filtered": dict(
                                             _parsed_one.filtered)}
+                                    print("[yahoo-ingest] ticker=%s "
+                                          "tab=%s count=%s "
+                                          "http_status=%s "
+                                          "body_bytes=%d "
+                                          "records=%d filtered=%s"
+                                          % (symbol,
+                                             entry.get("tab",
+                                                       "news"),
+                                             entry.get("count",
+                                                       10),
+                                             getattr(result,
+                                                     "status",
+                                                     "?"),
+                                             len(result.body
+                                                 or b""),
+                                             len(_parsed_one
+                                                 .records),
+                                             dict(_parsed_one
+                                                  .filtered)),
+                                          flush=True)
                                     yahoo_results.append(
                                         _parsed_one)
                                     last_fetch_at_by_host[
@@ -1102,6 +1132,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     max_attempts=1 if is_slow(entry)
                                     else 3)
                     except FetchError as exc:
+                        if entry["kind"] == \
+                                "yahoo-nexus-graphql":
+                            print("[yahoo-ingest] FAILURE "
+                                  "source=%s reason=%s "
+                                  "error=%s per_ticker_done=%s"
+                                  % (entry.get("id", "?"),
+                                     exc.reason, exc,
+                                     locals().get(
+                                         "yahoo_per_ticker")
+                                     or {}), flush=True)
                         if cadence_state is not None:
                             _record_attempt(entry, now,
                                             exc.reason)
