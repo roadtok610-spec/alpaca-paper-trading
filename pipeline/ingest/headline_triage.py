@@ -10,7 +10,8 @@ verifies the IDs against the run manifest, and enforces the
 completeness invariant every run:
 
     headline rejects + ranked pool + not-selected-below-pool
-    + already_curated = items seen (maximize-passes ruling,
+    + already_curated + stale_drop = items seen
+    (maximize-passes ruling,
     Primary #curation ts 1798301316.074459: the pool is ranked
     by headline merit, order = rank; below-pool is NOT a
     reject -- it is never indexed, never in reject stats, and
@@ -149,7 +150,7 @@ def _check_list(ids, label):
 
 def validate_triage(manifest, *, reject_ids, survivor_ids=None,
                     ranked_pool_ids=None, below_pool_ids=(),
-                    already_curated_ids=()):
+                    already_curated_ids=(), stale_drop_ids=()):
     """Enforce the four-bucket partition = items seen, ID-level.
 
     Buckets, in explicit classification precedence (Data/QA
@@ -163,7 +164,11 @@ def validate_triage(manifest, *, reject_ids, survivor_ids=None,
        alias for this bucket);
     4. ``not_selected_below_pool`` -- neither rejected nor
        pooled: undecided, never indexed, never in reject
-       stats, resurfaces next cycle.
+       stats, resurfaces next cycle;
+    5. ``stale_drop`` -- code-derived EDGAR stale drops
+       (edgar_triage.py; Ben Jan 1 always-pass rule): decided
+       without a body read, indexed under its own kind at
+       close, never a headline/body reject.
 
     Precedence is classification order for the operator, not
     silent reassignment: an ID submitted in two buckets is an
@@ -188,6 +193,7 @@ def validate_triage(manifest, *, reject_ids, survivor_ids=None,
         below_pool_ids, "not_selected_below_pool list")
     already_curated = _check_list(
         already_curated_ids, "already_curated list")
+    stale_drop = _check_list(stale_drop_ids, "stale_drop list")
     if len(pool) > MAX_RANKED_POOL:
         raise TriageError(
             "ranked pool has %d IDs, over the ruled pool cap "
@@ -195,7 +201,8 @@ def validate_triage(manifest, *, reject_ids, survivor_ids=None,
             "not_selected_below_pool, which resurfaces next "
             "cycle undecided"
             % (len(pool), MAX_RANKED_POOL, MAX_RANKED_POOL))
-    submitted = rejects + pool + below + already_curated
+    submitted = rejects + pool + below + already_curated \
+        + stale_drop
     unknown = [i for i in submitted if i not in item_set]
     if unknown:
         raise TriageError(
@@ -210,8 +217,8 @@ def validate_triage(manifest, *, reject_ids, survivor_ids=None,
     if overlap:
         raise TriageError(
             "article_ids in more than one of already_curated, "
-            "headline_reject, ranked_pool, and "
-            "not_selected_below_pool lists: %s"
+            "headline_reject, ranked_pool, "
+            "not_selected_below_pool, and stale_drop lists: %s"
             % ", ".join(sorted(overlap)))
     missing = [i for i in items if i not in seen]
     if missing:
@@ -225,6 +232,7 @@ def validate_triage(manifest, *, reject_ids, survivor_ids=None,
         "survivors": len(pool),
         "not_selected_below_pool": len(below),
         "already_curated": len(already_curated),
+        "stale_drop": len(stale_drop),
         "complete": True,
     }
 
@@ -235,16 +243,29 @@ def _log_field(value):
     return " ".join(text.replace("|", "/").split())
 
 
-def build_headline_reject_log(records, reject_ids):
+def build_headline_reject_log(records, reject_ids,
+                              stale_drop_ids=()):
     """Generate rejects-headline.txt (template v3) from records.
 
     One line per reject, in Data's submitted order:
     ``<article_id> | <headline> | <outlet> | <published> |
-    REJECT-HEADLINE``. No reason is recorded. A reject ID with no
-    matching normalized record, or duplicate records, fails loudly
-    -- the log must never invent a headline.
+    REJECT-HEADLINE``. No reason is recorded. EDGAR stale
+    drops (edgar_triage.py) ride the same log after the
+    rejects with a ``STALE-DROP`` marker instead: the log is
+    the pending folder's decision record before close indexes
+    the stale_drop kind, so a drop counted here cannot
+    resurrect between triage and close, and the marker keeps
+    it out of headline-reject stats. A reject/stale-drop ID
+    with no matching normalized record, or duplicate records,
+    fails loudly -- the log must never invent a headline.
     """
     rejects = _check_list(reject_ids, "reject list")
+    stale_drop = _check_list(stale_drop_ids, "stale_drop list")
+    overlap = sorted(set(rejects) & set(stale_drop))
+    if overlap:
+        raise TriageError(
+            "article_ids in both reject and stale_drop lists: "
+            "%s" % ", ".join(overlap))
     by_id = {}
     for record in records:
         article_id = record.get("record_id")
@@ -254,18 +275,21 @@ def build_headline_reject_log(records, reject_ids):
                 "duplicate record for article_id %r" % article_id)
         by_id[article_id] = record
     lines = []
-    for article_id in rejects:
+    for article_id, marker in (
+            [(i, "REJECT-HEADLINE") for i in rejects]
+            + [(i, "STALE-DROP") for i in stale_drop]):
         record = by_id.get(article_id)
         if record is None:
             raise TriageError(
                 "reject article_id %r has no normalized record; "
                 "refusing to invent a log line" % article_id)
         provenance = record.get("provenance") or {}
-        lines.append("%s | %s | %s | %s | REJECT-HEADLINE" % (
+        lines.append("%s | %s | %s | %s | %s" % (
             article_id,
             _log_field(record.get("title")),
             _log_field(provenance.get("outlet_name")),
-            _log_field(record.get("published_at_raw"))))
+            _log_field(record.get("published_at_raw")),
+            marker))
     return "".join(line + "\n" for line in lines)
 
 

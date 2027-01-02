@@ -111,7 +111,8 @@ SCHEMA = "decision-index/v1"
 # candidate changes no bucket, rank, or decision. v1-v6
 # reports still parse, candidate state named
 # not_recorded_legacy_schema, never upgraded.
-TRIAGE_REPORT_SCHEMA = "triage-report/v7"
+TRIAGE_REPORT_SCHEMA = "triage-report/v8"
+TRIAGE_REPORT_SCHEMA_V7 = "triage-report/v7"
 TRIAGE_REPORT_SCHEMA_V6 = "triage-report/v6"
 TRIAGE_REPORT_SCHEMA_V5 = "triage-report/v5"
 TRIAGE_REPORT_SCHEMA_V4 = "triage-report/v4"
@@ -208,7 +209,18 @@ MOVE_SOURCE_LABEL = "outside_research"
 INDEX_PREFIX = "curated-index/"
 TRIAGE_REPORT_PREFIX = "curated-index/triage-reports/"
 SCRAPE_RESULTS_PREFIX = "curated-index/scrape-results/"
-DECISION_KINDS = ("headline_reject", "brief", "body_reject")
+# stale_drop (Ben Jan 1, 2027 EDGAR always-pass rule, Primary
+# pins ts 1798841157.180999): an EDGAR item dropped undecided
+# past the 3-trading-day stale metric is its own decision kind
+# -- never body_reject, so body/failure splits and reject
+# metrics never absorb never-read items. Index runs written
+# before the kind existed carry three-kind counts; they parse
+# with stale_drop normalized to 0, never rewritten on disk
+# until a merge re-serializes the date.
+DECISION_KINDS = ("headline_reject", "brief", "body_reject",
+                  "stale_drop")
+_LEGACY_DECISION_KINDS = ("headline_reject", "brief",
+                          "body_reject")
 
 # Pending bound (design note section 4): 2 hours from the folder's
 # earliest listing last_modified -- 8 q15 ticks, long enough for
@@ -553,10 +565,34 @@ _TRIAGE_REPORT_KEYS_V6 = _TRIAGE_REPORT_KEYS_V5 | frozenset({
     "canonical_url_validation_version",
     "canonical_url_flags",
 })
-_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V6 | frozenset({
+_TRIAGE_REPORT_KEYS_V7 = _TRIAGE_REPORT_KEYS_V6 | frozenset({
     "event_candidates",
     "event_candidate_summary",
 })
+# triage-report/v8 (EDGAR always-pass, edgar_triage.py): v7
+# plus the code-derived stale_drop bucket and the persisted
+# EDGAR selection (cap, priority order, exhibit counts incl.
+# unknowns, per-item disposition/age) close exact-covers and
+# QA cap-adherence checks read from. v1-v7 reports still
+# parse; stale_drop normalizes to [] and the selection to
+# not_recorded_legacy_schema, never fabricated.
+_TRIAGE_REPORT_KEYS = _TRIAGE_REPORT_KEYS_V7 | frozenset({
+    "stale_drop_ids",
+    "edgar_selection",
+})
+_EDGAR_SELECTION_KEYS = frozenset({
+    "rule_version", "cap", "stale_trading_days",
+    "carry_known", "new_edgar", "exhibit_counts",
+    "selected_ids", "overflow_carry_ids", "stale_drop_ids",
+    "items",
+})
+_EDGAR_ITEM_KEYS = frozenset({
+    "record_id", "exhibit", "carry", "published_date",
+    "age_trading_days", "disposition",
+})
+_EDGAR_EXHIBITS = ("ex_99_1", "non_exhibit", "unknown")
+_EDGAR_DISPOSITIONS = ("selected", "overflow_carry",
+                       "stale_drop")
 _EVENT_CANDIDATE_KEYS = frozenset({
     "signal_class", "record_id", "bucket", "pool_rank",
     "prior_record_id", "prior_run_id", "prior_date",
@@ -588,6 +624,11 @@ _AUDIT_SELECTION_KEYS = frozenset({
     "headline_reject_status", "below_pool_status",
 })
 _TRIAGE_REPORT_COUNT_KEYS = frozenset({
+    "items_seen", "headline_rejects", "ranked_pool",
+    "survivors", "not_selected_below_pool", "already_curated",
+    "stale_drop",
+})
+_TRIAGE_REPORT_COUNT_KEYS_LEGACY = frozenset({
     "items_seen", "headline_rejects", "ranked_pool",
     "survivors", "not_selected_below_pool", "already_curated",
 })
@@ -1791,11 +1832,157 @@ def _check_audit_fields(report, *, run_id, reject_ids,
     return sample, below_sample, dict(selection)
 
 
+def _check_edgar_selection(selection, *, stale_drop_ids):
+    """Validate the v8 EDGAR selection against its bucket.
+
+    The selection is code-derived (edgar_triage.plan_edgar_
+    cycle); a stored selection whose selected/overflow/stale
+    lists do not foot to its per-item dispositions, whose
+    exhibit counts do not foot, or whose stale list disagrees
+    with the report bucket is corruption -- QA cap adherence
+    reads this artifact, so it must never be a claim.
+    """
+    if not isinstance(selection, dict) \
+            or set(selection) != _EDGAR_SELECTION_KEYS:
+        raise _corrupt(
+            "edgar_selection keys %r are not exactly %s"
+            % (sorted(selection)
+               if isinstance(selection, dict) else selection,
+               sorted(_EDGAR_SELECTION_KEYS)))
+    if selection["rule_version"] != "edgar-always-pass/v1":
+        raise _corrupt(
+            "edgar_selection rule_version %r is not %r"
+            % (selection["rule_version"],
+               "edgar-always-pass/v1"))
+    cap = _check_count(selection["cap"], "edgar_selection.cap")
+    if cap == 0:
+        raise _corrupt("edgar_selection cap 0 selects nothing")
+    _check_count(selection["stale_trading_days"],
+                 "edgar_selection.stale_trading_days")
+    if not isinstance(selection["carry_known"], bool):
+        raise _corrupt(
+            "edgar_selection carry_known %r is not a bool"
+            % (selection["carry_known"],))
+    items = selection["items"]
+    if not isinstance(items, list):
+        raise _corrupt("edgar_selection items is not a list")
+    checked = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) \
+                or set(item) != _EDGAR_ITEM_KEYS:
+            raise _corrupt(
+                "edgar_selection item keys %r are not exactly "
+                "%s" % (sorted(item) if isinstance(item, dict)
+                        else item, sorted(_EDGAR_ITEM_KEYS)))
+        record_id = _check_record_id(
+            item["record_id"], label="edgar_selection item")
+        if record_id in seen:
+            raise _corrupt(
+                "edgar_selection lists %s twice" % record_id)
+        seen.add(record_id)
+        if item["exhibit"] not in _EDGAR_EXHIBITS:
+            raise _corrupt(
+                "edgar_selection item %s exhibit %r is not "
+                "one of %s" % (record_id, item["exhibit"],
+                               list(_EDGAR_EXHIBITS)))
+        if not isinstance(item["carry"], bool):
+            raise _corrupt(
+                "edgar_selection item %s carry %r is not a "
+                "bool" % (record_id, item["carry"]))
+        if item["published_date"] is not None:
+            _check_date(item["published_date"],
+                        "edgar_selection published_date")
+        if item["age_trading_days"] is not None:
+            _check_count(item["age_trading_days"],
+                         "edgar_selection age_trading_days")
+        if item["disposition"] not in _EDGAR_DISPOSITIONS:
+            raise _corrupt(
+                "edgar_selection item %s disposition %r is "
+                "not one of %s"
+                % (record_id, item["disposition"],
+                   list(_EDGAR_DISPOSITIONS)))
+        checked.append(dict(item))
+    if checked != sorted(checked,
+                          key=lambda i: i["record_id"]):
+        raise _corrupt(
+            "edgar_selection items are not record_id order; "
+            "repair bytes must reproduce")
+    selected = _check_ranked_pool(
+        selection["selected_ids"],
+        label="edgar_selection.selected_ids")
+    overflow = _check_ranked_pool(
+        selection["overflow_carry_ids"],
+        label="edgar_selection.overflow_carry_ids")
+    stale = _check_id_bucket(
+        selection["stale_drop_ids"],
+        "edgar_selection.stale_drop_ids")
+    for label, ids, disposition in (
+            ("selected_ids", selected, "selected"),
+            ("overflow_carry_ids", overflow,
+             "overflow_carry"),
+            ("stale_drop_ids", stale, "stale_drop")):
+        want = sorted(i["record_id"] for i in checked
+                      if i["disposition"] == disposition)
+        if sorted(ids) != want:
+            raise _corrupt(
+                "edgar_selection %s %r does not foot to its "
+                "items' %s dispositions %r"
+                % (label, ids, disposition, want))
+    if len(selected) > cap:
+        raise _corrupt(
+            "edgar_selection selected %d over cap %d"
+            % (len(selected), cap))
+    if stale != sorted(stale_drop_ids):
+        raise _corrupt(
+            "edgar_selection stale_drop_ids %r disagrees "
+            "with the report stale_drop bucket %r"
+            % (stale, sorted(stale_drop_ids)))
+    if _check_count(selection["new_edgar"],
+                    "edgar_selection.new_edgar") \
+            != len(checked):
+        raise _corrupt(
+            "edgar_selection new_edgar %r does not foot to "
+            "%d items" % (selection["new_edgar"],
+                          len(checked)))
+    counts = selection["exhibit_counts"]
+    if not isinstance(counts, dict) \
+            or set(counts) != set(_EDGAR_EXHIBITS):
+        raise _corrupt(
+            "edgar_selection exhibit_counts keys %r are not "
+            "exactly %s"
+            % (sorted(counts) if isinstance(counts, dict)
+               else counts, list(_EDGAR_EXHIBITS)))
+    for exhibit in _EDGAR_EXHIBITS:
+        want = sum(1 for i in checked
+                   if i["exhibit"] == exhibit)
+        if _check_count(counts[exhibit],
+                        "exhibit_counts[%s]" % exhibit) != want:
+            raise _corrupt(
+                "edgar_selection exhibit_counts[%s] %r does "
+                "not foot to items (%d)"
+                % (exhibit, counts[exhibit], want))
+    return {
+        "rule_version": selection["rule_version"],
+        "cap": cap,
+        "stale_trading_days":
+            selection["stale_trading_days"],
+        "carry_known": selection["carry_known"],
+        "new_edgar": len(checked),
+        "exhibit_counts": {e: counts[e]
+                           for e in _EDGAR_EXHIBITS},
+        "selected_ids": selected,
+        "overflow_carry_ids": overflow,
+        "stale_drop_ids": stale,
+        "items": checked,
+    }
+
+
 def _validate_triage_report(report, *, expected_date=None,
                             expected_run_id=None):
     """Strict triage-report validation; returns the report.
 
-    Accepts triage-report/v7 (current), v6, v5, v4, v3, v2
+    Accepts triage-report/v8 (current), v7, v6, v5, v4, v3, v2
     and v1 (persisted before event candidates /
     canonical-URL flags /
     unfetchable-domain flags /
@@ -1842,27 +2029,31 @@ def _validate_triage_report(report, *, expected_date=None,
                             _TRIAGE_REPORT_COUNT_KEYS_V1)
     elif schema == TRIAGE_REPORT_SCHEMA_V2:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V2,
-                            _TRIAGE_REPORT_COUNT_KEYS)
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
     elif schema == TRIAGE_REPORT_SCHEMA_V3:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V3,
-                            _TRIAGE_REPORT_COUNT_KEYS)
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
     elif schema == TRIAGE_REPORT_SCHEMA_V4:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V4,
-                            _TRIAGE_REPORT_COUNT_KEYS)
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
     elif schema == TRIAGE_REPORT_SCHEMA_V5:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V5,
-                            _TRIAGE_REPORT_COUNT_KEYS)
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
     elif schema == TRIAGE_REPORT_SCHEMA_V6:
         keys, count_keys = (_TRIAGE_REPORT_KEYS_V6,
-                            _TRIAGE_REPORT_COUNT_KEYS)
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
+    elif schema == TRIAGE_REPORT_SCHEMA_V7:
+        keys, count_keys = (_TRIAGE_REPORT_KEYS_V7,
+                            _TRIAGE_REPORT_COUNT_KEYS_LEGACY)
     elif schema == TRIAGE_REPORT_SCHEMA:
         keys, count_keys = (_TRIAGE_REPORT_KEYS,
                             _TRIAGE_REPORT_COUNT_KEYS)
     else:
         raise _corrupt(
             "triage report schema %r is not %r, %r, %r, %r, "
-            "%r, %r or %r"
+            "%r, %r, %r or %r"
             % (schema, TRIAGE_REPORT_SCHEMA,
+               TRIAGE_REPORT_SCHEMA_V7,
                TRIAGE_REPORT_SCHEMA_V6,
                TRIAGE_REPORT_SCHEMA_V5,
                TRIAGE_REPORT_SCHEMA_V4,
@@ -1898,6 +2089,9 @@ def _validate_triage_report(report, *, expected_date=None,
             report["not_selected_below_pool_ids"],
             "not_selected_below_pool_ids")
         tie_break = _check_tie_break(report["rank_tie_break"])
+    stale_drop = (_check_id_bucket(
+        report["stale_drop_ids"], "stale_drop_ids")
+        if schema == TRIAGE_REPORT_SCHEMA else [])
     buckets = {
         "reject_ids": _check_id_bucket(
             report["reject_ids"], "reject_ids"),
@@ -1905,6 +2099,7 @@ def _validate_triage_report(report, *, expected_date=None,
         "not_selected_below_pool_ids": below,
         "already_curated_ids": _check_id_bucket(
             report["already_curated_ids"], "already_curated_ids"),
+        "stale_drop_ids": stale_drop,
     }
     seen = set()
     overlap = set()
@@ -1916,8 +2111,9 @@ def _validate_triage_report(report, *, expected_date=None,
     if overlap:
         raise _corrupt(
             "triage report buckets overlap on %s; already_"
-            "curated, headline rejects, ranked pool and "
-            "below-pool must be ID-level disjoint"
+            "curated, headline rejects, ranked pool, "
+            "below-pool and stale_drop must be ID-level "
+            "disjoint"
             % sorted(overlap))
     counts = report["counts"]
     if not isinstance(counts, dict) \
@@ -1934,6 +2130,7 @@ def _validate_triage_report(report, *, expected_date=None,
         "survivors": len(pool),
         "not_selected_below_pool": len(below),
         "already_curated": len(buckets["already_curated_ids"]),
+        "stale_drop": len(stale_drop),
     }
     for label, expected in expected_counts.items():
         if label in count_keys and _check_count(
@@ -1943,6 +2140,7 @@ def _validate_triage_report(report, *, expected_date=None,
                 "the ID lists (%d)" % (label, counts[label],
                                        expected))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V7,
                   TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4,
@@ -1957,6 +2155,7 @@ def _validate_triage_report(report, *, expected_date=None,
         audit_selection = _legacy_audit_selection(
             len(buckets["reject_ids"]), len(below))
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V7,
                   TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5,
                   TRIAGE_REPORT_SCHEMA_V4):
@@ -1969,6 +2168,7 @@ def _validate_triage_report(report, *, expected_date=None,
         partition_version = None
         scrape_results_status = "not_recorded_legacy_schema"
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V7,
                   TRIAGE_REPORT_SCHEMA_V6,
                   TRIAGE_REPORT_SCHEMA_V5):
         (unfetchable_version, unfetchable_flags,
@@ -1979,6 +2179,7 @@ def _validate_triage_report(report, *, expected_date=None,
         unfetchable_flags = []
         pre_tie_break_ids = None
     if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V7,
                   TRIAGE_REPORT_SCHEMA_V6):
         (canonical_url_version,
          canonical_url_flags) = _check_canonical_url_fields(
@@ -1986,7 +2187,8 @@ def _validate_triage_report(report, *, expected_date=None,
     else:
         canonical_url_version = "not_recorded_legacy_schema"
         canonical_url_flags = []
-    if schema == TRIAGE_REPORT_SCHEMA:
+    if schema in (TRIAGE_REPORT_SCHEMA,
+                  TRIAGE_REPORT_SCHEMA_V7):
         (event_candidates,
          event_candidate_summary) = \
             _check_event_candidate_fields(
@@ -1994,6 +2196,12 @@ def _validate_triage_report(report, *, expected_date=None,
     else:
         event_candidates = []
         event_candidate_summary = "not_recorded_legacy_schema"
+    if schema == TRIAGE_REPORT_SCHEMA:
+        edgar_selection = _check_edgar_selection(
+            report["edgar_selection"],
+            stale_drop_ids=stale_drop)
+    else:
+        edgar_selection = "not_recorded_legacy_schema"
     if normalized_status is not None \
             and normalized_status != scrape_results_status:
         raise _corrupt(
@@ -2034,6 +2242,8 @@ def _validate_triage_report(report, *, expected_date=None,
         "canonical_url_flags": canonical_url_flags,
         "event_candidates": event_candidates,
         "event_candidate_summary": event_candidate_summary,
+        "stale_drop_ids": stale_drop,
+        "edgar_selection": edgar_selection,
         "counts": expected_counts,
     }
 
@@ -2049,8 +2259,17 @@ def build_triage_report(*, run_id, date_str, manifest_key,
                         pre_tie_break_ranked_pool_ids=None,
                         canonical_url_flags=(),
                         event_candidates=(),
-                        event_candidate_summary=None):
-    """The persisted triage report, triage-report/v7.
+                        event_candidate_summary=None,
+                        stale_drop_ids=(),
+                        edgar_selection=None):
+    """The persisted triage report, triage-report/v8.
+
+    ``stale_drop_ids`` / ``edgar_selection`` are the EDGAR
+    always-pass derivation (edgar_triage.py): code-derived,
+    persisted so close indexes the stale_drop kind and QA
+    verifies cap adherence from the artifact. The default
+    selection is the explicit empty plan (no new EDGAR this
+    cycle), never an absent field.
 
     ``event_candidates`` / ``event_candidate_summary`` are
     derived by the caller (event_dedupe.derive_event_candidates
@@ -2118,6 +2337,10 @@ def build_triage_report(*, run_id, date_str, manifest_key,
     rejects = _check_id_bucket(reject_ids, "reject_ids")
     below = _check_id_bucket(
         below_pool_ids, "not_selected_below_pool_ids")
+    stale_drop = _check_id_bucket(
+        stale_drop_ids, "stale_drop_ids")
+    stale_drop = _check_id_bucket(
+        stale_drop_ids, "stale_drop_ids")
     already = _check_id_bucket(
         already_curated_ids, "already_curated_ids")
     if not isinstance(audit_sample_size, int) \
@@ -2136,6 +2359,23 @@ def build_triage_report(*, run_id, date_str, manifest_key,
         "ranked_pool_ids": pool,
         "not_selected_below_pool_ids": below,
         "already_curated_ids": already,
+        "stale_drop_ids": stale_drop,
+        "edgar_selection": (
+            edgar_selection if edgar_selection is not None
+            else {
+                "rule_version": "edgar-always-pass/v1",
+                "cap": 5,
+                "stale_trading_days": 3,
+                "carry_known": False,
+                "new_edgar": 0,
+                "exhibit_counts": {
+                    "ex_99_1": 0, "non_exhibit": 0,
+                    "unknown": 0},
+                "selected_ids": [],
+                "overflow_carry_ids": [],
+                "stale_drop_ids": [],
+                "items": [],
+            }),
         "rank_tie_break": rank_tie_break,
         "audit_sample_ids": _audit_sample_ids(
             rejects, audit_sample_size,
@@ -2188,12 +2428,13 @@ def build_triage_report(*, run_id, date_str, manifest_key,
         },
         "counts": {
             "items_seen": len(rejects) + len(pool)
-            + len(below) + len(already),
+            + len(below) + len(already) + len(stale_drop),
             "headline_rejects": len(rejects),
             "ranked_pool": len(pool),
             "survivors": len(pool),
             "not_selected_below_pool": len(below),
             "already_curated": len(already),
+            "stale_drop": len(stale_drop),
         },
     })
 
@@ -2215,6 +2456,23 @@ def _stored_triage_report(validated):
             "counts": {k: validated["counts"][k] for k in
                        _TRIAGE_REPORT_COUNT_KEYS_V1},
         }
+    if validated["schema"] in (
+            TRIAGE_REPORT_SCHEMA_V2, TRIAGE_REPORT_SCHEMA_V3,
+            TRIAGE_REPORT_SCHEMA_V4, TRIAGE_REPORT_SCHEMA_V5,
+            TRIAGE_REPORT_SCHEMA_V6, TRIAGE_REPORT_SCHEMA_V7):
+        keys = {
+            TRIAGE_REPORT_SCHEMA_V2: _TRIAGE_REPORT_KEYS_V2,
+            TRIAGE_REPORT_SCHEMA_V3: _TRIAGE_REPORT_KEYS_V3,
+            TRIAGE_REPORT_SCHEMA_V4: _TRIAGE_REPORT_KEYS_V4,
+            TRIAGE_REPORT_SCHEMA_V5: _TRIAGE_REPORT_KEYS_V5,
+            TRIAGE_REPORT_SCHEMA_V6: _TRIAGE_REPORT_KEYS_V6,
+            TRIAGE_REPORT_SCHEMA_V7: _TRIAGE_REPORT_KEYS_V7,
+        }[validated["schema"]]
+        stored = {k: validated[k] for k in keys}
+        stored["counts"] = {
+            k: validated["counts"][k]
+            for k in _TRIAGE_REPORT_COUNT_KEYS_LEGACY}
+        return stored
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V2:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V2}
@@ -2230,6 +2488,9 @@ def _stored_triage_report(validated):
     if validated["schema"] == TRIAGE_REPORT_SCHEMA_V6:
         return {k: validated[k]
                 for k in _TRIAGE_REPORT_KEYS_V6}
+    if validated["schema"] == TRIAGE_REPORT_SCHEMA_V7:
+        return {k: validated[k]
+                for k in _TRIAGE_REPORT_KEYS_V7}
     return {k: validated[k] for k in _TRIAGE_REPORT_KEYS}
 
 
@@ -2251,7 +2512,7 @@ def parse_triage_report(payload, *, expected_date=None,
                         expected_run_id=None):
     """Parse + strictly validate a stored triage report.
 
-    Accepts bytes/str/dict, schema v7, v6, v5, v4, v3, v2 or
+    Accepts bytes/str/dict, schema v8, v7, v6, v5, v4, v3, v2 or
     v1. Any
     corruption raises ``decision_index_corrupt`` named; close
     must never trust an unvalidated bucket.
@@ -2922,14 +3183,16 @@ def _validate_run(run, *, date_str=None, manifest_record_count=None):
         "pool_undecided_count")
     counts_in = run["counts"]
     if not isinstance(counts_in, dict) \
-            or set(counts_in) != set(DECISION_KINDS):
+            or set(counts_in) not in (set(DECISION_KINDS),
+                                      set(_LEGACY_DECISION_KINDS)):
         raise _corrupt(
             "run %s counts keys %r are not exactly the decision "
-            "kinds %s" % (run_id,
+            "kinds %s (or legacy %s)" % (run_id,
                           sorted(counts_in)
                           if isinstance(counts_in, dict) else counts_in,
-                          list(DECISION_KINDS)))
-    counts = {kind: _check_count(counts_in[kind],
+                          list(DECISION_KINDS),
+                          list(_LEGACY_DECISION_KINDS)))
+    counts = {kind: _check_count(counts_in.get(kind, 0),
                                   "counts[%s]" % kind)
               for kind in DECISION_KINDS}
     entries_in = run["entries"]
@@ -3058,7 +3321,8 @@ def exact_cover_expected_vs_actual(manifest_record_ids, buckets):
 def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
                          brief_ids, body_reject_ids,
                          already_curated_ids,
-                         ranked_pool_ids=None, below_pool_ids=()):
+                         ranked_pool_ids=None, below_pool_ids=(),
+                         stale_drop_ids=()):
     """The exact cover close/backfill must prove, ID-level.
 
     Maximize-passes amendment (Primary #prs
@@ -3092,6 +3356,8 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
         already_curated_ids, "already_curated_ids")
     below = _check_id_bucket(
         below_pool_ids, "not_selected_below_pool_ids")
+    stale_drop = _check_id_bucket(
+        stale_drop_ids, "stale_drop_ids")
     if ranked_pool_ids is None:
         if below:
             raise DecisionIndexError(
@@ -3120,6 +3386,7 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
         "already_curated": already,
         "not_selected_below_pool": below,
         "pool_undecided": undecided,
+        "stale_drop": stale_drop,
     }
     manifest_set = set(manifest_ids)
     submitted = [rid for ids in buckets.values() for rid in ids]
@@ -3141,7 +3408,8 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
             "overlap %d, missing %d); unknown=%s overlap=%s "
             "missing=%s; headline rejects + briefs + body "
             "rejects + already_curated + below-pool + "
-            "pool-undecided must partition the manifest "
+            "pool-undecided + stale_drop must partition the "
+            "manifest "
             "exactly, ID-level"
             % (expected_vs_actual["expected_manifest_records"],
                expected_vs_actual["actual_bucket_counts"],
@@ -3159,6 +3427,7 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
         "ranked_pool": len(pool),
         "not_selected_below_pool": len(below),
         "pool_undecided": len(undecided),
+        "stale_drop": len(stale_drop),
         "expected_vs_actual": expected_vs_actual,
         "complete": True,
     }
@@ -3167,7 +3436,8 @@ def validate_exact_cover(*, manifest_record_ids, headline_reject_ids,
 def build_closed_run(*, run_id, manifest_key, manifest_records,
                      headline_reject_ids, brief_ids, body_reject_ids,
                      already_curated_ids, ranked_pool_ids=None,
-                     below_pool_ids=(), date_str=None):
+                     below_pool_ids=(), date_str=None,
+                     stale_drop_ids=()):
     """Run entry for a closing run, exact-cover verified.
 
     ``manifest_records`` is an iterable of (record_id,
@@ -3207,11 +3477,13 @@ def build_closed_run(*, run_id, manifest_key, manifest_records,
         body_reject_ids=body_reject_ids,
         already_curated_ids=already_curated_ids,
         ranked_pool_ids=ranked_pool_ids,
-        below_pool_ids=below_pool_ids)
+        below_pool_ids=below_pool_ids,
+        stale_drop_ids=stale_drop_ids)
     entries = []
     for kind, ids in (("headline_reject", headline_reject_ids),
                       ("brief", brief_ids),
-                      ("body_reject", body_reject_ids)):
+                      ("body_reject", body_reject_ids),
+                      ("stale_drop", stale_drop_ids)):
         for record_id in ids:
             entries.append([record_id, hashes[record_id], kind])
     return build_run_entry(

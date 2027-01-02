@@ -248,7 +248,7 @@ class ReaderTestCase(unittest.TestCase):
             store, writer=NullWriter(), run_id=RUN,
             date_str=DATE, dry_run=True, now=NOW)
         self.assertEqual(report["counts"], {
-            "headline_reject": 2, "brief": 1, "body_reject": 1})
+            "headline_reject": 2, "brief": 1, "body_reject": 1, "stale_drop": 0})
         self.assertEqual(report["writes_attempted"], 0)
 
 
@@ -269,9 +269,10 @@ class DedupePairingTestCase(unittest.TestCase):
                   "log_version": log_version,
                   "layouts": {"split"}}
         counts = {"reject_logs": 0, "triage_reports": 0}
-        return _headline_reject_ids(
+        entries = _headline_reject_ids(
             FakeStore(objects), CapCounter(), DATE, folder,
             counts)
+        return [e["record_id"] for e in entries]
 
     def test_paired_superseding_versions_stand(self):
         self.assertEqual(

@@ -120,7 +120,7 @@ class SchemaTestCase(unittest.TestCase):
         self.assertEqual(
             len(run["entries"]) + run["already_curated_count"], 6)
         self.assertEqual(run["counts"], {
-            "headline_reject": 2, "brief": 1, "body_reject": 1})
+            "headline_reject": 2, "brief": 1, "body_reject": 1, "stale_drop": 0})
 
     def test_corrupt_index_fails_loud_named(self):
         good = index_a()
@@ -258,7 +258,7 @@ class MergeAndCombineTestCase(unittest.TestCase):
         self.assertEqual(combined["duplicate_pairs_collapsed"], 1)
         self.assertEqual(len(combined["triples"]), 5)
         self.assertEqual(combined["counts_by_kind"], {
-            "headline_reject": 2, "brief": 2, "body_reject": 1})
+            "headline_reject": 2, "brief": 2, "body_reject": 1, "stale_drop": 0})
         self.assertIn([rid(8), chash(8)], combined["pairs"])
 
 
@@ -559,7 +559,7 @@ class TriageReportTestCase(unittest.TestCase):
             "items_seen": 3, "headline_rejects": 1,
             "ranked_pool": 1, "survivors": 1,
             "not_selected_below_pool": 0,
-            "already_curated": 1})
+            "already_curated": 1, "stale_drop": 0})
         self.assertEqual(
             triage_report_key(DATE, RUN_A),
             "curated-index/triage-reports/%s/%s.json"

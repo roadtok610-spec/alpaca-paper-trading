@@ -477,15 +477,22 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
         except DedupeError as exc:
             raise CloseActionsError(
                 "headline_log_unreadable", str(exc)) from exc
-        log_ids = sorted(d["record_id"] for d in decisions)
-        if log_ids != sorted(report["reject_ids"]):
+        log_ids = sorted(d["record_id"] for d in decisions
+                         if d["kind"] == "headline_reject")
+        log_stale = sorted(d["record_id"] for d in decisions
+                           if d["kind"] == "stale_drop")
+        if log_ids != sorted(report["reject_ids"]) \
+                or log_stale != sorted(report["stale_drop_ids"]):
             raise CloseActionsError(
                 "decision_index_disagreement",
-                "headline log %r IDs %s disagree with triage "
-                "report reject_ids %s; refusing to index either"
-                % (log_keys[0], log_ids,
-                   sorted(report["reject_ids"])))
-    elif report["reject_ids"]:
+                "headline log %r headline IDs %s / stale-drop "
+                "IDs %s disagree with triage report reject_ids "
+                "%s / stale_drop_ids %s; refusing to index "
+                "either"
+                % (log_keys[0], log_ids, log_stale,
+                   sorted(report["reject_ids"]),
+                   sorted(report["stale_drop_ids"])))
+    elif report["reject_ids"] or report["stale_drop_ids"]:
         raise CloseActionsError(
             "missing_reject_log",
             "no headline log in run %s folder but the triage "
@@ -510,6 +517,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             "not_selected_below_pool": report[
                 "not_selected_below_pool_ids"],
             "pool_undecided": pool_undecided_ids,
+            "stale_drop": report["stale_drop_ids"],
         })
     try:
         run_entry = build_closed_run(
@@ -527,7 +535,8 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             ranked_pool_ids=report["ranked_pool_ids"],
             below_pool_ids=report[
                 "not_selected_below_pool_ids"],
-            date_str=date_str)
+            date_str=date_str,
+            stale_drop_ids=report["stale_drop_ids"])
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
 

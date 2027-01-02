@@ -855,6 +855,25 @@ to dormant.
   persisted in triage-report/v7 with matched tokens + source
   fields and per-class counts including zero; verdicts null until
   stage 2, never auto-rejecting.
+- EDGAR always-pass headline triage (`ingest/edgar_triage.py`,
+  Ben Jan 1, 2027; Primary pins #pipeline ts 1798841157.180999):
+  EDGAR items never headline-reject; code derives the cycle
+  selection from new (not already-curated) records — cap 5 body
+  reads, EX-99.1 > oldest carry > fresh, overflow carries
+  below-pool — and enforces the submitted buckets against it
+  before any Put. Filing age over 3 trading days (weekdays; no
+  holiday calendar yet, named in the module) is a `stale_drop`:
+  submitted below-pool, reclassified by code, persisted in
+  triage-report/v8 with the full selection (exhibit counts incl.
+  `exhibit=unknown`, which is every EDGAR item until ingest
+  stamps an exhibit field — no URL-shape guessing), carried as
+  STALE-DROP lines in the headline log so pending dedupe counts
+  it, and indexed at close under its own `stale_drop` decision
+  kind, never body_reject. A failed read consumes its slot;
+  transport failures carry once (retry slot next cycle, prior
+  failures named via `edgar_prior_transport_failure_ids`), a
+  second transport failure or any permanent failure (403/robots)
+  is failure-decided by name in the dispatch report.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15

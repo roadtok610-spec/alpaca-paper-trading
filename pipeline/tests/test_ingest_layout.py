@@ -179,9 +179,9 @@ class EnumerationTransitionTest(unittest.TestCase):
         self.assertEqual(report["new_ids"], [rid(4)])
         # Log counted as log lines, never as a record.
         self.assertEqual(report["decision_counts"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 1})
+            "headline_reject": 1, "brief": 1, "body_reject": 1, "stale_drop": 0})
         self.assertEqual(report["already_curated_by_kind"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 1})
+            "headline_reject": 1, "brief": 1, "body_reject": 1, "stale_drop": 0})
 
     def test_mixed_layout_run_folder_fails_loud(self):
         with self.assertRaises(DedupeActionsError) as ctx:

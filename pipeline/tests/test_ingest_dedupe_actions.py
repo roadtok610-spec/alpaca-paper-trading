@@ -214,7 +214,7 @@ class DedupeDispatchTests(unittest.TestCase):
         self.assertEqual(report["items_seen"], 4)
         self.assertTrue(report["complete"])
         self.assertEqual(report["decision_counts"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 1})
+            "headline_reject": 1, "brief": 1, "body_reject": 1, "stale_drop": 0})
         self.assertEqual(report["writes_attempted"], 0)
         # Slice 4 state is named per date; the one indexed run
         # was sampled and reconciled, seed recorded.
@@ -277,7 +277,7 @@ class DedupeDispatchTests(unittest.TestCase):
     def test_already_curated_breakdown_by_kind(self):
         _store, report = self.dispatch()
         self.assertEqual(report["already_curated_by_kind"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
         self.assertEqual(report["enumeration"]["run_folders"],
                          1)
 
@@ -737,7 +737,7 @@ class TriageThreadingTests(unittest.TestCase):
             "items_seen": 3, "headline_rejects": 1,
             "ranked_pool": 0, "survivors": 0,
             "not_selected_below_pool": 0,
-            "already_curated": 2, "complete": True})
+            "already_curated": 2, "stale_drop": 0, "complete": True})
         self.assertEqual(report["already_curated_ids"],
                          [self.A2, self.A3])
 

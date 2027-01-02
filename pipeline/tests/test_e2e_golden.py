@@ -123,7 +123,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             "items_seen": 3, "headline_rejects": 1,
             "ranked_pool": 1, "survivors": 1,
             "not_selected_below_pool": 1,
-            "already_curated": 0, "complete": True})
+            "already_curated": 0, "stale_drop": 0, "complete": True})
         self.assertEqual(triage1["scrape"]["scraped"], 1)
         self.assertIn("bodies/%s/%s.txt" % (DATE, pool_id),
                       self.fake.keys())
@@ -154,7 +154,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             date_str=DATE, writer=self.fake.writer(close_caps),
             dry_run=False, now=TICK1)
         self.assertEqual(close["counts"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
         self.assertEqual(close["below_pool_count"], 1)
         self.assertEqual(close["pool_undecided_count"], 0)
         self.assertEqual(close["entries"], 2)
@@ -208,7 +208,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
         self.assertEqual(sorted(dedupe["already_curated_ids"]),
                          sorted([reject_id, pool_id]))
         self.assertEqual(dedupe["already_curated_by_kind"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
         self.assertEqual(dedupe["new_ids"], [below_id])
         self.assertEqual(
             sorted(set(prior_undecided) & set(ids)),
@@ -231,7 +231,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             "items_seen": 3, "headline_rejects": 0,
             "ranked_pool": 0, "survivors": 0,
             "not_selected_below_pool": 1,
-            "already_curated": 2, "complete": True})
+            "already_curated": 2, "stale_drop": 0, "complete": True})
         self.assertEqual(triage2["resurface_ids"], [below_id])
         self.assertEqual(triage2["resurface_count"], 1)
         self.assertEqual(
