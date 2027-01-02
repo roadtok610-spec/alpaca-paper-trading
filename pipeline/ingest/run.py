@@ -99,7 +99,12 @@ where the source was not throttled/failed, the comparator
 carried forward through consecutive throttles so one
 prior-manifest read at ingest start suffices. A failed prior
 read degrades to explicit named nulls, never 0 and never a
-failed tick.
+failed tick. Zero records (Jan 2, 2027): a source that
+fetched ok but saw no items and contributed no records is
+stamped zero_records, named in zero_record_sources (report
+and manifest) and degraded with status zero_records -- the
+Finnhub silent-zero shape; outcome stays success, and the
+zero tick never becomes the last_successful comparator.
 """
 import json
 import os
@@ -183,6 +188,7 @@ from .duplicate_guard import (
 from .manifest_delta import (
     degraded_sources as build_degraded_sources,
     fetch_prior_manifest,
+    is_zero_records,
     source_records as build_source_records,
 )
 from .writer import (
@@ -508,6 +514,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
     throttled_sources = []
     auth_failed_sources = []
     failed_sources = []
+    zero_record_sources = []
     isolated_failures = []
     storage_excluded_sources = []
     auth_failure_reason = None
@@ -1463,6 +1470,13 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "next_page_token_present":
                         next_page_token_present,
                 }
+                if is_zero_records(source_entry):
+                    # Silent zero: fetched ok, saw nothing.
+                    # Named, not failed -- outcome stays
+                    # success; degraded_sources carries the
+                    # delta vs the last non-zero success.
+                    source_entry["zero_records"] = True
+                    zero_record_sources.append(entry["id"])
                 if entry["family"] in FEED_BODY_FAMILIES:
                     # Shadow unstamped-rate evidence (Data nit
                     # on #389): the feed-body stamp is
@@ -1591,6 +1605,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 throttled_sources=list(throttled_sources),
                 auth_failed_sources=list(auth_failed_sources),
                 failed_sources=list(failed_sources),
+                zero_record_sources=list(zero_record_sources),
                 window_key=window_key,
                 duplicate_guard=duplicate_guard,
                 storage_excluded_sources=list(
@@ -1692,6 +1707,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
         "throttled_sources": throttled_sources,
         "auth_failed_sources": auth_failed_sources,
         "failed_sources": failed_sources,
+        "zero_record_sources": zero_record_sources,
         "storage_excluded_sources": list(
             storage_excluded_sources),
         "storage_excluded_count": len(storage_excluded_sources),

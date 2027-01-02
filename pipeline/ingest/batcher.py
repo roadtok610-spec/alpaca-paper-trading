@@ -56,7 +56,7 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
                    near_duplicate_hints, failures, registry_version,
                    cadence_state=None,
                    throttled_sources=None, auth_failed_sources=None,
-                   failed_sources=None,
+                   failed_sources=None, zero_record_sources=None,
                    window_key=None,
                    duplicate_guard=None,
                    storage_excluded_sources=None,
@@ -106,6 +106,12 @@ def build_manifest(*, run_id, started_at, finished_at, outcome,
         # partial-source manifest names its gaps here and in
         # failures[] -- never silent. Empty = none.
         "failed_sources": list(failed_sources or []),
+        # Sources that fetched ok but saw no items and
+        # contributed no records this tick (zero_records in
+        # their source entries + a degraded_sources entry,
+        # Jan 2, 2027): a silent zero is named here, never
+        # read as coverage. Empty = none.
+        "zero_record_sources": list(zero_record_sources or []),
         # Duplicate-dispatch guard (Dec 26, 2026 ruling): the
         # q15 window slot this run claimed, and the guard
         # record (claim key, force, superseded claims). A
