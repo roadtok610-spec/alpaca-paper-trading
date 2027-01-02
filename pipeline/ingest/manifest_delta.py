@@ -26,6 +26,19 @@ skipped on alternate q15 ticks, and without this its due-tick
 throttle would always compare against a skip and land null
 (Data BLOCK on PR #410, Dec 31, 2026).
 
+Zero records (Jan 2, 2027; Finnhub silent zeros Jan 1 --
+fetched ok, items_seen=0, records=0, neighbours at 100, no
+degraded entry): a success entry that saw no items at all is
+degraded with status ``zero_records`` and the same delta.
+Surfacing only -- the tick outcome stays success. A zero
+tick never becomes the last_successful comparator (it
+inherits the prior one, like a throttle), so consecutive
+zeros keep comparing against the last non-zero success
+instead of poisoning the comparator to 0. Explained zeroes
+are not flagged: not_modified (unchanged feed), items_seen
+> 0 with every item dropped/deduped (the source entry's own
+counters say why), cadence/storage skips (not a fetch).
+
 Nulls are explicit, never 0: no prior success recorded, no
 prior manifest, or a failed prior-manifest read all land as
 null comparator fields with a named ``comparator_status``.
@@ -47,6 +60,20 @@ MANIFEST_KEY_RE = re.compile(
     r"^manifests/\d{8}T\d{6}Z-.+\.json$")
 _MAX_LIST_PAGES = 10
 _FETCHED_OK = ("success", "not_modified")
+
+
+def is_zero_records(entry):
+    """Fetched ok, saw no items, contributed no records.
+
+    The run stamps ``zero_records`` on the source entry; the
+    signature is re-derived here so a report rebuilt from
+    source entries alone still surfaces it. items_seen must
+    be an explicit 0 -- a missing counter is unknown, not a
+    silent zero.
+    """
+    return entry.get("attempt_outcome") == "success" \
+        and entry.get("records") == 0 \
+        and entry.get("items_seen") == 0
 
 
 def _is_count(value):
@@ -72,7 +99,8 @@ def source_records(sources_report, prior_manifest=None, *,
     for entry in sources_report:
         contributed = entry.get("records", 0)
         if entry.get("attempt_outcome") in _FETCHED_OK \
-                and _is_count(contributed):
+                and _is_count(contributed) \
+                and not is_zero_records(entry):
             last = (contributed, run_id, tick)
         else:
             inherited = _comparator(
@@ -97,6 +125,8 @@ def _degraded_status(entry):
         return "failed", entry.get("failure_reason")
     if entry.get("auth_failed") is True:
         return "auth_failed", entry.get("auth_reason")
+    if is_zero_records(entry):
+        return "zero_records", "zero_records"
     return None, None
 
 
@@ -194,6 +224,7 @@ def degraded_sources(sources_report, prior_manifest,
             "status": status,
             "reason": reason,
             "records_contributed": contributed,
+            "items_seen": entry.get("items_seen"),
             "last_successful_records": records,
             "delta_vs_last_successful": (
                 contributed - records

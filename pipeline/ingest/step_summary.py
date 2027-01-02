@@ -58,7 +58,8 @@ Contract, pinned by tests:
 - Contained degradation is named at the top, not buried in
   per-source rows: the report's named-source lists
   (``throttled_sources``, ``failed_sources``,
-  ``auth_failed_sources``, ``storage_excluded_sources``)
+  ``auth_failed_sources``, ``storage_excluded_sources``,
+  ``zero_record_sources``)
   render with their source IDs and counts (``none (0)`` when
   empty), ``failures`` renders as a count with reason tallies
   (never ``detail``), and any non-empty list adds a
@@ -111,6 +112,7 @@ _SCALAR_FIELDS = (
 _SOURCE_LIST_FIELDS = (
     "throttled_sources", "failed_sources",
     "auth_failed_sources", "storage_excluded_sources",
+    "zero_record_sources",
 )
 _SOURCE_LIST_CAP = 24
 # Nested counter dicts rendered as ``key=value`` pairs; only

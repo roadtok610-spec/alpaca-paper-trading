@@ -223,7 +223,13 @@ to dormant.
   Dec 31, 2026): report and manifest carry `source_records`
   (per-source `records_contributed` for all sources, clean
   ticks included) and `degraded_sources` entries for
-  throttled/failed/auth-failed sources with
+  throttled/failed/auth-failed sources -- and, since Jan 2,
+  2027, `zero_records` sources that fetched ok but saw no
+  items and contributed no records (the Finnhub silent-zero
+  shape; also named in top-level `zero_record_sources` in
+  report and manifest, outcome stays success, and a zero
+  tick never becomes the `last_successful_*` comparator) --
+  with
   `delta_vs_last_successful` against the most recent prior
   tick where the source was not degraded — an estimate of
   shortfall, never `records_lost`. The comparator carries
@@ -1329,7 +1335,8 @@ to dormant.
   dispatch step: a capped (8 KiB) allowlisted readout of the
   report JSON appended to `$GITHUB_STEP_SUMMARY` -- outcome,
   run_id/date/mode, the named-source lists
-  (throttled/failed/auth-failed/storage-excluded, with a
+  (throttled/failed/auth-failed/storage-excluded/
+  zero-record, with a
   `degraded:` headline when any is non-empty so a contained
   success tick cannot read as clean) and top-level failures
   as count + reason tallies, per-source fetched-article counts for
