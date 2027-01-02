@@ -541,7 +541,17 @@ to dormant.
   feed/body firsthand in #pipeline, and bot-wall/robots
   evidence turns it back off. Article bodies route through
   the scraper's live per-origin robots check; the feed
-  host's robots are not checked at ingest for any outlet. AP News **not
+  host's robots are not checked at ingest for any outlet.
+  First ticks landed Jan 1 (51 records, full-text bodies),
+  but `feeds.bbci.co.uk/robots.txt` remained unread firsthand
+  (four seats' routes failed pre-HTTP -- non-evidence, not a
+  pass), so Primary ruled a dispatch-only Actions-egress
+  probe of that one hardcoded URL
+  (`pipeline-bbc-robots-probe.yml`, ruling #pipeline
+  ts 1798855754.910009): status + verbatim governing lines
+  for the feed path, QA second-checks, disallow/bot-wall
+  disables BBC immediately. Until its report lands, the
+  robots line stays owed, not closed. AP News **not
   registered Dec 30, 2026** (QA verdict retry, Primary
   assignment #pipeline ts 1798632491.535919). AP: no working
   official feed -- `apnews.com/robots.txt` (read
