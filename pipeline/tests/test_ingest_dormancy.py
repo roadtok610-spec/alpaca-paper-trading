@@ -187,9 +187,10 @@ class ArtifactRetentionGuardTestCase(unittest.TestCase):
             for value in re.findall(r"retention-days:\s*(\S+)",
                                     text):
                 self.assertEqual(value, "7", name)
-        # backfill, close, dedupe, deletion, edgar-sizing,
-        # ingest x2 (ingest + dedupe block reports), triage.
-        self.assertEqual(uploads, 8)
+        # backfill, bbc-robots-probe, close, dedupe, deletion,
+        # edgar-sizing, ingest x2 (ingest + dedupe block
+        # reports), triage.
+        self.assertEqual(uploads, 9)
 
 
 class TriageWorkflowDormancyTestCase(unittest.TestCase):

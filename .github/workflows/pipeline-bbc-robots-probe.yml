@@ -1,0 +1,49 @@
+name: Pipeline BBC robots probe (manual dispatch, read-only)
+# Primary ruling #pipeline ts 1798855754.910009 (Jan 1, 2027):
+# BBC Business is enabled+storing on Ben's enable, but nobody
+# has read feeds.bbci.co.uk/robots.txt firsthand -- four seats
+# hit route failures before any HTTP response (non-evidence,
+# not a pass). This dispatch fetches ONLY that one hardcoded
+# robots.txt from Actions egress (the egress ingest uses),
+# with the ingest User-Agent, and reports status + the
+# verbatim lines governing the feed path. QA second-checks
+# the output; disallow/bot-wall = disable BBC immediately.
+# No inputs (a URL input would make this a general fetcher),
+# no secrets, no writes; manual workflow_dispatch only.
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-bbc-robots-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: BBC feed-host robots probe dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: BBC feed-host robots probe (read-only)
+        run: |
+          python3 -m pipeline.ingest.robots_probe_actions \
+            --report pipeline-bbc-robots-probe-report.json
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-bbc-robots-probe-report
+          path: pipeline-bbc-robots-probe-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
+          retention-days: 7
