@@ -7,13 +7,20 @@ name: Pipeline press-wire probe (manual dispatch, read-only)
 # fetch, which does not prove the pipeline bot User-Agent
 # from Actions gets the same response, and raw XML element
 # names were never confirmed. This dispatch fetches ONLY the
-# hardcoded robots.txt + public RSS feed per wire, plus the
-# feed's first article when it stays on the wire's own host
-# under its article prefix. No inputs (a URL input would make
+# hardcoded robots.txt + public RSS feed per wire -- and the
+# feed only when the robots verdict just computed allows it
+# (a disallow, bot-wall, unavailable robots fetch, or a
+# crawl-delay above the scraper's 60s cap skips it by name;
+# a 404 robots file fetches) -- plus the feed's first
+# article when it stays on the wire's own host under its
+# article prefix and the robots rules allow that link, with
+# every redirect hop re-checked. No inputs (a URL input would make
 # it a general fetcher), no secrets, no writes, nothing
 # registered or enabled; manual workflow_dispatch only. No
 # wire is cleared for body storage -- the report carries
-# lengths/hashes/counts only, never article text.
+# lengths/hashes/counts, the channel title and category
+# names, and a bounded excerpt only on non-200 fetches,
+# never item text or article body.
 "on":
   workflow_dispatch:
 

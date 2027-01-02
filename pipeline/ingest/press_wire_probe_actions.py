@@ -19,7 +19,14 @@ Per wire it fetches exactly three things: robots.txt, the
 public RSS feed, and -- only when the feed's first item link
 stays on the wire's own host under its article path prefix --
 that one article, so body access is measured with the same
-extractor the scraper uses. Redirects are followed a bounded
+extractor the scraper uses. Every fetch after robots.txt is
+gated on the robots verdict the probe just computed (Data
+BLOCK, PR #430 review): a disallowed feed path, a bot-wall
+or unavailable robots fetch, or a crawl-delay above the
+scraper's 60s cap skips the fetch by name instead of
+fetching the disallowed thing anyway; a 404 robots file
+fetches, and each redirect hop is re-checked against the
+rules. Redirects are followed a bounded
 number of hops only while each hop stays https on the same
 host; anything else is reported, not chased. The report
 carries status/content-type/bytes/sha256 per fetch, the
@@ -28,8 +35,10 @@ robots verdict for the feed path and the article prefix
 count, element inventory with namespaces, per-item element
 presence, description / content:encoded length stats, guid
 presence and uniqueness, pubDate span, category counts, and
-link hosts. It stores no article text and no feed body --
-lengths and hashes only -- because no wire is cleared for
+link hosts. It stores no item text and no article body --
+lengths, hashes and counts only, plus the channel title,
+category names, and a bounded excerpt only on non-200
+fetches -- because no wire is cleared for
 body storage (two-tier Ben ruling still owed: headline/
 excerpt metadata vs full body). QA second-checks the
 dispatch report; nothing here registers or enables a source.
@@ -39,12 +48,16 @@ import collections
 import hashlib
 import json
 import statistics
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 
 from .fetcher import FetchError, NoFollowTransport
-from .scraper import USER_AGENT, extract_body, parse_robots
+from .scraper import (
+    MAX_CRAWL_DELAY_SECONDS, USER_AGENT, extract_body,
+    parse_robots)
 
 WIRES = (
     {
@@ -98,9 +111,14 @@ def _same_host_refusal(url, host):
     return None
 
 
-def fetch_bounded(url, host, max_bytes, fetch=_fetch):
+def fetch_bounded(url, host, max_bytes, fetch=_fetch,
+                  allowed=None):
     """One bounded fetch: same-host https redirects followed
-    (chain printed), everything else reported. Returns a
+    (chain printed), everything else reported. ``allowed``,
+    when given, is a callable returning a refusal reason (or
+    None) for a URL; it is checked before the first fetch
+    and again before every redirect hop, so a hop the robots
+    rules disallow is reported, never requested. Returns a
     report dict; body rides under "_body" for the caller and
     is stripped before the report is emitted."""
     report = {
@@ -116,8 +134,18 @@ def fetch_bounded(url, host, max_bytes, fetch=_fetch):
         "body_excerpt": None,
         "transport_error": None,
         "transport_reason": None,
+        "skipped": False,
+        "skip_reason": None,
+        "fetch_refusal": None,
         "_body": b"",
     }
+    if allowed is not None:
+        refusal = allowed(url)
+        if refusal is not None:
+            report["fetch_refusal"] = refusal
+            report["refused_url"] = url
+            report["final_url"] = url
+            return report
     current, hops = url, 0
     while True:
         try:
@@ -149,6 +177,12 @@ def fetch_bounded(url, host, max_bytes, fetch=_fetch):
             report["redirect_refusal"] = refusal
             report["refused_url"] = target
             break
+        if allowed is not None:
+            refusal = allowed(target)
+            if refusal is not None:
+                report["redirect_refusal"] = refusal
+                report["refused_url"] = target
+                break
         current, hops = target, hops + 1
     report["http_status"] = status
     report["content_type"] = lowered.get("content-type")
@@ -235,18 +269,31 @@ def feed_shape(body):
                 seen.add(name)
             text = (child.text or "").strip()
             if local == "description" and not namespace:
-                description_lengths.append(len(text))
+                # Full element text, nested markup included:
+                # child.text alone undercounts a description
+                # whose words sit inside <b>/<a> children.
+                description_lengths.append(len(
+                    "".join(child.itertext()).strip()))
             elif local == "encoded" and namespace and \
                     "content" in namespace:
-                encoded_lengths.append(len(text))
+                encoded_lengths.append(len(
+                    "".join(child.itertext()).strip()))
             elif local == "guid" and text:
                 guids.append(text)
             elif local == "pubDate" and text:
                 try:
-                    pubdates.append(
-                        (parsedate_to_datetime(text), text))
+                    parsed = parsedate_to_datetime(text)
                 except (TypeError, ValueError):
                     pass
+                else:
+                    if parsed.tzinfo is None:
+                        # "-0000" parses naive while "GMT"
+                        # parses aware; mixing the two raises
+                        # TypeError on max/min, so a naive
+                        # date is read as UTC.
+                        parsed = parsed.replace(
+                            tzinfo=timezone.utc)
+                    pubdates.append((parsed, text))
             elif local == "category" and text:
                 categories[text] += 1
             elif local == "link" and text:
@@ -274,22 +321,44 @@ def feed_shape(body):
 
 
 def _robots_verdict(report, wire):
+    """One dict for every robots-fetch outcome (Data nit:
+    the old string-or-dict shape made the fetch verdict
+    unreadable next to the per-path verdicts).
+    ``fetch_verdict`` names the robots fetch itself --
+    ``redirect_refused`` replaces the old misleading
+    ``redirect_not_followed`` label -- while ``feed`` /
+    ``article_prefix`` are None when no rules file was read
+    (a 404 still fetches the feed; anything else skips it
+    by name in _feed_gate)."""
     status = report["http_status"]
+    verdict = {
+        "fetch_verdict": None,
+        "feed": None,
+        "article_prefix": None,
+        "crawl_delay_seconds": None,
+        "crawl_delay_group": None,
+        "crawl_delay_invalid": False,
+    }
     if report["transport_error"] or status is None:
-        return "unavailable"
+        verdict["fetch_verdict"] = "unavailable"
+        return verdict
     if 300 <= status < 400:
-        return "redirect_not_followed"
+        verdict["fetch_verdict"] = "redirect_refused"
+        return verdict
     if status in (401, 403):
-        return "bot_wall_or_forbidden"
+        verdict["fetch_verdict"] = "bot_wall_or_forbidden"
+        return verdict
     if status == 404:
-        return "no_robots_file"
+        verdict["fetch_verdict"] = "no_robots_file"
+        return verdict
     if not 200 <= status < 300:
-        return "unavailable"
+        verdict["fetch_verdict"] = "unavailable"
+        return verdict
+    verdict["fetch_verdict"] = "allowed"
     rules = parse_robots(
         report["_body"].decode("utf-8", "replace"),
         fetch_status=status,
         robots_url=report["final_url"])
-    verdict = {}
     for label, url in (
             ("feed", wire["feed_url"]),
             ("article_prefix",
@@ -310,41 +379,142 @@ def _robots_verdict(report, wire):
     return verdict
 
 
-def probe_wire(wire, fetch=_fetch):
+def _robots_rules(report):
+    """Parsed robots rules for a 200 robots fetch, else
+    None (no rules file, no fetch, or a refused fetch
+    yields no rules to gate on)."""
+    if report["http_status"] != 200 \
+            or report["transport_error"]:
+        return None
+    return parse_robots(
+        report["_body"].decode("utf-8", "replace"),
+        fetch_status=report["http_status"],
+        robots_url=report["final_url"])
+
+
+def _skipped_fetch(url, reason):
+    """Report shape for a fetch the robots verdict
+    forbids: the same keys fetch_bounded returns, nothing
+    requested, the reason named."""
+    return {
+        "url": url,
+        "http_status": None,
+        "content_type": None,
+        "final_url": None,
+        "redirect_chain": [],
+        "redirect_refusal": None,
+        "refused_url": None,
+        "body_bytes": 0,
+        "body_sha256": None,
+        "body_excerpt": None,
+        "transport_error": None,
+        "transport_reason": None,
+        "skipped": True,
+        "skip_reason": reason,
+        "fetch_refusal": None,
+    }
+
+
+def _feed_gate(verdict, rules, wire):
+    """(allowed, skip_reason): the robots verdict gates
+    the feed fetch (Data BLOCK 1). A 404 robots file
+    fetches; disallow / bot-wall / unavailable /
+    redirect-refused skip by name; an invalid crawl-delay
+    or one above the scraper's 60s cap skips instead of
+    fetching early or stalling the run."""
+    fetch_verdict = verdict["fetch_verdict"]
+    if fetch_verdict == "no_robots_file":
+        return True, None
+    if fetch_verdict != "allowed":
+        return False, "robots_" + fetch_verdict
+    if not rules.allowed(wire["feed_url"]):
+        return False, "robots_disallowed"
+    if rules.crawl_delay_invalid():
+        return False, "crawl_delay_invalid"
+    delay = rules.crawl_delay()
+    if delay is not None \
+            and delay > MAX_CRAWL_DELAY_SECONDS:
+        return False, "crawl_delay_exceeded"
+    return True, None
+
+
+def _pace(last_at, delay, sleep, clock):
+    """Wait out the robots Crawl-delay since the last
+    fetch to this host (scraper posture: the first
+    request never waits, the delay is a floor between
+    requests)."""
+    if delay is None or last_at is None:
+        return
+    wait = delay - (clock() - last_at)
+    if wait > 0:
+        sleep(wait)
+
+
+def probe_wire(wire, fetch=_fetch, sleep=time.sleep,
+               clock=time.monotonic):
     robots = fetch_bounded(
         wire["robots_url"], wire["host"],
         MAX_ROBOTS_BYTES, fetch)
     robots["verdict"] = _robots_verdict(robots, wire)
-    feed = fetch_bounded(
-        wire["feed_url"], wire["host"],
-        MAX_FEED_BYTES, fetch)
+    rules = _robots_rules(robots)
+    verdict = robots["verdict"]
+    delay = rules.crawl_delay() if rules is not None else None
+    allowed = None
+    if rules is not None:
+        def allowed(url, _rules=rules):
+            return None if _rules.allowed(url) \
+                else "robots_disallowed"
+    last_at = clock()
+    feed_allowed, feed_skip = _feed_gate(
+        verdict, rules, wire)
+    if not feed_allowed:
+        feed = _skipped_fetch(wire["feed_url"], feed_skip)
+    else:
+        _pace(last_at, delay, sleep, clock)
+        feed = fetch_bounded(
+            wire["feed_url"], wire["host"],
+            MAX_FEED_BYTES, fetch, allowed=allowed)
+        last_at = clock()
     shape = None
     if feed["http_status"] == 200:
         shape = feed_shape(feed["_body"])
     feed["shape"] = shape
     article = {"attempted": False, "refusal": None}
-    link = (shape or {}).get("first_item_link")
-    if link:
-        refusal = _same_host_refusal(link, wire["host"])
-        path = urllib.parse.urlparse(link).path or ""
-        if refusal is None and not path.startswith(
-                wire["article_prefix"]):
-            refusal = "outside_article_prefix"
-        if refusal is not None:
-            article["refusal"] = refusal
-            article["link"] = link
-        else:
-            article = fetch_bounded(
-                link, wire["host"],
-                MAX_ARTICLE_BYTES, fetch)
-            article["attempted"] = True
-            article["refusal"] = None
-            if article["http_status"] == 200:
-                text, method = extract_body(
-                    article["_body"].decode(
-                        "utf-8", "replace"))
-                article["extracted_chars"] = len(text)
-                article["extract_method"] = method
+    if not feed_allowed:
+        article["refusal"] = feed_skip
+    else:
+        link = (shape or {}).get("first_item_link")
+        if link:
+            refusal = _same_host_refusal(link, wire["host"])
+            path = urllib.parse.urlparse(link).path or ""
+            if refusal is None and not path.startswith(
+                    wire["article_prefix"]):
+                refusal = "outside_article_prefix"
+            if refusal is None and rules is not None \
+                    and not rules.allowed(link):
+                refusal = "robots_disallowed"
+            if refusal is not None:
+                article["refusal"] = refusal
+                article["link"] = link
+            else:
+                _pace(last_at, delay, sleep, clock)
+                article = fetch_bounded(
+                    link, wire["host"],
+                    MAX_ARTICLE_BYTES, fetch, allowed=allowed)
+                article["attempted"] = True
+                article["refusal"] = None
+                if article["http_status"] == 200:
+                    text, method = extract_body(
+                        article["_body"].decode(
+                            "utf-8", "replace"))
+                    article["extracted_chars"] = len(text)
+                    article["extract_method"] = method
+                else:
+                    # Keys present on every attempted
+                    # article (Data nit): a non-200 sample
+                    # extracts nothing.
+                    article["extracted_chars"] = None
+                    article["extract_method"] = None
     for section in (robots, feed, article):
         section.pop("_body", None)
     return {
@@ -355,11 +525,13 @@ def probe_wire(wire, fetch=_fetch):
     }
 
 
-def probe(fetch=_fetch):
+def probe(fetch=_fetch, sleep=time.sleep,
+          clock=time.monotonic):
     return {
         "probe": "press-wire-bot-ua-raw-xml/v1",
         "user_agent": USER_AGENT,
-        "wires": [probe_wire(wire, fetch) for wire in WIRES],
+        "wires": [probe_wire(wire, fetch, sleep, clock)
+                  for wire in WIRES],
         "writes_attempted": 0,
     }
 

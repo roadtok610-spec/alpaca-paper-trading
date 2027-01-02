@@ -722,9 +722,12 @@ to dormant.
   issuer-authored for source-quality purposes. Owed before
   any build: bot-UA-from-Actions + raw-XML evidence
   (dispatch-only `pipeline-press-wire-probe.yml`, hardcoded
-  GNW public-companies + PRN general feeds, robots verdicts,
-  element inventory, one on-host article sample per wire,
-  lengths/hashes only -- no text retained), then weekday
+  GNW public-companies + PRN general feeds, robots verdicts
+  gating every fetch after robots.txt, element inventory,
+  one on-host article sample per wire,
+  lengths/hashes/counts, channel title and category names,
+  bounded excerpt only on non-200 fetches -- no item text
+  or article body retained), then weekday
   volume split earnings vs non-earnings, then the Ben ask.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
