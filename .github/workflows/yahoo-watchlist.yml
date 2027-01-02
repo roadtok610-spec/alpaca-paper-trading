@@ -1,0 +1,43 @@
+name: Yahoo watchlist (Primary-controlled)
+# Ben direct Jan 2, 2027: Primary dynamically controls Yahoo
+# tickers. Dispatch edits config/yahoo-watchlist.json in R2
+# (max 10, etag-gated, add-at-cap without remove fails closed).
+"on":
+  workflow_dispatch:
+    inputs:
+      add:
+        description: "Ticker to add (blank for none)"
+        required: false
+        default: ""
+      remove:
+        description: "Ticker to remove (required to add at cap)"
+        required: false
+        default: ""
+      reason:
+        description: "Why (audit trail)"
+        required: true
+concurrency:
+  group: yahoo-watchlist
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  edit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Edit watchlist in R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          python3 -m pipeline.ingest.yahoo_watchlist \
+            --add "${{ inputs.add }}" \
+            --remove "${{ inputs.remove }}" \
+            --reason "${{ inputs.reason }}" \
+            --actor "${{ github.actor }}"
