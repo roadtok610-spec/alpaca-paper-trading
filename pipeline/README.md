@@ -707,6 +707,25 @@ to dormant.
   registered, and guard tests pin that absence. Seeking Alpha's feed notice
   limits use to personal, non-commercial use; verification may
   honestly end in skipping it.
+- Press-release wires **not registered** (Ben Jan 1, 2027
+  assignment via Primary; probe report #pipeline
+  ts 1798864268.501999, Data review ts 1798865247.861649, QA
+  second-check ts 1798865901.900549): ranked GlobeNewswire >
+  PR Newswire > Business Wire (feed-host robots disallow
+  `/rss/` for generic bots; terms bar storage) > ACCESS
+  Newswire (no public RSS). No wire is cleared for body
+  storage -- Business Wire/PR Newswire have affirmative
+  negative signals, GlobeNewswire/ACCESS terms are
+  silent/unverified, and silence is not permission; Ben's
+  ruling, when asked, is two-tier (headline/excerpt metadata
+  storage vs full-body storage) and wire copy is
+  issuer-authored for source-quality purposes. Owed before
+  any build: bot-UA-from-Actions + raw-XML evidence
+  (dispatch-only `pipeline-press-wire-probe.yml`, hardcoded
+  GNW public-companies + PRN general feeds, robots verdicts,
+  element inventory, one on-host article sample per wire,
+  lengths/hashes only -- no text retained), then weekday
+  volume split earnings vs non-earnings, then the Ben ask.
 - `canonical.py` — canonicalizer v1: versioned URL canonicalization,
   dedupe keys (source item ID, canonical URL, versioned content
   hash).

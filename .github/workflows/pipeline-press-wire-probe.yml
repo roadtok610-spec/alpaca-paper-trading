@@ -1,0 +1,53 @@
+name: Pipeline press-wire probe (manual dispatch, read-only)
+# Ben Jan 1, 2027 press-release wire assignment via Primary
+# (#pipeline ts 1798864177.106869); Primary scoping
+# ts 1798866425.795949: dispatch-only bot-UA/raw-XML probe
+# slice for GlobeNewswire + PR Newswire, QA second-checks the
+# dispatch. The Jan 1 ranking read went through a crawler
+# fetch, which does not prove the pipeline bot User-Agent
+# from Actions gets the same response, and raw XML element
+# names were never confirmed. This dispatch fetches ONLY the
+# hardcoded robots.txt + public RSS feed per wire, plus the
+# feed's first article when it stays on the wire's own host
+# under its article prefix. No inputs (a URL input would make
+# it a general fetcher), no secrets, no writes, nothing
+# registered or enabled; manual workflow_dispatch only. No
+# wire is cleared for body storage -- the report carries
+# lengths/hashes/counts only, never article text.
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-press-wire-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Press-wire bot-UA/raw-XML probe dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Press-wire probe (read-only)
+        run: |
+          python3 -m pipeline.ingest.press_wire_probe_actions \
+            --report pipeline-press-wire-probe-report.json
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-press-wire-probe-report
+          path: pipeline-press-wire-probe-report.json
+          # retention-days: 7 is load-bearing (Data Dec 31, 2026:
+          # ~136MB steady state at 7d vs ~1.75GB at the 90d
+          # default vs the 500MB Free allowance); do not raise
+          # casually -- Primary ruling ts 1798736832.921669.
+          retention-days: 7
