@@ -368,6 +368,11 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             body_ids.append(entry["record_id"])
         elif entry["kind"] == "headline_log":
             log_entries.append(entry)
+        elif entry["kind"] == "body_reject_correction":
+            # Repairs the original record's fields; not a
+            # decision, never counted in exact cover. Chain
+            # validation lives in dedupe/deletion enumeration.
+            pass
     try:
         log_entry = select_headline_log(log_entries)
     except DedupeError as exc:

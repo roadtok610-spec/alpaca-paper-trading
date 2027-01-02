@@ -91,7 +91,8 @@ _BODY_KEY_RE = re.compile(
     r"^bodies/(\d{4}-\d{2}-\d{2})/([A-Za-z0-9][A-Za-z0-9._-]*)\.txt$")
 _REJECTED_BODY_KEY_RE = re.compile(
     r"^bodies-rejected/(\d{4}-\d{2}-\d{2})/"
-    r"([A-Za-z0-9][A-Za-z0-9._-]*)\.txt$")
+    r"([A-Za-z0-9][A-Za-z0-9._-]*?)"
+    r"(?:\.superseding-([1-9][0-9]*))?\.txt$")
 
 # Decision spellings accepted from decision records: the body-reject
 # template stamps "REJECT-BODY"; "reject" is the funnel's shorthand.
@@ -161,35 +162,78 @@ def parse_body_key(key):
     return match.group(1), match.group(2)
 
 
-def rejected_body_key(day, article_id):
+def rejected_body_key(day, article_id, version=0):
     """bodies-rejected/<date>/<article_id>.txt (layout ruling
     Dec 25, 2026): body rejects live here until weekend purge,
-    so listing bodies/ shows passed/briefed candidates only."""
-    return "%s%s/%s.txt" % (
+    so listing bodies/ shows passed/briefed candidates only.
+
+    ``version`` >= 1 is the versioned destination for a
+    resurfaced changed-content reject (cycle-47 Salty Donut,
+    Data #pipeline ts 1798865434.519349 / QA
+    ts 1798865902.639959): ``<article_id>.superseding-<n>.txt``
+    beside the preserved prior copy, never overwriting it and
+    never a manual delete of either copy.
+    """
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 0:
+        raise DeletionError(
+            "rejected body version %r is not a non-negative int"
+            % (version,))
+    suffix = ".superseding-%d" % version if version else ""
+    return "%s%s/%s%s.txt" % (
         BODIES_REJECTED_PREFIX, _check_date(day),
-        _check_id(article_id))
+        _check_id(article_id), suffix)
 
 
 def parse_rejected_body_key(key):
-    """(date, article_id) for a bodies-rejected/ key, else None."""
+    """(date, article_id) for a bodies-rejected/ key, else None.
+
+    Versioned superseding keys parse to the same article_id;
+    use parse_any_body_key_versioned when the version matters.
+    """
+    parsed = _parse_rejected_body_key_versioned(key)
+    if parsed is None:
+        return None
+    return parsed[0], parsed[1]
+
+
+def _parse_rejected_body_key_versioned(key):
     if not isinstance(key, str):
         return None
     match = _REJECTED_BODY_KEY_RE.match(key)
     if not match or ".." in match.group(2):
         return None
+    if match.group(3) is None \
+            and ".superseding-" in match.group(2):
+        # Malformed version (superseding-0 / superseding-x)
+        # swallowed into the ID: refuse, never reinterpret.
+        return None
     try:
         date.fromisoformat(match.group(1))
     except ValueError:
         return None
-    return match.group(1), match.group(2)
+    return (match.group(1), match.group(2),
+            int(match.group(3)) if match.group(3) else 0)
 
 
 def parse_any_body_key(key):
     """(prefix, date, article_id) for either body prefix."""
+    parsed = parse_any_body_key_versioned(key)
+    if parsed is None:
+        return None
+    return parsed[:3]
+
+
+def parse_any_body_key_versioned(key):
+    """(prefix, date, article_id, version) for either prefix.
+
+    Version is 0 except for versioned bodies-rejected/
+    superseding copies (resurfaced changed-content rejects).
+    """
     parsed = parse_body_key(key)
     if parsed is not None:
-        return (BODIES_PREFIX,) + parsed
-    parsed = parse_rejected_body_key(key)
+        return (BODIES_PREFIX,) + parsed + (0,)
+    parsed = _parse_rejected_body_key_versioned(key)
     if parsed is not None:
         return (BODIES_REJECTED_PREFIX,) + parsed
     return None
@@ -479,16 +523,22 @@ def audit_bodies(client, *, dates=None, reject_decision_ids=None,
                 })
                 continue
             owner, day, article_id = parsed
-            present[owner][(day, article_id)] = obj["key"]
+            # Versioned superseding copies group with the base
+            # copy: one article, several preserved bodies.
+            present[owner].setdefault(
+                (day, article_id), []).append(obj["key"])
     for day, article_id in sorted(
             set(present[BODIES_PREFIX])
             & set(present[BODIES_REJECTED_PREFIX])):
+        rejected_keys = sorted(
+            present[BODIES_REJECTED_PREFIX][(day, article_id)])
         violations.append({
             "article_id": article_id, "date": day,
             "reason": "in_both_body_prefixes",
-            "bodies_key": present[BODIES_PREFIX][(day, article_id)],
-            "bodies_rejected_key":
-                present[BODIES_REJECTED_PREFIX][(day, article_id)],
+            "bodies_key":
+                present[BODIES_PREFIX][(day, article_id)][0],
+            "bodies_rejected_key": rejected_keys[0],
+            "bodies_rejected_keys": rejected_keys,
         })
     if reject_decision_ids is not None:
         decided_ids = set()
@@ -503,14 +553,15 @@ def audit_bodies(client, *, dates=None, reject_decision_ids=None,
             else:
                 decided_ids.add(_check_id(
                     entry, "reject decision article_id"))
-        for (day, article_id), key in sorted(
+        for (day, article_id), keys in sorted(
                 present[BODIES_REJECTED_PREFIX].items()):
             if article_id not in decided_ids and \
                     (day, article_id) not in decided_pairs:
                 violations.append({
                     "article_id": article_id, "date": day,
                     "reason": "rejected_body_without_decision_record",
-                    "bodies_rejected_key": key,
+                    "bodies_rejected_key": sorted(keys)[0],
+                    "bodies_rejected_keys": sorted(keys),
                 })
     return {
         "operation": "audit_bodies",
@@ -539,13 +590,22 @@ def move_on_reject(client, decisions, *, dry_run=True,
       size+sha256 equality with the original, delete the
       original (free, counted), verify absent by listing
       (Class A). All four operations are cap-counted.
-    - body only in bodies-rejected/: already_moved (idempotent
-      rerun; the reject record is the provenance).
-    - body in both (crash between verified copy and delete, or
-      a prior failed delete): bodies_invariant_violation,
-      named with the ID. The delete is resumed only when
-      size+sha256 match; on mismatch this fails loud named and
-      neither copy is treated as passed/briefable.
+    - body only in bodies-rejected/ (base and/or versioned
+      copies): already_moved (idempotent rerun; the reject
+      record is the provenance).
+    - body in both, a bodies-rejected/ copy byte-identical
+      (crash between verified copy and delete, or a prior
+      failed delete): bodies_invariant_violation named with
+      the ID, delete resumed on size+sha256 equality only.
+    - body in both, every bodies-rejected/ copy different
+      (resurfaced changed-content reject, cycle-47 Salty
+      Donut): the new copy moves to the next versioned
+      bodies-rejected key ``<article_id>.superseding-<n>.txt``
+      (Put + read-back verify, counted like a normal move),
+      preserving every prior copy, then the bodies/ original
+      is deleted. No copy is overwritten and no manual delete
+      is needed; a completed versioned move clears the
+      violation, a failed Put-verify/delete names it.
     - body in neither: verified_absent (already_absent count),
       as delete_on_reject pinned.
 
@@ -554,7 +614,10 @@ def move_on_reject(client, decisions, *, dry_run=True,
     ``bodies_invariant_violation`` count/IDs name the duplicate
     and whose per-ID ``move_completed`` is False -- nothing may
     claim the move completed. Dry-run lists both prefixes and
-    reports would_move, touching nothing.
+    reports would_move / would_move_versioned (the versioned
+    destination it would use if content differs; an identical
+    copy resumes the delete instead, decided on read in write
+    mode), touching nothing.
     """
     checked = _checked_decisions(decisions)
     for method in ("get_object", "put_object", "delete_object"):
@@ -602,12 +665,26 @@ def move_on_reject(client, decisions, *, dry_run=True,
                 % (key, type(body).__name__))
         return body
 
+    # Existing bodies-rejected/ copies per (date, article_id),
+    # base (version 0) plus versioned superseding copies.
+    rejected_copies = {}
+    for present_key in present:
+        parsed = _parse_rejected_body_key_versioned(present_key)
+        if parsed is not None:
+            copy_day, copy_id, copy_version = parsed
+            rejected_copies.setdefault(
+                (copy_day, copy_id), []).append(
+                    (copy_version, present_key))
+    for copies in rejected_copies.values():
+        copies.sort()
+
     violations = []
     failed = []
     for article_id, day, key in checked:
         dest = rejected_body_key(day, article_id)
+        copies = rejected_copies.get((day, article_id), [])
         in_bodies = key in present
-        in_rejected = dest in present
+        in_rejected = bool(copies)
         result = {
             "article_id": article_id, "date": day, "key": key,
             "bodies_rejected_key": dest,
@@ -625,36 +702,44 @@ def move_on_reject(client, decisions, *, dry_run=True,
             report["already_moved"] += 1
             continue
         if dry_run:
-            result["state"] = "would_move"
             if in_rejected:
                 violations.append(article_id)
-                result["state"] = "would_resume_delete"
+                next_version = copies[-1][0] + 1
+                result["state"] = "would_move_versioned"
+                result["bodies_rejected_key"] = \
+                    rejected_body_key(day, article_id,
+                                      version=next_version)
+                result["superseding_version"] = next_version
+            else:
+                result["state"] = "would_move"
             continue
         original = _read(key)
-        if in_rejected:
+        identical_key = None
+        for _version, copy_key in copies:
+            copy = _read(copy_key)
+            if len(copy) == len(original) and \
+                    _sha256_hex(copy) == _sha256_hex(original):
+                identical_key = copy_key
+                break
+        if identical_key is not None:
             # Crash window / prior failed delete: resume only
             # on content equality, never on existence alone.
             violations.append(article_id)
-            copy = _read(dest)
-            if len(copy) != len(original) or \
-                    _sha256_hex(copy) != _sha256_hex(original):
-                result["state"] = "invariant_mismatch"
-                report["bodies_invariant_violation"] = \
-                    len(set(violations))
-                report["bodies_invariant_violation_ids"] = \
-                    sorted(set(violations))
-                report["class_a_list_attempts"] = \
-                    lister.class_a_list_attempts
-                report["class_a_list_pages_by_phase"] = dict(
-                    lister.class_a_list_pages_by_phase)
-                raise DeletionVerificationError(
-                    "bodies_invariant_mismatch: article_id %r "
-                    "sits in both bodies/ and bodies-rejected/ "
-                    "with different content (size/sha256); "
-                    "neither copy is passed/briefable and no "
-                    "delete was resumed" % (article_id,), report)
+            result["bodies_rejected_key"] = identical_key
             result["state"] = "resumed_delete"
         else:
+            if copies:
+                # Resurfaced changed-content reject: land the
+                # new copy at the next versioned key, every
+                # prior copy preserved (cycle-47 route).
+                next_version = copies[-1][0] + 1
+                dest = rejected_body_key(
+                    day, article_id, version=next_version)
+                result["bodies_rejected_key"] = dest
+                result["superseding_version"] = next_version
+                moved_state = "moved_versioned"
+            else:
+                moved_state = "moved"
             _reserve(class_a=1, put=1, bytes_=len(original))
             report["puts_attempted"] += 1
             client.put_object(dest, original)
@@ -669,7 +754,7 @@ def move_on_reject(client, decisions, *, dry_run=True,
                 if article_id not in violations:
                     violations.append(article_id)
                 continue
-            result["state"] = "moved"
+            result["state"] = moved_state
         try:
             report["deletes_attempted"] += 1
             client.delete_object(key)
@@ -695,7 +780,8 @@ def move_on_reject(client, decisions, *, dry_run=True,
                     phase="post_delete"):
                 still_present.add(obj["key"])
         for result in report["results"]:
-            if result["state"] in ("moved", "resumed_delete"):
+            if result["state"] in ("moved", "moved_versioned",
+                                   "resumed_delete"):
                 if result["key"] in still_present:
                     result["state"] = \
                         "move_incomplete_delete_failed"

@@ -313,6 +313,140 @@ def curated_rejected_key(date_str, run_id, article_id):
         date_str, run_id, article_id)
 
 
+def curated_rejected_correction_key(date_str, run_id, article_id,
+                                    version):
+    """Superseding correction record beside the preserved original.
+
+    ``curated/<date>/<run-id>/rejected/<article_id>.reject.
+    superseding-<n>.txt`` (n>=1; the original is version 0).
+    Primary ruling Jan 1, 2027 (#pipeline ts 1798841157.678339):
+    a defective reject record (cycle-40 CNBC stamped Body
+    filepath none for a stored body) is repaired by a versioned
+    correction the deletion parser accepts -- never a guarded
+    delete+re-PUT of the original, which is the audit evidence
+    of what went wrong. The correction carries the full template
+    fields plus ``Supersedes: <previous record filename>`` and
+    ``Correction reason: <one line>``; readers select the
+    highest version only with the complete 0..n chain present
+    (cross_tick_dedupe / deletion_actions).
+    """
+    _check_curated_parts(date_str, run_id)
+    _check_id(article_id)
+    if isinstance(version, bool) or not isinstance(version, int) \
+            or version < 1:
+        raise TriageError(
+            "correction version %r is not a positive int"
+            % (version,))
+    return ("curated/%s/%s/rejected/%s.reject.superseding-%d.txt"
+            % (date_str, run_id, article_id, version))
+
+
+# Scrape statuses that stored a body under bodies/ (mirrors
+# decision_index._SCRAPE_STORED_STATUSES; kept here so the
+# record-write check has no import cycle with the index).
+STORED_BODY_STATUSES = frozenset({
+    "scraped", "body_materialized",
+    "body_materialized_existing"})
+UNSTORED_BODY_STATUSES = frozenset({
+    "failed", "deferred_cap", "not_attempted_target_reached",
+    "not_attempted_time_budget"})
+_BODY_FILEPATH_RE = re.compile(
+    r"^bodies/(\d{4}-\d{2}-\d{2})/([A-Za-z0-9][A-Za-z0-9._-]*)\.txt$")
+BODY_FILEPATH_PREFIX = "r2://paper-alpaca-data/"
+NO_BODY_FILEPATH = "none"
+
+
+def _stored_body_key(entry):
+    """Validated stored body key from a scrape result entry.
+
+    Status and key are read together (QA prevention check,
+    #pipeline ts 1798840611.259129): a stored status must carry
+    the key in ``body_key`` (scrape-results shape) or ``key``
+    (raw scraper shape -- cycle 40's writer keyed off the null
+    ``body_key`` while the path sat in ``key``, and stamped
+    filepath none for a stored body). An unstored status
+    derives ``none``; a would-be ``key`` on a deferred result
+    claims nothing and is ignored, but a non-null ``body_key``
+    on an unstored status is an inconsistency, not a body.
+    """
+    if not isinstance(entry, dict):
+        raise TriageError(
+            "scrape result %r is not an object; refusing to "
+            "derive a Body filepath from it" % (entry,))
+    article_id = _check_id(entry.get("article_id"))
+    status = entry.get("status")
+    if status in STORED_BODY_STATUSES:
+        key = entry.get("body_key") or entry.get("key")
+        match = _BODY_FILEPATH_RE.match(key) \
+            if isinstance(key, str) else None
+        if not match or match.group(2) != article_id \
+                or ".." in article_id:
+            raise TriageError(
+                "scrape result %s status %r is a stored-body "
+                "status but carries no well-formed "
+                "bodies/<date>/%s.txt key (body_key %r, key %r); "
+                "refusing to stamp a Body filepath that strands "
+                "the stored body at deletion time"
+                % (article_id, status, article_id,
+                   entry.get("body_key"), entry.get("key")))
+        try:
+            date.fromisoformat(match.group(1))
+        except ValueError:
+            raise TriageError(
+                "scrape result %s stored body key %r carries "
+                "an invalid date" % (article_id, key))
+        return key
+    if status in UNSTORED_BODY_STATUSES:
+        if entry.get("body_key") is not None:
+            raise TriageError(
+                "scrape result %s status %r stored no body but "
+                "carries body_key %r; refusing to stamp a Body "
+                "filepath for a body that was never Put"
+                % (article_id, status, entry.get("body_key")))
+        return None
+    raise TriageError(
+        "scrape result %s status %r is not a known scrape "
+        "status; refusing to guess whether a body was stored"
+        % (article_id, status))
+
+
+def derive_body_filepath(entry):
+    """The Body filepath (R2) value a decision record must stamp.
+
+    ``r2://paper-alpaca-data/bodies/<date>/<article_id>.txt``
+    for a stored body, ``none`` when no body was stored.
+    Record writers call this (or validate against it) before
+    PUT, so a status/key/filepath inconsistency fails at write
+    time, not at deletion dispatch (QA prevention check).
+    """
+    key = _stored_body_key(entry)
+    if key is None:
+        return NO_BODY_FILEPATH
+    return BODY_FILEPATH_PREFIX + key
+
+
+def validate_reject_record_body_fields(entry, body_filepath):
+    """Fail before PUT if the stamped filepath disagrees.
+
+    ``entry`` is the scrape result (status + body_key/key);
+    ``body_filepath`` is the value about to be written into
+    the record's ``Body filepath (R2):`` line. The cycle-40
+    shape -- status scraped, stored key present, filepath
+    ``none`` -- raises here instead of stranding the body.
+    """
+    derived = derive_body_filepath(entry)
+    if body_filepath != derived:
+        raise TriageError(
+            "record Body filepath %r disagrees with scrape "
+            "status %r + stored key %r (derived %r); refusing "
+            "before PUT -- an inconsistent record strands the "
+            "body at deletion time"
+            % (body_filepath, entry.get("status"),
+               entry.get("body_key") or entry.get("key"),
+               derived))
+    return derived
+
+
 def audit_sample(reject_ids, sample_size, *, run_id):
     """Deterministic per-run sample of headline rejects for audit.
 

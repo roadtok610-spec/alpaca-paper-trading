@@ -1422,7 +1422,40 @@ to dormant.
   (`unrequested_reject_ids`, from listing keys, contents unread),
   never acted on, and an enumeration that cannot prove
   completeness fails loud pre-delete. Reject records are never
-  deleted (audit evidence).
+  deleted (audit evidence). Deletion-correction path (Primary
+  ruling Jan 1, 2027, #pipeline ts 1798841157.678339): a
+  defective record (cycle-40 CNBC stamped Body filepath `none`
+  for a stored body) is repaired by a versioned superseding
+  correction record
+  `rejected/<article_id>.reject.superseding-<n>.txt` beside the
+  preserved original — never a delete+re-PUT of the original.
+  Enumeration chain-validates corrections (complete 0..n,
+  original required; a correction is not a decision and never
+  double-counts in dedupe/close/backfill exact cover), the
+  parser reads the standing version (full template fields plus
+  `Supersedes:` + `Correction reason:`), and the report names
+  `correction_versions_used`. A resurfaced changed-content
+  reject (cycle-47 Salty Donut: new body in `bodies/`, prior
+  copy in `bodies-rejected/` with different bytes) moves to
+  the next versioned `bodies-rejected/<date>/<article_id>.superseding-<n>.txt`
+  key (state `moved_versioned`, Put + read-back verify counted),
+  preserving every prior copy; an identical copy resumes the
+  delete as before. Prevention at record-write time:
+  `headline_triage.derive_body_filepath` /
+  `validate_reject_record_body_fields` derive the Body filepath
+  from scrape status+key together and fail before PUT on
+  inconsistency (status=scraped + stored key + filepath `none`
+  is the cycle-40 shape) — the record writer calls it, the
+  deletion parser remains the backstop. The read/write
+  Worker's curated-write allowlist accepts the correction
+  shape on the rejected arm only
+  (`<article_id>.reject[.superseding-<n>].txt`, n>=1;
+  malformed versions and accepted/-folder corrections are
+  refused). Post-merge step: Workers Builds deploys the
+  Worker on merge to main — verify that deploy of the merge
+  commit succeeded before Data writes the cycle-40
+  correction through the Worker; the merge alone does not
+  change the deployed Worker until the build lands.
   `weekend-purge`: snapshot `bodies/` + `bodies-rejected/`,
   delete exactly the
   snapshot, verify by re-listing; scheduling it is a later
