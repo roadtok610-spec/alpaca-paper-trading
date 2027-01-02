@@ -9,10 +9,8 @@ a named remove fails closed. Writes are etag-gated.
 """
 import argparse
 import json
-import os
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 
 WATCHLIST_KEY = "config/yahoo-watchlist.json"
@@ -117,13 +115,6 @@ def main(argv=None):
                    args.reason or "-", args.actor,
                    ",".join(e["ticker"] for e in new)))
     print(summary)
-    webhook = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
-    if webhook:
-        req = urllib.request.Request(
-            webhook,
-            data=json.dumps({"text": summary}).encode(),
-            headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=10).read()
     return 0
 
 
