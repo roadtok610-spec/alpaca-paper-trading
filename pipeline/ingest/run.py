@@ -139,6 +139,10 @@ from .fetcher import (
 )
 from .alpaca_news import parse_alpaca_news
 from .finnhub import parse_finnhub_news
+from .yahoo_watchlist import (WatchlistError, parse_watchlist)
+from .yahoo_nexus import (NEXUS_CLIENT_HEADER, build_request_body,
+                          merge_parse_results,
+                          parse_yahoo_nexus_news)
 from .cadence import (
     CADENCE_STATE_AUTHORITY,
     CadenceStateError,
@@ -165,6 +169,7 @@ from .normalize import (
 from .registry import (RegistryError, enabled_sources, feed_url,
                        storage_accepted)
 from .pagination import (
+    DEADLINE_RESERVE_SECONDS,
     PAGINATED_FAMILIES,
     PaginationTracker,
     decide_next_page,
@@ -415,6 +420,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
+               monotonic=None,
                environ=None, cadence_state=None, r2_transport=None,
                r2_clock=None, window_key=None, force_window=False,
                claim_store=None, cadence_config=None,
@@ -423,7 +429,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                github_run_attempt=None):
     """Run one ingest tick; return the run report dict.
 
-    `now` pins the run start (tests, replay); `clock` supplies the
+    `now` pins the run start (tests, replay); `monotonic` is the
+    fake-clock seam for the runtime guard + host pacing (tests);
+    `clock` supplies the
     real finish time so finished_at is when the run actually ended,
     never a copy of started_at. `cadence_state` is the caller-held
     last-attempt state (cadence.py): None means no cross-run state
@@ -505,7 +513,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             window_key = derive_window_key(now)
     except DuplicateGuardError as exc:
         window_key_error = exc
-    guard = RuntimeGuard(deadline_seconds=deadline_seconds)
+    monotonic = monotonic or time.monotonic
+    guard = RuntimeGuard(deadline_seconds=deadline_seconds,
+                         clock=monotonic)
     conditional_state = (conditional_state
                          if conditional_state is not None else {})
     transport = transport or UrllibTransport()
@@ -898,6 +908,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "Accept": "application/json",
                     "X-Finnhub-Token": key_value,
                 }
+            if entry["kind"] == "yahoo-nexus-graphql":
+                # No credential: pinned client header only
+                # (yfinance 1.9.0 contract). Disabled by
+                # default; smoke/flip are separate rulings.
+                extra_headers = {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    NEXUS_CLIENT_HEADER[0]: NEXUS_CLIENT_HEADER[1],
+                }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
             # Bounded pagination plan (pagination.py): only
@@ -951,7 +970,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         entry["host"])
                     required_sleep = 0.0
                     if last_fetch_at is not None:
-                        elapsed = time.monotonic() - last_fetch_at
+                        elapsed = monotonic() - last_fetch_at
                         if elapsed < interval:
                             required_sleep = interval - elapsed
                     if tracker is not None \
@@ -1007,27 +1026,232 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             fetch_started = True
                             if fetch_started_monotonic is None:
                                 fetch_started_monotonic = \
-                                    time.monotonic()
-                            result = fetch_feed(
-                                page_url, transport,
-                                conditional_state=(
-                                    conditional_state
-                                    if tracker is None
-                                    or tracker.pages_fetched == 0
-                                    else {}),
-                                sleep=sleep,
-                                extra_headers=extra_headers,
-                                max_attempts=1 if is_slow(entry)
-                                else 3)
+                                    monotonic()
+                            if entry["kind"] == \
+                                    "yahoo-nexus-graphql":
+                                # Per-ticker GraphQL POSTs,
+                                # registry-capped at 10/tick;
+                                # uuid dedupe across tickers in
+                                # merge. Any ticker fetch/parse
+                                # failure fails the source
+                                # counted (isolation below),
+                                # never a partial silent page.
+                                yahoo_results = []
+                                result = None
+                                # Dynamic watchlist read each
+                                # due tick (Ben Jan 2): empty/
+                                # unreadable = explicit failure,
+                                # never silent success-0.
+                                if prior_store is None:
+                                    raise FetchError("no R2 store in this mode",
+                                        reason="yahoo_watchlist_unavailable")
+                                try:
+                                    wl_body = prior_store.get_object(
+                                        entry["watchlist_key"])
+                                    wl_entries = parse_watchlist(
+                                        wl_body)
+                                except Exception as exc:
+                                    raise FetchError(str(exc),
+                                        reason="yahoo_watchlist_unavailable")
+                                print("[yahoo-ingest] watchlist "
+                                      "key=%s entries=%d "
+                                      "tickers=[%s] cap_state=%d/10"
+                                      % (entry["watchlist_key"],
+                                         len(wl_entries),
+                                         ",".join(
+                                             e["ticker"] for e
+                                             in wl_entries),
+                                         len(wl_entries)),
+                                      flush=True)
+                                if not wl_entries:
+                                    raise FetchError("watchlist has no tickers",
+                                        reason="yahoo_watchlist_empty")
+                                yahoo_per_ticker = {}
+                                yahoo_deferred_tickers = []
+                                # Pace per-ticker POSTs by the
+                                # host interval (rate_limit 4/min
+                                # = 15s spacing), budget-gated
+                                # against the runtime guard: at
+                                # cap 10 the waits alone are
+                                # ~135s > RUNTIME_SECONDS=120, so
+                                # an ungated full watchlist would
+                                # trip the guard and fail the
+                                # whole tick hourly once enabled
+                                # (Data/Pipeline BLOCK #431).
+                                # Pagination precedent: a ticker
+                                # is fetched only if its wait
+                                # fits in the remaining budget
+                                # minus DEADLINE_RESERVE_SECONDS
+                                # (later sources + writes); the
+                                # rest defer, named and counted
+                                # in the source report, never
+                                # burst and never silently
+                                # dropped. Start order rotates
+                                # hourly so a truncated tail is
+                                # not starved permanently.
+                                yahoo_symbols = [
+                                    e["ticker"]
+                                    for e in wl_entries]
+                                yahoo_rotation = int(
+                                    now.timestamp() // 3600) \
+                                    % len(yahoo_symbols)
+                                yahoo_symbols = (
+                                    yahoo_symbols[yahoo_rotation:]
+                                    + yahoo_symbols[:yahoo_rotation])
+                                yahoo_last_post_at = \
+                                    last_fetch_at_by_host.get(
+                                        entry["host"])
+                                for idx, symbol in enumerate(
+                                        yahoo_symbols):
+                                    wait = 0.0
+                                    if yahoo_last_post_at \
+                                            is not None:
+                                        wait = max(0.0, interval - (
+                                            monotonic()
+                                            - yahoo_last_post_at))
+                                    remaining = \
+                                        guard.remaining_seconds()
+                                    if wait > remaining - \
+                                            DEADLINE_RESERVE_SECONDS:
+                                        yahoo_deferred_tickers = \
+                                            yahoo_symbols[idx:]
+                                        print("[yahoo-ingest] "
+                                              "BUDGET_TRUNCATED "
+                                              "fetched=%d "
+                                              "deferred=[%s] "
+                                              "wait=%.1fs "
+                                              "remaining=%.1fs "
+                                              "reserve=%.1fs"
+                                              % (len(yahoo_per_ticker),
+                                                 ",".join(
+                                                     yahoo_deferred_tickers),
+                                                 wait, remaining,
+                                                 DEADLINE_RESERVE_SECONDS),
+                                              flush=True)
+                                        break
+                                    if wait > 0:
+                                        sleep(wait)
+                                    try:
+                                        request_body = json.dumps(
+                                            build_request_body(
+                                                symbol,
+                                                tab=entry.get(
+                                                    "tab", "news"),
+                                                count=entry.get(
+                                                    "count", 10))
+                                        ).encode("utf-8")
+                                    except ValueError as exc:
+                                        raise FetchError(
+                                            str(exc),
+                                            reason="yahoo_request_"
+                                            "invalid")
+                                    result = fetch_feed(
+                                        page_url, transport,
+                                        conditional_state={},
+                                        sleep=sleep,
+                                        extra_headers=extra_headers,
+                                        max_attempts=1,
+                                        body=request_body)
+                                    yahoo_last_post_at = \
+                                        monotonic()
+                                    if result.not_modified:
+                                        raise FetchError(
+                                            "yahoo nexus POST "
+                                            "returned 304",
+                                            reason="unexpected_"
+                                            "not_modified")
+                                    try:
+                                        _parsed_one = \
+                                            parse_yahoo_nexus_news(
+                                                result.body)
+                                    except FeedParseError as exc:
+                                        # Same counted isolation
+                                        # as the common parse
+                                        # step below: a shape
+                                        # break fails Yahoo only,
+                                        # never the whole tick
+                                        # (Data BLOCK #431).
+                                        raise FetchError(
+                                            str(exc),
+                                            reason="feed_parse_"
+                                            "error")
+                                    yahoo_per_ticker[symbol] = {
+                                        "records": len(
+                                            _parsed_one.records),
+                                        "filtered": dict(
+                                            _parsed_one.filtered)}
+                                    print("[yahoo-ingest] ticker=%s "
+                                          "tab=%s count=%s "
+                                          "http_status=%s "
+                                          "body_bytes=%d "
+                                          "records=%d filtered=%s"
+                                          % (symbol,
+                                             entry.get("tab",
+                                                       "news"),
+                                             entry.get("count",
+                                                       10),
+                                             getattr(result,
+                                                     "status",
+                                                     "?"),
+                                             len(result.body
+                                                 or b""),
+                                             len(_parsed_one
+                                                 .records),
+                                             dict(_parsed_one
+                                                  .filtered)),
+                                          flush=True)
+                                    yahoo_results.append(
+                                        _parsed_one)
+                                    last_fetch_at_by_host[
+                                        entry["host"]] = \
+                                        yahoo_last_post_at
+                                if not yahoo_results:
+                                    # Every ticker deferred:
+                                    # counted named failure,
+                                    # never a silent success-0
+                                    # (zero_records would
+                                    # mislabel a budget deferral
+                                    # as an empty feed).
+                                    raise FetchError(
+                                        "all %d watchlist tickers "
+                                        "deferred by runtime "
+                                        "budget" % len(
+                                            yahoo_deferred_tickers),
+                                        reason="yahoo_budget_"
+                                        "deferred")
+                                parsed = merge_parse_results(
+                                    yahoo_results)
+                            else:
+                                result = fetch_feed(
+                                    page_url, transport,
+                                    conditional_state=(
+                                        conditional_state
+                                        if tracker is None
+                                        or tracker.pages_fetched == 0
+                                        else {}),
+                                    sleep=sleep,
+                                    extra_headers=extra_headers,
+                                    max_attempts=1 if is_slow(entry)
+                                    else 3)
                     except FetchError as exc:
+                        if entry["kind"] == \
+                                "yahoo-nexus-graphql":
+                            print("[yahoo-ingest] FAILURE "
+                                  "source=%s reason=%s "
+                                  "error=%s per_ticker_done=%s"
+                                  % (entry.get("id", "?"),
+                                     exc.reason, exc,
+                                     locals().get(
+                                         "yahoo_per_ticker")
+                                     or {}), flush=True)
                         if cadence_state is not None:
                             _record_attempt(entry, now,
                                             exc.reason)
                             attempt_recorded = True
                         last_fetch_at_by_host[entry["host"]] = \
-                            time.monotonic()
+                            monotonic()
                         fetch_seconds = (
-                            time.monotonic()
+                            monotonic()
                             - fetch_started_monotonic
                             if fetch_started_monotonic is not None
                             else None)
@@ -1152,7 +1376,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         skip_source = True
                         break
                     last_fetch_at_by_host[entry["host"]] = \
-                        time.monotonic()
+                        monotonic()
                     if tracker is None \
                             or tracker.pages_fetched == 0:
                         # Defer applying page-1 conditional
@@ -1201,7 +1425,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 tracker.block(
                                     stop_reason="not_modified",
                                     fetch_seconds=(
-                                        time.monotonic()
+                                        monotonic()
                                         - fetch_started_monotonic
                                         if fetch_started_monotonic
                                         is not None else None))
@@ -1209,7 +1433,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         skip_source = True
                         break
                     try:
-                        if entry["kind"] == "alpaca-json":
+                        if entry["kind"] == "yahoo-nexus-graphql":
+                            pass  # parsed in fetch step above
+                        elif entry["kind"] == "alpaca-json":
                             parsed = parse_alpaca_news(result.body)
                         elif entry["kind"] == "finnhub-json":
                             parsed = parse_finnhub_news(result.body)
@@ -1285,7 +1511,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     stop_reason=
                                     "feed_parse_error",
                                     fetch_seconds=(
-                                        time.monotonic()
+                                        monotonic()
                                         - fetch_started_monotonic
                                         if fetch_started_monotonic
                                         is not None else None))
@@ -1356,7 +1582,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         conditional_state, url,
                         pending_conditional_result)
                 fetch_seconds = (
-                    time.monotonic() - fetch_started_monotonic
+                    monotonic() - fetch_started_monotonic
                     if fetch_started_monotonic is not None
                     else None)
                 if tracker is not None:
@@ -1434,6 +1660,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "fetched_at": fetched_at,
                     "items_seen": (len(parsed_records)
                                    + len(parsed_failures)
+                                   + (parsed.filtered_total
+                                      if tracker is None and
+                                      hasattr(parsed,
+                                              "filtered_total")
+                                      else 0)
                                    + dropped_stale
                                    + dropped_unparseable_date
                                    + cross_page_duplicates
@@ -1470,6 +1701,17 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "next_page_token_present":
                         next_page_token_present,
                 }
+                if tracker is None and getattr(
+                        parsed, "filtered", None):
+                    source_entry["filtered"] = dict(parsed.filtered)
+                if entry["kind"] == "yahoo-nexus-graphql":
+                    source_entry["yahoo_per_ticker"] = dict(
+                        locals().get("yahoo_per_ticker") or {})
+                    source_entry["yahoo_deferred_tickers"] = list(
+                        locals().get(
+                            "yahoo_deferred_tickers") or [])
+                    source_entry["yahoo_budget_truncated"] = bool(
+                        source_entry["yahoo_deferred_tickers"])
                 if is_zero_records(source_entry):
                     # Silent zero: fetched ok, saw nothing.
                     # Named, not failed -- outcome stays

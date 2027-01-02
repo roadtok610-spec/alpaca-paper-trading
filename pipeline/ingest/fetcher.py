@@ -55,8 +55,15 @@ class UrllibTransport(Transport):
     """Real HTTPS GET via urllib (the only network access in ingest)."""
 
     def get(self, url, headers, timeout):
-        request = urllib.request.Request(url, headers=headers,
-                                         method="GET")
+        return self._request("GET", url, headers, timeout)
+
+    def post(self, url, headers, body, timeout):
+        return self._request("POST", url, headers, timeout,
+                             body=body)
+
+    def _request(self, method, url, headers, timeout, body=None):
+        request = urllib.request.Request(
+            url, headers=headers, method=method, data=body)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as resp:
                 return (resp.status, dict(resp.headers.items()),
@@ -127,7 +134,8 @@ class _HostLease:
 
 
 def fetch_feed(url, transport, *, conditional_state=None, timeout=10,
-               max_attempts=3, sleep=time.sleep, extra_headers=None):
+               max_attempts=3, sleep=time.sleep, extra_headers=None,
+               body=None):
     """GET a feed with conditional requests and bounded retries.
 
     extra_headers carries per-source headers (e.g. API auth read from
@@ -143,8 +151,12 @@ def fetch_feed(url, transport, *, conditional_state=None, timeout=10,
     last_error = None
     for attempt in range(1, max_attempts + 1):
         try:
-            status, resp_headers, body = transport.get(url, headers,
-                                                       timeout)
+            if body is None:
+                status, resp_headers, resp_body = transport.get(
+                    url, headers, timeout)
+            else:
+                status, resp_headers, resp_body = transport.post(
+                    url, headers, body, timeout)
         except Exception as exc:  # transport error: retryable
             last_error = FetchError("transport error on %s: %s"
                                     % (url, exc), reason="transport_error")
@@ -155,7 +167,7 @@ def fetch_feed(url, transport, *, conditional_state=None, timeout=10,
         last_modified = (resp_headers.get("Last-Modified")
                          or resp_headers.get("last-modified"))
         if status == 200:
-            return FetchResult(200, body, etag, last_modified, False)
+            return FetchResult(200, resp_body, etag, last_modified, False)
         if status == 304:
             return FetchResult(304, b"", etag, last_modified, True)
         if 400 <= status < 500:
