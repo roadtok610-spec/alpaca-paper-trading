@@ -139,6 +139,9 @@ from .fetcher import (
 )
 from .alpaca_news import parse_alpaca_news
 from .finnhub import parse_finnhub_news
+from .yahoo_nexus import (NEXUS_CLIENT_HEADER, build_request_body,
+                          merge_parse_results,
+                          parse_yahoo_nexus_news)
 from .cadence import (
     CADENCE_STATE_AUTHORITY,
     CadenceStateError,
@@ -898,6 +901,15 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "Accept": "application/json",
                     "X-Finnhub-Token": key_value,
                 }
+            if entry["kind"] == "yahoo-nexus-graphql":
+                # No credential: pinned client header only
+                # (yfinance 1.9.0 contract). Disabled by
+                # default; smoke/flip are separate rulings.
+                extra_headers = {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    NEXUS_CLIENT_HEADER[0]: NEXUS_CLIENT_HEADER[1],
+                }
             interval = min_interval_seconds(
                 entry["rate_limit_per_minute"])
             # Bounded pagination plan (pagination.py): only
@@ -1008,17 +1020,60 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             if fetch_started_monotonic is None:
                                 fetch_started_monotonic = \
                                     time.monotonic()
-                            result = fetch_feed(
-                                page_url, transport,
-                                conditional_state=(
-                                    conditional_state
-                                    if tracker is None
-                                    or tracker.pages_fetched == 0
-                                    else {}),
-                                sleep=sleep,
-                                extra_headers=extra_headers,
-                                max_attempts=1 if is_slow(entry)
-                                else 3)
+                            if entry["kind"] == \
+                                    "yahoo-nexus-graphql":
+                                # Per-ticker GraphQL POSTs,
+                                # registry-capped at 10/tick;
+                                # uuid dedupe across tickers in
+                                # merge. Any ticker fetch/parse
+                                # failure fails the source
+                                # counted (isolation below),
+                                # never a partial silent page.
+                                yahoo_results = []
+                                result = None
+                                for symbol in entry.get(
+                                        "tickers") or []:
+                                    result = fetch_feed(
+                                        page_url, transport,
+                                        conditional_state={},
+                                        sleep=sleep,
+                                        extra_headers=extra_headers,
+                                        max_attempts=1,
+                                        body=json.dumps(
+                                            build_request_body(
+                                                symbol,
+                                                tab=entry.get(
+                                                    "tab", "news"),
+                                                count=entry.get(
+                                                    "count", 10))
+                                        ).encode("utf-8"))
+                                    if result.not_modified:
+                                        raise _RunFailed(
+                                            "unexpected_not_modified",
+                                            "yahoo nexus POST "
+                                            "returned 304")
+                                    yahoo_results.append(
+                                        parse_yahoo_nexus_news(
+                                            result.body))
+                                    last_fetch_at_by_host[
+                                        entry["host"]] = \
+                                        time.monotonic()
+                                    if required_sleep > 0:
+                                        sleep(required_sleep)
+                                parsed = merge_parse_results(
+                                    yahoo_results)
+                            else:
+                                result = fetch_feed(
+                                    page_url, transport,
+                                    conditional_state=(
+                                        conditional_state
+                                        if tracker is None
+                                        or tracker.pages_fetched == 0
+                                        else {}),
+                                    sleep=sleep,
+                                    extra_headers=extra_headers,
+                                    max_attempts=1 if is_slow(entry)
+                                    else 3)
                     except FetchError as exc:
                         if cadence_state is not None:
                             _record_attempt(entry, now,
@@ -1209,7 +1264,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         skip_source = True
                         break
                     try:
-                        if entry["kind"] == "alpaca-json":
+                        if entry["kind"] == "yahoo-nexus-graphql":
+                            pass  # parsed in fetch step above
+                        elif entry["kind"] == "alpaca-json":
                             parsed = parse_alpaca_news(result.body)
                         elif entry["kind"] == "finnhub-json":
                             parsed = parse_finnhub_news(result.body)
@@ -1434,6 +1491,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "fetched_at": fetched_at,
                     "items_seen": (len(parsed_records)
                                    + len(parsed_failures)
+                                   + (parsed.filtered_total
+                                      if tracker is None and
+                                      hasattr(parsed,
+                                              "filtered_total")
+                                      else 0)
                                    + dropped_stale
                                    + dropped_unparseable_date
                                    + cross_page_duplicates
@@ -1470,6 +1532,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                     "next_page_token_present":
                         next_page_token_present,
                 }
+                if tracker is None and getattr(
+                        parsed, "filtered", None):
+                    source_entry["filtered"] = dict(parsed.filtered)
                 if is_zero_records(source_entry):
                     # Silent zero: fetched ok, saw nothing.
                     # Named, not failed -- outcome stays
