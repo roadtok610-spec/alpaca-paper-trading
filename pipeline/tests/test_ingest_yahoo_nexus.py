@@ -266,5 +266,61 @@ class YahooWatchlistTestCase(unittest.TestCase):
                          remove="T1", actor="p", reason="r")
 
 
+    def test_cli_logging_named_failure_and_summary(self):
+        # Ben Jan 2: specific text output for solid logging.
+        import io, os, tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from pipeline.ingest import yahoo_watchlist as wl
+        from pipeline.ingest.writer import StoreObjectAbsent
+
+        class FakeStore:
+            def __init__(self):
+                self.body = None
+            def get_object_with_etag(self, key):
+                if self.body is None:
+                    raise StoreObjectAbsent(key)
+                return self.body, '"etag-1"'
+            def put_object_if_match(self, key, body, etag):
+                self.body = body
+                return {"key": key, "size": len(body)}
+
+        fake = FakeStore()
+        with tempfile.TemporaryDirectory() as td:
+            summary = os.path.join(td, "summary.md")
+            with mock.patch.dict(os.environ,
+                                 {"GITHUB_STEP_SUMMARY":
+                                  summary}), \
+                 mock.patch("pipeline.ingest.writer."
+                            "make_r2_store",
+                            return_value=fake):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = wl.main(["--add", "NVDA",
+                                  "--reason", "watch",
+                                  "--actor", "primary"])
+                self.assertEqual(rc, 0)
+                text = out.getvalue()
+                for needle in ("inputs add='NVDA'",
+                               "validate add='NVDA' -> NVDA PASS",
+                               "r2 read exists=no",
+                               "before-list:", "after-list:",
+                               "cap_state=1/10",
+                               "etag_after=", "SUCCESS"):
+                    self.assertIn(needle, text)
+                with open(summary) as fh:
+                    self.assertIn("Yahoo watchlist edit",
+                                  fh.read())
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = wl.main(["--add", "NVDA",
+                                  "--reason", "again",
+                                  "--actor", "primary"])
+                self.assertEqual(rc, 1)
+                self.assertIn(
+                    "FAILURE code=add_already_on_list",
+                    out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
