@@ -146,8 +146,9 @@ to dormant.
   (Federal Reserve, OilPrice, TheStreet, Zero Hedge, CNBC
   Top News; Fed confirmed as the fifth, #pipeline ts
   1798688393.786869) and their flags flipped in a reviewed
-  change, so no enabled source is unaccepted. BBC stays
-  disabled pending its firsthand probe.
+  change, so no enabled source is unaccepted. BBC was
+  enabled Jan 1, 2027 on Ben's direct ruling (below), so
+  the enabled-and-accepted set is fourteen.
   The writes flip itself stays Ben-gated notify-and-wait
   regardless.
 - `cadence.py` — `poll_interval_minutes` enforcement
@@ -480,9 +481,17 @@ to dormant.
   Primary; noon Dec 30 shadow-source target). Official full RSS
   (`www.thestreet.com/.rss/full/`, 50 items spanning ~16h at
   probe): UUID guids stay the identity, description is a
-  ~40-160-char one-sentence summary so no body is stamped and
-  bodies land via the scraper (`content:encoded` is neither
-  parsed nor stored); a sampled non-Pro article loaded full
+  ~40-160-char one-sentence summary, and since Jan 1, 2027
+  (Ben urgent via Primary #pipeline ts 1798840607.388029)
+  `content:encoded` is parsed at ingest: extracted text at or
+  above the 1000-char `FEED_BODY_MIN_CHARS` floor becomes the
+  record snippet stamped `body_source=thestreet-rss-full-text`
+  and triage materializes it instead of scraping
+  thestreet.com, whose article pages DataDome-403 every
+  Actions-IP fetch (14 TheStreet 403 scrape failures on
+  Jan 1 alone); below the floor the summary stays unstamped
+  and the tick counter names the unstamped rate. A sampled
+  non-Pro article loaded full
   text with no paywall, and `robots.txt`'s single `*` group
   disallows neither `/.rss/` nor article paths. Caveats on
   record: the homepage was DataDome-blocked in the probe
@@ -495,13 +504,19 @@ to dormant.
   money. Scheduled ticks are dry-run, writes Ben-gated, and no
   write dispatch may include TheStreet records until storing
   them is explicitly accepted.
-- BBC Business **registered DISABLED Dec 30, 2026**
-  (`bbc-business`; Ben ruling option (a) via Primary
-  #pipeline ts 1798644500.087259 -- the paper/non-commercial
-  reading covers BBC like Business Insider, flag again
-  before any real-money move; Primary queue
-  ts 1798646867.638079). The terms ruling landed, the
-  firsthand probe has not: the official Business RSS
+- BBC Business **registered DISABLED Dec 30, 2026, ENABLED
+  Jan 1, 2027** (`bbc-business`; Ben ruling option (a) via
+  Primary #pipeline ts 1798644500.087259 -- the
+  paper/non-commercial reading covers BBC like Business
+  Insider, flag again before any real-money move; Primary
+  queue ts 1798646867.638079; enable ruling Ben Jan 1 via
+  Primary #pipeline ts 1798842655.379009: flip enabled +
+  storage_accepted, monitor first ticks feed/body
+  firsthand, disable again on bot-wall/robots evidence).
+  The terms ruling landed, the firsthand probe has not --
+  `terms_status` verified records Ben's reading, not probe
+  evidence, and the first live ticks are the verification:
+  the official Business RSS
   (`feeds.bbci.co.uk/news/business/rss.xml`) is reported
   live by independent Dec 2026 feed checks (~54 items),
   but neither QA's probe browser (every BBC URL refused by
@@ -512,17 +527,21 @@ to dormant.
   through any other route. Feed shape, robots on
   `feeds.bbci.co.uk` and on the article host, body
   access/paywall, and the terms text are therefore all
-  unverified firsthand; search-index mirrors report BBC
-  `robots.txt`/terms barring scraping/systematic
-  extraction, AI/RAG/agentic use, summaries, and business
-  use without permission, and Ben's ruling is the recorded
-  reading for this paper project, not a claim the terms
-  say so. Nothing polls it: the shadow flip needs one
-  reviewed PR carrying the firsthand feed/robots/body
-  evidence, `terms_status` verified only on that record,
-  tick-phase cadence set at the flip (q30 floor pinned
-  now), and Ben's storage acceptance before any write
-  dispatch may include BBC records. AP News **not
+  unverified firsthand (Pipeline's permitted browser route
+  again returned `destination_unavailable` for the feed
+  Jan 1, 2027 -- non-evidence about the BBC); search-index
+  mirrors report BBC `robots.txt`/terms barring
+  scraping/systematic extraction, AI/RAG/agentic use,
+  summaries, and business use without permission, and Ben's
+  ruling is the recorded reading for this paper project,
+  not a claim the terms say so. Ben's Jan 1 enable ruling
+  supersedes the probe-first bound this paragraph used to
+  state: it polls q30 tick-phase offset 0 with
+  `storage_accepted` true, the first ticks must verify
+  feed/body firsthand in #pipeline, and bot-wall/robots
+  evidence turns it back off. Article bodies route through
+  the scraper's live per-origin robots check; the feed
+  host's robots are not checked at ingest for any outlet. AP News **not
   registered Dec 30, 2026** (QA verdict retry, Primary
   assignment #pipeline ts 1798632491.535919). AP: no working
   official feed -- `apnews.com/robots.txt` (read
@@ -619,10 +638,11 @@ to dormant.
   length-floored at 1000 extracted chars, `FEED_BODY_MIN_CHARS`
   in `rss.py`, closing Data's #380 nit — table cells also
   extract separated, `td`/`th` are block tags; the same floor
-  covers Zero Hedge and, since Dec 30, 2026, the Business
-  Insider Atom stamp, and each tick report counts
+  covers Zero Hedge, since Dec 30, 2026 the Business
+  Insider Atom stamp, and since Jan 1, 2027 TheStreet's
+  `content:encoded` stamp, and each tick report counts
   `feed_body_stamped`/`feed_body_unstamped` over parsed
-  records for those three families so the shadow unstamped
+  records for those four families so the shadow unstamped
   rate is measured), stamped
   `body_source=benzinga-rss-full-text`, and triage materializes a
   `bodies/` entry from the record
@@ -792,8 +812,8 @@ to dormant.
   flip sequence as code implements it — `PIPELINE_WRITES_ENABLED`
   / `CURATION_WRITES_ENABLED` set to exactly `true`, manual
   `mode=write` dispatch order (ingest first, verify, then
-  curation), accepted-thirteen vs excluded-none (BBC disabled
-  pending probe) under the
+  curation), accepted-fourteen vs excluded-none (BBC enabled
+  Jan 1, 2027, first ticks verifying) under the
   `storage_accepted` guard with the lists test-pinned to the
   registry so they cannot drift, first-write report/manifest
   verification, kill-switch/rollback (delete variables first;

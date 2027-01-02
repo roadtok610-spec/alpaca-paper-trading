@@ -1656,6 +1656,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 (record.get("source"), body_source) in (
                     ("benzinga", "benzinga-rss-full-text"),
                     ("zero-hedge", "zero-hedge-rss-full-text"),
+                    ("thestreet", "thestreet-rss-full-text"),
                     ("business-insider",
                      "business-insider-atom-full-text"),
                     ("alpaca-news", "alpaca-include-content"))

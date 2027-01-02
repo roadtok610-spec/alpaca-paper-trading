@@ -81,7 +81,8 @@ class AlpacaNewsRegistryTestCase(unittest.TestCase):
                           "oilprice-main",
                           "thestreet-full",
                           "zero-hedge-feed",
-                          "cnbc-top-news"])
+                          "cnbc-top-news",
+                          "bbc-business"])
 
     def test_feed_url(self):
         self.assertEqual(

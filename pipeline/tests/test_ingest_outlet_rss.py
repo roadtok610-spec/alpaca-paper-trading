@@ -23,10 +23,15 @@ cnbc-finance is a slow curated section feed, Top News churns,
 Business News is slow curated too and stays unregistered;
 storage not covered by Ben's Dec 29 ruling, shadow-only).
 BBC Business registered DISABLED Dec 30, 2026 (Ben option (a)
-terms ruling via Primary; the firsthand feed/body probe is
-still owed -- both QA's and Pipeline's permitted probe routes
-refused BBC URLs, non-evidence about the BBC -- so nothing
-polls it until the flip PR lands that evidence). Nothing polls
+terms ruling via Primary; both QA's and Pipeline's permitted
+probe routes refused BBC URLs, non-evidence about the BBC),
+then ENABLED Jan 1, 2027 on Ben's direct ruling via Primary
+(#pipeline ts 1798842655.379009): flip enabled +
+storage_accepted, first ticks are the feed/body verification,
+disable again on bot-wall/robots evidence. terms_status
+"verified" records Ben's paper/non-commercial reading (the
+Business Insider pattern), NOT a firsthand feed/robots/body
+probe, which remains UNVERIFIED until those ticks. Nothing polls
 the disabled outlets: enabling requires terms/host-tolerance verification recorded as
 terms_status="verified" (protocol step 2), enforced in registry
 validation, plus Ben's enablement go-ahead. Fixture is synthetic,
@@ -140,7 +145,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                                     "oilprice-main",
                                     "thestreet-full",
                                     "zero-hedge-feed",
-                                    "cnbc-top-news")
+                                    "cnbc-top-news",
+                                    "bbc-business")
             self.assertEqual(source["enabled"], live, source["id"])
             if live and source["id"] == \
                     "federal-reserve-press-releases":
@@ -190,7 +196,8 @@ class OutletRegistryTestCase(unittest.TestCase):
                           "oilprice-main",
                           "thestreet-full",
                           "zero-hedge-feed",
-                          "cnbc-top-news"])
+                          "cnbc-top-news",
+                          "bbc-business"])
 
     def test_nasdaq_removed_registered_disabled(self):
         # Ben ruling Dec 29, 2026 via Primary (#pipeline
@@ -233,27 +240,34 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertIn("STORAGE NOT COVERED", top["notes"])
         self.assertIn("1798581128.078689", top["notes"])
 
-    def test_bbc_business_registered_disabled_pending_probe(self):
-        # Ben option (a) via Primary (#pipeline
-        # ts 1798644500.087259): paper/non-commercial reading
-        # covers BBC like Business Insider, shadow-first once
-        # a permitted route verifies feed/body firsthand.
-        # Neither QA's nor Pipeline's probe route could load
-        # a BBC URL (non-evidence about the BBC), so this
-        # slice registers it DISABLED with the probe still
-        # owed; enabling without terms verification is
-        # rejected per-outlet below, q30 floor pinned in
-        # registry validation.
+    def test_bbc_business_enabled_ben_ruling_first_ticks_probe(self):
+        # Registered DISABLED Dec 30, 2026 (Ben option (a) via
+        # Primary, #pipeline ts 1798644500.087259; neither
+        # QA's nor Pipeline's probe route could load a BBC
+        # URL, non-evidence about the BBC). ENABLED Jan 1,
+        # 2027 on Ben's direct ruling via Primary (#pipeline
+        # ts 1798842655.379009): enabled + storage_accepted,
+        # q30 tick-phase offset 0 (balances the offset-0 /
+        # offset-15 outlet split 4/4), first ticks are the
+        # feed/body verification, disable again on
+        # bot-wall/robots evidence. terms_status "verified"
+        # records Ben's paper/non-commercial reading (the
+        # Business Insider pattern), not a firsthand probe:
+        # the notes must keep saying UNVERIFIED until the
+        # first ticks land, so nobody reads the flip as
+        # probe evidence it does not have.
         by_id = {s["id"]: s for s in self.outlets}
         bbc = by_id["bbc-business"]
-        self.assertFalse(bbc["enabled"])
-        self.assertEqual(bbc["terms_status"],
-                         "pending-verification")
+        self.assertTrue(bbc["enabled"])
+        self.assertTrue(bbc["storage_accepted"])
+        self.assertEqual(bbc["terms_status"], "verified")
         self.assertEqual(bbc["poll_interval_minutes"], 30)
-        self.assertNotIn("cadence_mode", bbc)
+        self.assertEqual(bbc["cadence_mode"], "tick-phase")
+        self.assertEqual(bbc["phase_offset_minutes"], 0)
         self.assertIn("1798644500.087259", bbc["notes"])
+        self.assertIn("1798842655.379009", bbc["notes"])
         self.assertIn("UNVERIFIED", bbc["notes"])
-        self.assertNotIn(
+        self.assertIn(
             "bbc-business",
             [s["id"] for s in enabled_sources(self.registry)])
 
@@ -794,7 +808,8 @@ class BusinessInsiderAtomParseTestCase(unittest.TestCase):
         # BI dispatch above pins the Atom family).
         self.assertEqual(
             FEED_BODY_FAMILIES,
-            ("benzinga", "zero-hedge", "business-insider"))
+            ("benzinga", "zero-hedge", "thestreet",
+             "business-insider"))
         long_text = "Full article text. " * 80
         feed = (
             b'<?xml version="1.0" encoding="UTF-8"?>'
@@ -996,11 +1011,17 @@ class OilPriceParseTestCase(unittest.TestCase):
             "oilprice")
 
 
-# Synthetic RSS in the live-probed TheStreet shape (Dec 30, 2026:
-# item title/link/guid isPermaLink=false UUID, ~40-160 char
-# one-sentence description, pubDate RFC 822 GMT, dc:creator and
-# category present, content:encoded HTML present but neither
-# parsed nor stored; content invented, never captured).
+# Synthetic RSS in the live-probed TheStreet shape (Dec 30, 2026,
+# re-read Jan 1, 2027: item title/link/guid isPermaLink=false
+# UUID, ~40-160 char one-sentence description, pubDate RFC 822
+# GMT, dc:creator and category present, content:encoded CDATA
+# HTML carrying the full article; content invented, never
+# captured). First item's encoded body clears
+# FEED_BODY_MIN_CHARS extracted; second item's is teaser-length.
+_THESTREET_ENCODED = (
+    "<p>Invented full body sentence for the feed-body test, "
+    "with enough detail to read as an article paragraph.</p>"
+    * 20).encode()
 THESTREET_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"
  xmlns:content="http://purl.org/rss/1.0/modules/content/"
@@ -1016,7 +1037,7 @@ THESTREET_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
       <pubDate>Wed, 30 Dec 2026 06:00:00 GMT</pubDate>
       <dc:creator>Invented Author</dc:creator>
       <category>Stocks</category>
-      <content:encoded><![CDATA[<p>Invented body paragraph that must not be stored.</p>]]></content:encoded>
+      <content:encoded><![CDATA[""" + _THESTREET_ENCODED + b"""]]></content:encoded>
     </item>
     <item>
       <title>Retail deal roundup</title>
@@ -1026,6 +1047,7 @@ THESTREET_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
       <pubDate>Wed, 30 Dec 2026 05:00:00 GMT</pubDate>
       <dc:creator>Invented Author</dc:creator>
       <category>Retail</category>
+      <content:encoded><![CDATA[<p>Invented teaser only.</p>]]></content:encoded>
     </item>
     <item>
       <title>No link item</title>
@@ -1036,7 +1058,7 @@ THESTREET_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 class TheStreetParseTestCase(unittest.TestCase):
-    def test_probed_shape_parses_no_body_claim(self):
+    def test_encoded_body_stamps_summary_does_not(self):
         result = parse_rss(THESTREET_RSS, "thestreet")
         self.assertEqual(len(result.records), 2)
         first, second = result.records
@@ -1046,20 +1068,61 @@ class TheStreetParseTestCase(unittest.TestCase):
             "11111111-2222-4333-8444-555555555555")
         self.assertEqual(first.pub_date_raw,
                          "Wed, 30 Dec 2026 06:00:00 GMT")
-        # Description is a one-sentence summary and
-        # content:encoded is neither parsed nor stored:
-        # nothing is stamped, triage scrapes the article
-        # like any other outlet, and the encoded body text
-        # never enters the record.
-        self.assertTrue(first.description.startswith(
-            "Invented one-sentence"))
-        self.assertNotIn("must not be stored",
+        # Jan 1, 2027 urgent slice: content:encoded is the
+        # body, extracted to text and stamped so triage
+        # materializes it instead of scraping thestreet.com
+        # (DataDome 403 from Actions IPs). The one-sentence
+        # description is replaced, not kept as the snippet.
+        self.assertEqual(first.body_source,
+                         "thestreet-rss-full-text")
+        self.assertIn("Invented full body sentence",
+                      first.description)
+        self.assertNotIn("one-sentence summary",
                          first.description)
-        self.assertEqual(first.body_source, "")
+        self.assertNotIn("<p>", first.description)
+        self.assertGreaterEqual(len(first.description),
+                                FEED_BODY_MIN_CHARS)
+        # Teaser-length encoded content stamps nothing and
+        # the summary stays the snippet: no body claim on
+        # presence alone (same floor as Benzinga).
+        self.assertEqual(second.body_source, "")
+        self.assertEqual(second.description,
+                         "Invented deals summary.")
         self.assertEqual(first.source_name, "")
         self.assertEqual(len(result.failures), 1)
         self.assertEqual(result.failures[0]["field"], "link")
         self.assertTrue(result.failures[0]["terminal"])
+
+    def test_encoded_body_floor_boundary(self):
+        # Exactly FEED_BODY_MIN_CHARS extracted stamps, one
+        # char under does not and keeps the summary.
+        def feed(encoded):
+            return (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<rss version="2.0" xmlns:content='
+                b'"http://purl.org/rss/1.0/modules/content/">'
+                b"<channel><title>F</title><item><title>T</title>"
+                b"<link>https://www.thestreet.com/x</link>"
+                b"<description>Summary.</description>"
+                b"<content:encoded><![CDATA[<p>"
+                + encoded.encode()
+                + b"</p>]]></content:encoded>"
+                b"</item></channel></rss>")
+        at_floor = parse_rss(
+            feed("x" * FEED_BODY_MIN_CHARS),
+            "thestreet").records[0]
+        self.assertEqual(at_floor.body_source,
+                         "thestreet-rss-full-text")
+        under = parse_rss(
+            feed("x" * (FEED_BODY_MIN_CHARS - 1)),
+            "thestreet").records[0]
+        self.assertEqual(under.body_source, "")
+        self.assertEqual(under.description, "Summary.")
+        # Another family never stamps from encoded content.
+        other = parse_rss(THESTREET_RSS, "cnbc").records[0]
+        self.assertEqual(other.body_source, "")
+        self.assertTrue(other.description.startswith(
+            "Invented one-sentence"))
 
     def test_run_dispatches_thestreet_dry_run(self):
         registry = copy.deepcopy(load_registry())
@@ -1082,6 +1145,13 @@ class TheStreetParseTestCase(unittest.TestCase):
         self.assertEqual(
             report["manifest"]["sources"][0]["family"],
             "thestreet")
+        # Feed-body counter covers thestreet now that it is
+        # in FEED_BODY_FAMILIES: one stamped encoded body,
+        # one unstamped teaser, over parsed records.
+        self.assertEqual(
+            report["sources"][0]["feed_body_stamped"], 1)
+        self.assertEqual(
+            report["sources"][0]["feed_body_unstamped"], 1)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ ENABLED_ACCEPTED = [
     "business-insider-all", "finnhub-general",
     "federal-reserve-press-releases", "oilprice-main",
     "thestreet-full", "zero-hedge-feed", "cnbc-top-news",
+    "bbc-business",
 ]
 ENABLED_NOT_ACCEPTED = []
 

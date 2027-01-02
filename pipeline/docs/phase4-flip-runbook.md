@@ -70,7 +70,7 @@ if they ever disagree with `pipeline/ingest/registry.json`,
 the registry is what code does and this runbook is stale —
 stop and fix the runbook before flipping.
 
-Enabled and storage-accepted — these thirteen are what a write
+Enabled and storage-accepted — these fourteen are what a write
 dispatch stores (subject to cadence/throttle per tick):
 
 <!-- flip-runbook:accepted-enabled -->
@@ -87,6 +87,7 @@ dispatch stores (subject to cadence/throttle per tick):
 - `thestreet-full`
 - `zero-hedge-feed`
 - `cnbc-top-news`
+- `bbc-business`
 <!-- /flip-runbook:accepted-enabled -->
 
 Enabled but NOT storage-accepted — none: every enabled
@@ -95,11 +96,12 @@ five Dec 30, 2026 acceptances (Federal Reserve, OilPrice,
 TheStreet, Zero Hedge, CNBC Top News; Ben's ruling relayed
 by Primary, #pipeline ts 1798683984.543869, Fed confirmed
 as the fifth by Ben's clarification relayed #pipeline ts
-1798688393.786869) flipped in one reviewed change. BBC is
-not in either list: `bbc-business` stays disabled pending
-its firsthand probe, and enabling it (with Ben's explicit
-storage acceptance) is a reviewed registry change before
-any dispatch that would include it:
+1798688393.786869) flipped in one reviewed change. BBC
+joined Jan 1, 2027 on Ben's direct enable ruling via
+Primary (#pipeline ts 1798842655.379009, enabled +
+storage_accepted; first ticks are its feed/body
+verification, disable again on bot-wall/robots evidence),
+so it is in the accepted list above:
 
 <!-- flip-runbook:excluded-enabled -->
 
@@ -297,10 +299,11 @@ writes nothing by itself.
 - The writes flip (either surface, manual or recurring) is
   Ben's explicit call, notify-and-wait. This document is
   the sequence he would be ruling on, not a ruling.
-- BBC probe/storage acceptance and captured fixtures stay
-  Ben-gated (Fed storage acceptance is ruled, §2);
-  accepting a source is a reviewed registry change before
-  any dispatch includes it.
+- BBC storage acceptance is ruled (Ben Jan 1, 2027, §2);
+  its firsthand feed/body verification rides the first
+  live ticks and a bot-wall/robots finding disables it
+  again. Accepting any further source is a reviewed
+  registry change before any dispatch includes it.
 - The Dec 27 pair (§7), backfill, and deletion each keep
   needing their own Ben-authorized window.
 - No real money, no account actions or key creation, no

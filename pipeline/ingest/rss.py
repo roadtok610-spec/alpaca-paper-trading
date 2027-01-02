@@ -35,15 +35,23 @@ FEED_BODY_MIN_CHARS = 1000
 # shared set the stamp paths below and run.py's shadow
 # unstamped-rate counter both key on, so a family rename or
 # a fourth feed-body family cannot silently drop the counter
-# (or stamp a family the counter never counts). The RSS pair
-# stamps from the description; the remaining feed-body
-# families stamp from Atom <content> in parse_outlet_atom.
-# The Atom set is derived from the shared tuple, never named
-# again at the stamp site (Data nit on #392, Dec 30, 2026):
-# renaming the Atom family in FEED_BODY_FAMILIES, or adding
-# a fourth feed-body family outside the RSS pair, moves the
-# stamp and the counter together.
-FEED_BODY_RSS_FAMILIES = ("benzinga", "zero-hedge")
+# (or stamp a family the counter never counts). Benzinga and
+# Zero Hedge stamp from the RSS description; TheStreet stamps
+# from RSS <content:encoded> (its description is only a
+# one-sentence summary, Jan 1, 2027 urgent slice: every
+# article-page fetch from Actions IPs dies on a DataDome 403,
+# while the feed itself carries the full text); the remaining
+# feed-body families stamp from Atom <content> in
+# parse_outlet_atom. The Atom set is derived from the shared
+# tuple, never named again at the stamp site (Data nit on
+# #392, Dec 30, 2026): renaming the Atom family in
+# FEED_BODY_FAMILIES, or adding a fourth feed-body family
+# outside the RSS set, moves the stamp and the counter
+# together.
+FEED_BODY_RSS_DESCRIPTION_FAMILIES = ("benzinga", "zero-hedge")
+FEED_BODY_RSS_ENCODED_FAMILIES = ("thestreet",)
+FEED_BODY_RSS_FAMILIES = (FEED_BODY_RSS_DESCRIPTION_FAMILIES
+                          + FEED_BODY_RSS_ENCODED_FAMILIES)
 FEED_BODY_FAMILIES = FEED_BODY_RSS_FAMILIES + ("business-insider",)
 FEED_BODY_ATOM_FAMILIES = tuple(
     family for family in FEED_BODY_FAMILIES
@@ -189,12 +197,33 @@ def parse_rss(feed_bytes, source_id):
         # the record snippet but stamps nothing, so triage
         # fetches the publisher instead of materializing a
         # teaser as the body.
-        if source_id in FEED_BODY_RSS_FAMILIES:
+        # TheStreet (Ben urgent Jan 1, 2027 via Primary
+        # #pipeline ts 1798840607.388029): the description is
+        # only a ~40-160 char summary, but <content:encoded>
+        # carries the full article HTML (live feed re-read
+        # Jan 1, 2027: full multi-paragraph bodies in-feed,
+        # incl. the Salty Donut item cycle 40 lost to a
+        # DataDome 403 on the article page). Extract it to
+        # text and, above the same length floor, make it the
+        # record description stamped thestreet-rss-full-text
+        # so triage materializes it instead of scraping
+        # thestreet.com. Below the floor (missing, teaser- or
+        # markup-only encoded content) the summary stays the
+        # snippet and nothing stamps: the unstamped counter
+        # in run.py names the rate, and the survivor falls
+        # back to the counted publisher fetch rather than
+        # materializing a teaser as the body.
+        body_source = ""
+        if source_id in FEED_BODY_RSS_DESCRIPTION_FAMILIES:
             description = html_to_text(description)
-        body_source = ("%s-rss-full-text" % source_id
-                       if source_id in FEED_BODY_RSS_FAMILIES
-                       and len(description.strip())
-                       >= FEED_BODY_MIN_CHARS else "")
+            if len(description.strip()) >= FEED_BODY_MIN_CHARS:
+                body_source = "%s-rss-full-text" % source_id
+        elif source_id in FEED_BODY_RSS_ENCODED_FAMILIES:
+            encoded_text = html_to_text(
+                _child_text(item, "encoded"))
+            if len(encoded_text.strip()) >= FEED_BODY_MIN_CHARS:
+                description = encoded_text
+                body_source = "%s-rss-full-text" % source_id
         result.records.append(RawObservation(
             source_native_id=guid or link,
             title=title,
