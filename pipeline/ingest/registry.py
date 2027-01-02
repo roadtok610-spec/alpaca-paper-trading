@@ -295,22 +295,24 @@ def validate_registry(data):
                     raise RegistryError(
                         "yahoo source %r tab must be one of %r"
                         % (entry["id"], YAHOO_TABS))
-                tickers = entry.get("tickers") or []
-                if not isinstance(tickers, list) or \
-                        len(tickers) > YAHOO_MAX_TICKERS or \
-                        any(not isinstance(t, str) or not t.strip()
-                            or any(c.isspace() for c in t)
-                            for t in tickers):
+                # Dynamic watchlist (Ben Jan 2, 2027): Primary
+                # controls tickers via yahoo-watchlist.yml
+                # dispatch editing config/yahoo-watchlist.json
+                # in R2. No static symbol pinning; cap 10 is
+                # enforced in yahoo_watchlist validation and
+                # at ingest read.
+                if "tickers" in entry:
                     raise RegistryError(
-                        "yahoo source %r tickers must be a list "
-                        "of at most %d symbols (smoke cap)"
-                        % (entry["id"], YAHOO_MAX_TICKERS))
-                if entry["enabled"] and not tickers:
-                    raise RegistryError(
-                        "enabled yahoo source %r needs a pinned "
-                        "ticker scope (holdings + recent brief "
-                        "tickers); no general feed exists"
+                        "yahoo source %r must not pin static "
+                        "tickers; use dynamic watchlist"
                         % entry["id"])
+                if entry.get("watchlist_key") != \
+                        "config/yahoo-watchlist.json":
+                    raise RegistryError(
+                        "yahoo source %r watchlist_key must be "
+                        "config/yahoo-watchlist.json, got %r"
+                        % (entry["id"],
+                           entry.get("watchlist_key")))
                 if entry["poll_interval_minutes"] < 60:
                     raise RegistryError(
                         "yahoo source %r poll_interval_minutes "
