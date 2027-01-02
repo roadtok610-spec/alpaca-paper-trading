@@ -98,9 +98,8 @@ EXPECTED = {
         "business-insider", "feeds.businessinsider.com",
         "https://feeds.businessinsider.com/custom/all"),
     "yahoo-finance-headline": (
-        "yahoo-finance", "feeds.finance.yahoo.com",
-        "https://feeds.finance.yahoo.com/rss/2.0/headline"
-        "?s=%5EGSPC&region=US&lang=en-US"),
+        "yahoo-finance", "nexus-finance-prod.media.yahoo.com",
+        "https://nexus-finance-prod.media.yahoo.com/"),
     "federal-reserve-press-releases": (
         "federal-reserve", "www.federalreserve.gov",
         "https://www.federalreserve.gov/feeds/press_all.xml"),
@@ -160,11 +159,13 @@ class OutletRegistryTestCase(unittest.TestCase):
                 self.assertEqual(source["cadence_mode"],
                                  "tick-phase")
             self.assertEqual(source["family"], family)
-            # Business Insider's feed is Atom; every other
-            # outlet is RSS 2.0. Kind is pinned per family.
+            # Business Insider Atom, Yahoo nexus GraphQL
+            # (Jan 2, 2027 wiring, disabled); other outlets RSS.
             self.assertEqual(
                 source["kind"],
                 "atom" if source["id"] == "business-insider-all"
+                else "yahoo-nexus-graphql"
+                if source["id"] == "yahoo-finance-headline"
                 else "rss")
             self.assertEqual(source["host"], host)
             self.assertEqual(source["feed_url"], url)
@@ -290,7 +291,7 @@ class OutletRegistryTestCase(unittest.TestCase):
         # a guessed/dead URL from being added silently. Yahoo
         # registered DISABLED Dec 29, 2026 on the recheck
         # record: enabling it without terms verification is
-        # rejected per-outlet above, and its q30 floor is
+        # rejected per-outlet above, and its hourly floor is
         # pinned in registry validation.
         ids = [s["id"] for s in self.registry["sources"]]
         families = [s["family"] for s in self.registry["sources"]]
@@ -302,7 +303,7 @@ class OutletRegistryTestCase(unittest.TestCase):
         self.assertFalse(yahoo[0]["enabled"])
         self.assertEqual(yahoo[0]["terms_status"],
                          "pending-verification")
-        self.assertEqual(yahoo[0]["poll_interval_minutes"], 30)
+        self.assertEqual(yahoo[0]["poll_interval_minutes"], 60)
 
     def test_enabling_with_terms_verified_passes(self):
         ok = copy.deepcopy(self.registry)
