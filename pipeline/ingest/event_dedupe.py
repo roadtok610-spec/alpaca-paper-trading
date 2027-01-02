@@ -117,14 +117,21 @@ def _text(value):
     return value if isinstance(value, str) else ""
 
 
+def _provenance(record):
+    # Prior records come from unvalidated normalized batches;
+    # a non-dict provenance degrades to empty, never crashes
+    # the derive (Data BLOCK @d9b9f88).
+    provenance = record.get("provenance")
+    return provenance if isinstance(provenance, dict) else {}
+
+
 def _tokens(text):
     return _TOKEN_RE.findall(_text(text).lower())
 
 
 def _title_tokens(record):
     title = _text(record.get("title"))
-    outlet = _text((record.get("provenance") or {})
-                   .get("outlet_name"))
+    outlet = _text(_provenance(record).get("outlet_name"))
     if outlet and title.lower().endswith(
             " - " + outlet.lower()):
         title = title[:-(len(outlet) + 3)]
@@ -151,6 +158,10 @@ def _is_rare_numeric(token):
         return True
     if len(token) < 2:
         return False
+    # Leading-zero plain integers (01, 001) are date or
+    # pagination components, not event identity.
+    if token.isdigit() and token.startswith("0"):
+        return False
     # Bare years are calendar, not event identity.
     if len(token) == 4 and token.isdigit() \
             and 1900 <= int(token) <= 2099:
@@ -162,9 +173,46 @@ def _numeric_tokens(tokens):
     return {t for t in tokens if _is_rare_numeric(t)}
 
 
+# Date components in a URL path are calendar, not event
+# identity (Data BLOCK @d9b9f88): /2027/01/02/, 2027-01-02,
+# 01-02-2027 and compact 20270102 shapes are stripped before
+# slug numerics are read, so same-company dated URLs cannot
+# fire company_numeric on a shared month/day.
+_SLUG_DATE_RES = (
+    re.compile(r"/(?:19|20)\d\d/(?:0?[1-9]|1[0-2])"
+               r"(?:/(?:0?[1-9]|[12]\d|3[01]))?(?=/|$)"),
+    re.compile(r"(?<![0-9])(?:19|20)\d\d-(?:0?[1-9]|1[0-2])"
+               r"-(?:0?[1-9]|[12]\d|3[01])(?![0-9])"),
+    re.compile(r"(?<![0-9])(?:0?[1-9]|1[0-2])"
+               r"-(?:0?[1-9]|[12]\d|3[01])-(?:19|20)\d\d"
+               r"(?![0-9])"),
+    re.compile(r"(?<![0-9])(?:19|20)\d\d(?:0[1-9]|1[0-2])"
+               r"(?:0[1-9]|[12]\d|3[01])(?![0-9])"),
+)
+_MAGNITUDE_WORDS = frozenset({
+    "thousand", "million", "billion", "trillion"})
+
+
 def _slug_numeric_tokens(record):
     slug = _slug_text(record)
-    numerics = _numeric_tokens(_tokens(slug))
+    for pattern in _SLUG_DATE_RES:
+        slug = pattern.sub("/", slug)
+    tokens = _tokens(slug)
+    numerics = set()
+    for index, token in enumerate(tokens):
+        if not _is_rare_numeric(token):
+            continue
+        # Plain slug integers need a floor: two-digit path
+        # integers are dates, pages and part numbers far more
+        # often than event figures. A two-digit figure next
+        # to a magnitude word (45-million) is an event figure
+        # and stays; decimals (548.5) stay at any size.
+        if token.isdigit() and len(token) < 3:
+            following = tokens[index + 1] \
+                if index + 1 < len(tokens) else ""
+            if following not in _MAGNITUDE_WORDS:
+                continue
+        numerics.add(token)
     # Slug decimals are hyphenated: 548-5-million is $548.5M in
     # the headline. Reconstruct the decimal form so it can match
     # the title form; the plain parts stay available too.
@@ -187,8 +235,7 @@ def _ticker_tokens(record):
 
 
 def _outlet_tokens(record):
-    outlet = _text((record.get("provenance") or {})
-                   .get("outlet_name"))
+    outlet = _text(_provenance(record).get("outlet_name"))
     return {t for t in _tokens(outlet)
             if t not in STOPWORDS and len(t) >= 3}
 
@@ -410,20 +457,45 @@ def _pair_candidates(current, prior):
                 matched.append(_match(
                     token, other_search[token], "outlet_name"))
         cik = _edgar_cik(edgar)
-        if cik and cik in _tokens(
-                _text(other.get("title")) + " "
-                + _slug_text(other)):
-            if edgar_is_current:
-                matched.append(_match(cik, "cik", "title"))
+        if cik:
+            # Label the side the CIK actually appears on, so
+            # the log reconstructs the match (Data nit).
+            if cik in _tokens(_text(other.get("title"))):
+                cik_field = "title"
+            elif cik in _tokens(_slug_text(other)):
+                cik_field = "url_slug"
             else:
-                matched.append(_match(cik, "title", "cik"))
+                cik_field = None
+            if cik_field is not None:
+                if edgar_is_current:
+                    matched.append(
+                        _match(cik, "cik", cik_field))
+                else:
+                    matched.append(
+                        _match(cik, cik_field, "cik"))
         if matched:
-            hits["edgar_filer_name"] = {
-                "matched_tokens": matched,
-                "tags": _short_common_tag(matched),
-                "corroboration": [],
-            }
-        break
+            # Both records EDGAR: check both directions and
+            # merge, never break after the first side.
+            existing = hits.get("edgar_filer_name")
+            if existing is None:
+                hits["edgar_filer_name"] = {
+                    "matched_tokens": matched,
+                    "tags": _short_common_tag(matched),
+                    "corroboration": [],
+                }
+            else:
+                seen = {(m["token"], m["current_field"],
+                         m["prior_field"])
+                        for m in existing["matched_tokens"]}
+                for match in matched:
+                    key = (match["token"],
+                           match["current_field"],
+                           match["prior_field"])
+                    if key not in seen:
+                        existing["matched_tokens"].append(match)
+                        seen.add(key)
+                existing["tags"] = _short_common_tag(
+                    existing["matched_tokens"])
     return hits, round(jaccard, 4)
 
 

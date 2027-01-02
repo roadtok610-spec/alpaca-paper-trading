@@ -522,7 +522,6 @@ def _load_run(store, run_id, caps):
 AUDIT_SAMPLE_SPEC_SIZE = 5
 
 
-
 def _load_prior_accepts(store, caps, *, date_str, run_id):
     """Prior-cycle accepts for event-dedupe stage 1.
 
@@ -543,12 +542,21 @@ def _load_prior_accepts(store, caps, *, date_str, run_id):
     for offset in (0, 1, 2):
         partition = (base - timedelta(days=offset)).isoformat()
         state = {"date": partition, "status": "absent",
-                 "brief_count": 0, "run_gaps": []}
+                 "briefs_loaded_count": 0, "run_gaps": []}
         states.append(state)
         caps.reserve(class_b=1)
         try:
             body = store.get_object(index_key(partition))
         except StoreObjectAbsent:
+            continue
+        except R2StoreError:
+            # Transient store read failure on a prior date is
+            # an unreadable comparison set, not a triage
+            # failure: named gap, never a silent smaller set
+            # (Data BLOCK @d9b9f88). Cap refusals above still
+            # propagate fail-closed.
+            state["status"] = "unreadable_gap"
+            state["run_gaps"].append("index_unreadable")
             continue
         try:
             index = parse_index(body, expected_date=partition)
@@ -568,8 +576,16 @@ def _load_prior_accepts(store, caps, *, date_str, run_id):
             try:
                 manifest = _get_json(
                     store, run["manifest_key"], caps)
+                if not isinstance(manifest, dict) or not \
+                        isinstance(manifest.get("objects"),
+                                   list):
+                    raise TriageActionsError(
+                        "manifest_malformed",
+                        "prior manifest %r is not a dict with "
+                        "an objects list"
+                        % (run["manifest_key"],))
                 records = []
-                for obj in manifest.get("objects") or []:
+                for obj in manifest["objects"]:
                     if not isinstance(obj, dict) \
                             or obj.get("layer") != "normalized":
                         continue
@@ -594,6 +610,10 @@ def _load_prior_accepts(store, caps, *, date_str, run_id):
                 state["run_gaps"].append(
                     "%s:%s" % (run["run_id"], exc.reason))
                 continue
+            except R2StoreError:
+                state["run_gaps"].append(
+                    "%s:store_unreadable" % run["run_id"])
+                continue
             by_id = {r.get("record_id"): r for r in records
                      if isinstance(r, dict)}
             for brief_id in brief_ids:
@@ -608,8 +628,9 @@ def _load_prior_accepts(store, caps, *, date_str, run_id):
                     "run_id": run["run_id"],
                     "date": partition,
                 })
-                state["brief_count"] += 1
+                state["briefs_loaded_count"] += 1
     return accepts, states
+
 
 def audit_sample_size_warning(requested, *, strata_sizes,
                               sampled_counts):

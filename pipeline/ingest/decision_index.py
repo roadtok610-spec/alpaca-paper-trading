@@ -1077,7 +1077,6 @@ def _check_canonical_url_fields(report, *, pool, below):
     return version, [dict(f) for f in flags]
 
 
-
 def _check_event_candidate_fields(report, *, pool, below):
     """Validate v7 event-candidate fields against the buckets.
 
@@ -1124,19 +1123,23 @@ def _check_event_candidate_fields(report, *, pool, below):
             "not a list" % (dates,))
     for entry in dates:
         if not isinstance(entry, dict) or set(entry) != {
-                "date", "status", "brief_count", "run_gaps"}:
+                "date", "status", "briefs_loaded_count",
+                "run_gaps"}:
             raise _corrupt(
                 "comparison_dates entry %r does not carry "
-                "exactly date/status/brief_count/run_gaps"
+                "exactly date/status/briefs_loaded_count/"
+                "run_gaps"
                 % (entry,))
         _check_date(entry["date"], label="comparison date")
         if entry["status"] not in (
-                "read", "absent", "malformed_gap"):
+                "read", "absent", "malformed_gap",
+                "unreadable_gap"):
             raise _corrupt(
                 "comparison date %s status %r is not "
-                "read/absent/malformed_gap"
+                "read/absent/malformed_gap/unreadable_gap"
                 % (entry["date"], entry["status"]))
-        _check_count(entry["brief_count"], "brief_count")
+        _check_count(entry["briefs_loaded_count"],
+                     "briefs_loaded_count")
         if not isinstance(entry["run_gaps"], list) or any(
                 not isinstance(g, str) or not g
                 for g in entry["run_gaps"]):
@@ -1144,6 +1147,17 @@ def _check_event_candidate_fields(report, *, pool, below):
                 "comparison date %s run_gaps %r is not a list "
                 "of named gaps" % (entry["date"],
                                    entry["run_gaps"]))
+    seen_dates = [entry["date"] for entry in dates]
+    if len(set(seen_dates)) != len(seen_dates):
+        raise _corrupt(
+            "comparison_dates %r repeats a date"
+            % (seen_dates,))
+    if sum(entry["briefs_loaded_count"] for entry in dates) \
+            != summary["prior_accept_count"]:
+        raise _corrupt(
+            "comparison_dates briefs_loaded_count does not "
+            "foot to prior_accept_count %r"
+            % (summary["prior_accept_count"],))
     candidates = report["event_candidates"]
     if not isinstance(candidates, list):
         raise _corrupt(
@@ -1152,6 +1166,7 @@ def _check_event_candidate_fields(report, *, pool, below):
     below_index = {r: i for i, r in enumerate(below)}
     counts = {cls: 0 for cls in SIGNAL_CLASSES}
     order_keys = []
+    candidate_keys = set()
     for cand in candidates:
         if not isinstance(cand, dict) \
                 or set(cand) != _EVENT_CANDIDATE_KEYS:
@@ -1180,6 +1195,18 @@ def _check_event_candidate_fields(report, *, pool, below):
                 "event candidate prior_run_id %r is not a "
                 "non-empty string" % (cand["prior_run_id"],))
         _check_date(cand["prior_date"], label="prior_date")
+        if cand["prior_date"] not in seen_dates:
+            raise _corrupt(
+                "event candidate prior_date %r is not one of "
+                "the comparison_dates %r"
+                % (cand["prior_date"], seen_dates))
+        candidate_key = (record_id, cand["prior_record_id"],
+                         signal_class)
+        if candidate_key in candidate_keys:
+            raise _corrupt(
+                "duplicate event candidate %r"
+                % (candidate_key,))
+        candidate_keys.add(candidate_key)
         jaccard = cand["headline_jaccard"]
         if isinstance(jaccard, bool) \
                 or not isinstance(jaccard, (int, float)) \
@@ -1205,7 +1232,8 @@ def _check_event_candidate_fields(report, *, pool, below):
                     "carry token + current/prior fields from %r"
                     % (token, list(MATCH_FIELDS)))
         if not isinstance(cand["tags"], list) or any(
-                t not in CANDIDATE_TAGS for t in cand["tags"]):
+                t not in CANDIDATE_TAGS for t in cand["tags"]) \
+                or len(set(cand["tags"])) != len(cand["tags"]):
             raise _corrupt(
                 "event candidate tags %r are not from %r"
                 % (cand["tags"], list(CANDIDATE_TAGS)))

@@ -283,7 +283,8 @@ class ReportSchemaTestCase(unittest.TestCase):
         candidates, summary = derive_event_candidates(
             {rid(1): current}, [rid(1)], [], [prior(old)])
         summary["comparison_dates"] = [{
-            "date": DATE, "status": "read", "brief_count": 1,
+            "date": DATE, "status": "read",
+            "briefs_loaded_count": 1,
             "run_gaps": []}]
         kwargs = dict(
             run_id=RUN, date_str=DATE,
@@ -465,3 +466,155 @@ class DispatchIntegrationTestCase(unittest.TestCase):
         self.assertEqual(
             report["triage_report"]["schema"],
             "triage-report/v7")
+
+
+class BlockFixTestCase(unittest.TestCase):
+    """Data BLOCK @d9b9f88: named-gap guarantee + slug dates."""
+
+    def derive(self, current, priors):
+        return derive_event_candidates(
+            {current["record_id"]: current},
+            [current["record_id"]], [], priors)
+
+    def test_dated_slug_urls_do_not_fire_company_numeric(self):
+        current = record(
+            rid(1), "RTX announces new chief executive",
+            tickers=["RTX"],
+            canonical_url=(
+                "https://example.com/2027/01/02/"
+                "rtx-announces-new-chief-executive"))
+        old = record(
+            rid(2), "RTX wins unrelated supply deal",
+            tickers=["RTX"],
+            canonical_url=(
+                "https://example.com/2027/01/01/"
+                "rtx-wins-unrelated-supply-deal"),
+            published="2026-12-31T01:01:54Z")
+        candidates, _summary = self.derive(
+            current, [prior(old)])
+        self.assertEqual(candidates, [])
+
+    def test_hyphen_dated_slug_does_not_fire(self):
+        current = record(
+            rid(1), "RTX announces new chief executive",
+            tickers=["RTX"],
+            canonical_url=(
+                "https://example.com/news/"
+                "2027-01-02-rtx-announces-new-chief"))
+        old = record(
+            rid(2), "RTX wins unrelated supply deal",
+            tickers=["RTX"],
+            canonical_url=(
+                "https://example.com/news/"
+                "2027-01-01-rtx-wins-unrelated-deal"),
+            published="2026-12-31T01:01:54Z")
+        candidates, _summary = self.derive(
+            current, [prior(old)])
+        self.assertEqual(candidates, [])
+
+    def test_slug_magnitude_figure_still_fires(self):
+        current = record(
+            rid(1), "RTX lands another defense contract",
+            tickers=["RTX"],
+            canonical_url=(
+                "https://example.com/rtx-lands-45-million-"
+                "defense-contract"))
+        old = record(
+            rid(2), "RTX Wins $45 Million Defense Contract",
+            tickers=["RTX"],
+            canonical_url="https://example.com/rtx-wins",
+            published="2026-12-31T01:01:54Z")
+        candidates, _summary = self.derive(
+            current, [prior(old)])
+        self.assertEqual(
+            [c["signal_class"] for c in candidates],
+            ["company_numeric"])
+
+    def test_non_dict_provenance_does_not_crash_derive(self):
+        current = record(
+            rid(1), "Stellantis announces new chief executive")
+        old = record(
+            rid(2), "6-K - Stellantis N.V. (0001605484) "
+            "(Filer)",
+            source="edgar", outlet_name="Stellantis N.V.",
+            published="2026-12-31T10:00:00Z")
+        old["provenance"] = "not-a-dict"
+        current["provenance"] = ["also", "not"]
+        candidates, _summary = self.derive(
+            current, [prior(old)])
+        self.assertEqual(
+            [c["signal_class"] for c in candidates],
+            ["edgar_filer_name"])
+
+    def _load(self, store):
+        from pipeline.ingest.caps import CapCounter
+        from pipeline.ingest.triage_actions import (
+            _load_prior_accepts)
+        return _load_prior_accepts(
+            store, CapCounter(), date_str=DATE, run_id=RUN)
+
+    def _index_store(self, manifest_body):
+        from pipeline.ingest.decision_index import (
+            build_index, build_run_entry, index_key,
+            serialize_index)
+        from pipeline.ingest.writer import (
+            R2StoreError, StoreObjectAbsent)
+        prior_run = "20261231T063101Z-b77bec37"
+        manifest_key = ("manifests/20261231T063101Z-%s.json"
+                        % prior_run)
+        entry = build_run_entry(
+            run_id=prior_run, manifest_key=manifest_key,
+            entries=[[rid(2), "sha256:" + "0" * 64, "brief"]],
+            already_curated_count=0, date_str=DATE)
+        index = build_index(
+            date_str=DATE,
+            generated_at="2026-12-31T12:00:00Z", runs=[entry])
+        bodies = {index_key(DATE): serialize_index(index)}
+
+        class Store:
+            def get_object(self, key):
+                if key == manifest_key:
+                    if isinstance(manifest_body, Exception):
+                        raise manifest_body
+                    return manifest_body
+                if key in bodies:
+                    return bodies[key]
+                raise StoreObjectAbsent(key)
+
+        return Store(), prior_run
+
+    def test_store_error_on_index_is_named_gap(self):
+        from pipeline.ingest.decision_index import index_key
+        from pipeline.ingest.writer import (
+            R2StoreError, StoreObjectAbsent)
+
+        class Store:
+            def get_object(self, key):
+                if key == index_key(DATE):
+                    raise R2StoreError("transient read failure")
+                raise StoreObjectAbsent(key)
+
+        accepts, states = self._load(Store())
+        self.assertEqual(accepts, [])
+        self.assertEqual(states[0]["status"], "unreadable_gap")
+        self.assertTrue(any(
+            "index_unreadable" in gap
+            for gap in states[0]["run_gaps"]))
+
+    def test_store_error_on_manifest_is_named_gap(self):
+        from pipeline.ingest.writer import R2StoreError
+        store, prior_run = self._index_store(
+            R2StoreError("transient read failure"))
+        accepts, states = self._load(store)
+        self.assertEqual(accepts, [])
+        self.assertTrue(any(
+            gap == "%s:store_unreadable" % prior_run
+            for gap in states[0]["run_gaps"]))
+
+    def test_non_dict_manifest_is_named_gap(self):
+        store, prior_run = self._index_store(b"[1, 2, 3]")
+        accepts, states = self._load(store)
+        self.assertEqual(accepts, [])
+        self.assertTrue(any(
+            gap == "%s:manifest_malformed" % prior_run
+            for gap in states[0]["run_gaps"]))
