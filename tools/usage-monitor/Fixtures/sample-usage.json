@@ -1,0 +1,10 @@
+{
+  "storageBytes": 1250000000,
+  "operations": [
+    { "actionType": "PutObject", "requests": 42000 },
+    { "actionType": "ListObjects", "requests": 3100 },
+    { "actionType": "GetObject", "requests": 98000 },
+    { "actionType": "HeadObject", "requests": 12000 },
+    { "actionType": "DeleteObject", "requests": 5000 }
+  ]
+}
