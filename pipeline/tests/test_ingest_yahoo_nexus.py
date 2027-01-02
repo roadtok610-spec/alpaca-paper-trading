@@ -222,19 +222,48 @@ class YahooRegistryWiringTestCase(unittest.TestCase):
                          "nexus-finance-prod.media.yahoo.com")
         self.assertIn("DISABLED", entry["notes"])
 
-    def test_enabled_requires_tickers_and_verified_terms(self):
+    def test_dynamic_watchlist_registry_shape(self):
         registry = copy.deepcopy(load_registry())
         entry = [s for s in registry["sources"]
                  if s["family"] == "yahoo-finance"][0]
+        self.assertEqual(entry["watchlist_key"],
+                         "config/yahoo-watchlist.json")
+        self.assertNotIn("tickers", entry)
         entry["enabled"] = True
         with self.assertRaises(RegistryError):
-            validate_registry(registry)
-        entry["tickers"] = ["BIIB", "UAL"]
+            validate_registry(registry)  # terms unverified
         entry["terms_status"] = "verified"
         validate_registry(registry)  # flip shape validates
-        entry["tickers"] = ["T%d" % i for i in range(11)]
+        entry["tickers"] = ["BIIB"]
         with self.assertRaises(RegistryError):
-            validate_registry(registry)
+            validate_registry(registry)  # static pin refused
+
+
+class YahooWatchlistTestCase(unittest.TestCase):
+    def test_add_remove_cap_and_audit_fields(self):
+        from pipeline.ingest.yahoo_watchlist import (
+            WatchlistError, apply_change, parse_watchlist,
+            serialize)
+        entries = []
+        for i in range(10):
+            entries = apply_change(
+                entries, add="T%d" % i, actor="primary",
+                reason="watch")
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(entries[0]["added_by"], "primary")
+        with self.assertRaises(WatchlistError):
+            apply_change(entries, add="NEW", actor="p",
+                         reason="r")  # at cap, no remove
+        entries = apply_change(entries, add="NEW",
+                               remove="T0", actor="p",
+                               reason="swap")
+        self.assertIn("NEW",
+                      [e["ticker"] for e in entries])
+        self.assertEqual(
+            parse_watchlist(serialize(entries)), entries)
+        with self.assertRaises(WatchlistError):
+            apply_change(entries, add="bad ticker!",
+                         remove="T1", actor="p", reason="r")
 
 
 if __name__ == "__main__":
