@@ -341,6 +341,10 @@ class YahooBlockFixTestCase(unittest.TestCase):
                      "WATCHLIST_REASON"):
             self.assertIn(name + ": ${{ inputs.", text)
             self.assertIn('"$' + name + '"', run_block)
+        # Raw input echo would let a newline forge log lines;
+        # the CLI logs values %r-escaped instead.
+        self.assertNotIn("reason='$WATCHLIST_REASON'", text)
+        self.assertNotIn("add='$WATCHLIST_ADD'", text)
 
     def test_registry_count_validated_1_to_50(self):
         registry = copy.deepcopy(load_registry())
@@ -353,7 +357,8 @@ class YahooBlockFixTestCase(unittest.TestCase):
         entry["count"] = 50
         validate_registry(registry)
 
-    def _yahoo_only_run(self, bodies, tickers=("AAA", "BBB")):
+    def _yahoo_only_run(self, bodies, tickers=("AAA", "BBB"),
+                        hour=18, deadline_seconds=120):
         from datetime import datetime, timezone
         from pipeline.ingest.fetcher import Transport
         from pipeline.ingest.run import run_ingest
@@ -384,6 +389,11 @@ class YahooBlockFixTestCase(unittest.TestCase):
         store.put_object("config/yahoo-watchlist.json",
                          serialize(entries))
         sleeps = []
+        fake_now = [0.0]
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            fake_now[0] += seconds
 
         class FakeTransport(Transport):
             def __init__(self):
@@ -402,10 +412,12 @@ class YahooBlockFixTestCase(unittest.TestCase):
         report = run_ingest(
             registry=registry, transport=transport,
             store=MockR2(), claim_store=store,
-            now=datetime(2027, 1, 2, 18, 0,
+            now=datetime(2027, 1, 2, hour, 0,
                          tzinfo=timezone.utc),
             run_id="yahoo-block-fix",
-            sleep=sleeps.append)
+            sleep=fake_sleep,
+            monotonic=lambda: fake_now[0],
+            deadline_seconds=deadline_seconds)
         return report, transport, sleeps
 
     def test_parse_shape_break_isolated_not_tick_crash(self):
@@ -432,12 +444,58 @@ class YahooBlockFixTestCase(unittest.TestCase):
         self.assertEqual(transport.posts, 3)
         # rate_limit_per_minute 4 -> 15s interval; first POST
         # never waits, each later POST waits ~the interval
-        # (fake sleep does not advance the monotonic clock).
+        # (fake sleep advances the fake monotonic clock).
         paced = [s for s in sleeps if s > 1]
         self.assertEqual(len(paced), 2)
         for wait in paced:
             self.assertGreater(wait, 14)
             self.assertLessEqual(wait, 15)
+
+    def test_cap10_pacing_truncates_within_runtime_guard(self):
+        # Data/Pipeline BLOCK #431: 9 waits x 15s = ~135s >
+        # 120s guard. Budget gate (remaining minus 30s reserve)
+        # must truncate counted, never trip the guard.
+        ok = (200, {}, envelope([story()]))
+        tickers = tuple("T%02d" % i for i in range(10))
+        report, transport, sleeps = self._yahoo_only_run(
+            [ok], tickers=tickers)
+        source = report["sources"][0]
+        self.assertFalse(source.get("source_failed"))
+        self.assertTrue(source["yahoo_budget_truncated"])
+        fetched = set(source["yahoo_per_ticker"])
+        deferred = source["yahoo_deferred_tickers"]
+        self.assertEqual(transport.posts, len(fetched))
+        self.assertEqual(fetched | set(deferred), set(tickers))
+        self.assertFalse(fetched & set(deferred))
+        # Fetches at 0,15,...,90s; next wait would eat reserve.
+        self.assertEqual(len(fetched), 7)
+        self.assertEqual(len(deferred), 3)
+        self.assertLessEqual(sum(sleeps), 90)
+
+    def test_budget_truncation_rotates_hourly(self):
+        # A truncated tail must not starve: start order rotates
+        # by epoch hour, so the deferred set moves.
+        ok = (200, {}, envelope([story()]))
+        tickers = tuple("T%02d" % i for i in range(10))
+        deferred_by_hour = []
+        for hour in (18, 19):
+            report, _, _ = self._yahoo_only_run(
+                [ok], tickers=tickers, hour=hour)
+            deferred_by_hour.append(set(
+                report["sources"][0]["yahoo_deferred_tickers"]))
+        self.assertNotEqual(deferred_by_hour[0],
+                            deferred_by_hour[1])
+
+    def test_all_deferred_is_counted_failure_not_zero(self):
+        ok = (200, {}, envelope([story()]))
+        report, transport, _ = self._yahoo_only_run(
+            [ok], tickers=("AAA", "BBB"), deadline_seconds=20)
+        self.assertEqual(transport.posts, 0)
+        source = report["sources"][0]
+        self.assertTrue(source.get("source_failed"))
+        self.assertEqual(source["failure_reason"],
+                         "yahoo_budget_deferred")
+        self.assertNotIn("zero_records", source)
 
 
 if __name__ == "__main__":
