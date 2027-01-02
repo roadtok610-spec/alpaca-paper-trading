@@ -1446,7 +1446,16 @@ to dormant.
   from scrape status+key together and fail before PUT on
   inconsistency (status=scraped + stored key + filepath `none`
   is the cycle-40 shape) — the record writer calls it, the
-  deletion parser remains the backstop.
+  deletion parser remains the backstop. The read/write
+  Worker's curated-write allowlist accepts the correction
+  shape on the rejected arm only
+  (`<article_id>.reject[.superseding-<n>].txt`, n>=1;
+  malformed versions and accepted/-folder corrections are
+  refused). Post-merge step: Workers Builds deploys the
+  Worker on merge to main — verify that deploy of the merge
+  commit succeeded before Data writes the cycle-40
+  correction through the Worker; the merge alone does not
+  change the deployed Worker until the build lands.
   `weekend-purge`: snapshot `bodies/` + `bodies-rejected/`,
   delete exactly the
   snapshot, verify by re-listing; scheduling it is a later

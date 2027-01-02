@@ -482,4 +482,37 @@ r = await handle(req("/v1/list?prefix=bodies-rejected/", { headers: auth }), env
 assert.equal(r.status, 200, "bodies-rejected/ listable");
 assert.equal((await r.json()).keys.length, 1);
 
+// Deletion-correction records: superseding reject record is
+// writable single + batch; malformed versions and an
+// accepted/-folder correction are refused and store nothing.
+r = await handle(req(
+  "/v1/curated/2026-12-21/run-1/rejected/b.reject.superseding-1.txt",
+  { method: "PUT", headers: writeAuth, body: "correction" }), env);
+assert.equal(r.status, 201, "superseding correction PUT -> 201");
+assert.ok(store.has(
+  "curated/2026-12-21/run-1/rejected/b.reject.superseding-1.txt"),
+  "correction stored beside original");
+r = await batch([
+  { key: "2026-12-21/run-1/rejected/c.reject.superseding-2.txt",
+    content_type: "text/plain", body: "correction 2" },
+]);
+assert.equal(r.status, 200, "batch superseding correction -> 200");
+batchBody = await r.json();
+assert.deepEqual(batchBody.results.map((x) => x.status), ["created"]);
+for (const bad of ["b.reject.superseding-0.txt",
+                   "b.reject.superseding-x.txt"]) {
+  r = await handle(req(`/v1/curated/2026-12-21/run-1/rejected/${bad}`,
+    { method: "PUT", headers: writeAuth, body: "nope" }), env);
+  assert.equal(r.status, 400, `rejected/${bad} -> 400`);
+  assert.ok(!store.has(`curated/2026-12-21/run-1/rejected/${bad}`),
+    `rejected/${bad} stores nothing`);
+}
+r = await handle(req(
+  "/v1/curated/2026-12-21/run-1/accepted/b.reject.superseding-1.txt",
+  { method: "PUT", headers: writeAuth, body: "nope" }), env);
+assert.equal(r.status, 400, "correction under accepted/ -> 400");
+assert.ok(!store.has(
+  "curated/2026-12-21/run-1/accepted/b.reject.superseding-1.txt"),
+  "accepted/ correction stores nothing");
+
 console.log("test_worker.mjs: all assertions passed");
