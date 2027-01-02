@@ -53,7 +53,17 @@ OUTLET_FAMILIES = ("cnbc", "marketwatch", "benzinga",
 # (probed live Dec 29, 2026). A kind flip would dispatch the
 # wrong parser and fail every tick as a feed parse error, so
 # validation pins it instead of trusting the config edit.
-OUTLET_KINDS = {"business-insider": "atom"}
+OUTLET_KINDS = {"business-insider": "atom",
+                # Yahoo nexus GraphQL wiring (Jan 2, 2027):
+                # per-ticker FinanceTickerListNews POST, not RSS.
+                # Registered DISABLED; flip only after parser PR
+                # merges + clean Actions-IP smoke (Primary pins).
+                "yahoo-finance": "yahoo-nexus-graphql"}
+YAHOO_NEXUS_HOST = "nexus-finance-prod.media.yahoo.com"
+YAHOO_TABS = ("news", "all", "pressReleases")
+# Primary smoke cap: holdings + last-5-day brief tickers,
+# at most 10 requests/tick hourly.
+YAHOO_MAX_TICKERS = 10
 
 RECONCILIATION_CLASSES = (
     "deterministic",
@@ -275,6 +285,39 @@ def validate_registry(data):
                 raise RegistryError(
                     "outlet source %r kind must be %r, got %r"
                     % (entry["id"], expected_kind, entry["kind"]))
+            if entry["family"] == "yahoo-finance":
+                if entry["host"] != YAHOO_NEXUS_HOST:
+                    raise RegistryError(
+                        "yahoo source %r host must be %s, got %r"
+                        % (entry["id"], YAHOO_NEXUS_HOST,
+                           entry["host"]))
+                if entry.get("tab", "news") not in YAHOO_TABS:
+                    raise RegistryError(
+                        "yahoo source %r tab must be one of %r"
+                        % (entry["id"], YAHOO_TABS))
+                tickers = entry.get("tickers") or []
+                if not isinstance(tickers, list) or \
+                        len(tickers) > YAHOO_MAX_TICKERS or \
+                        any(not isinstance(t, str) or not t.strip()
+                            or any(c.isspace() for c in t)
+                            for t in tickers):
+                    raise RegistryError(
+                        "yahoo source %r tickers must be a list "
+                        "of at most %d symbols (smoke cap)"
+                        % (entry["id"], YAHOO_MAX_TICKERS))
+                if entry["enabled"] and not tickers:
+                    raise RegistryError(
+                        "enabled yahoo source %r needs a pinned "
+                        "ticker scope (holdings + recent brief "
+                        "tickers); no general feed exists"
+                        % entry["id"])
+                if entry["poll_interval_minutes"] < 60:
+                    raise RegistryError(
+                        "yahoo source %r poll_interval_minutes "
+                        "%r is faster than the approved hourly "
+                        "smoke cadence"
+                        % (entry["id"],
+                           entry["poll_interval_minutes"]))
             for field in ("feed_url", "outlet_name", "outlet_url"):
                 if not (entry.get(field) or "").strip():
                     raise RegistryError(
@@ -350,7 +393,7 @@ def validate_registry(data):
                             # teasers); q30 floor pinned now so a
                             # future Ben ruling cannot enable it
                             # faster than the other outlets.
-                            "yahoo-finance": 30,
+                            "yahoo-finance": 60,
                             # Federal Reserve press releases
                             # enabled Dec 29, 2026 shadow q15
                             # (Ben assigned it to Primary; FOMC
