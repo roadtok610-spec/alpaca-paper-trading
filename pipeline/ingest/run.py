@@ -169,6 +169,7 @@ from .normalize import (
 from .registry import (RegistryError, enabled_sources, feed_url,
                        storage_accepted)
 from .pagination import (
+    DEADLINE_RESERVE_SECONDS,
     PAGINATED_FAMILIES,
     PaginationTracker,
     decide_next_page,
@@ -419,6 +420,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                writes_enabled=False, now=None, run_id=None,
                sleep=time.sleep, conditional_state=None,
                deadline_seconds=RUNTIME_SECONDS, caps=None, clock=None,
+               monotonic=None,
                environ=None, cadence_state=None, r2_transport=None,
                r2_clock=None, window_key=None, force_window=False,
                claim_store=None, cadence_config=None,
@@ -427,7 +429,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                github_run_attempt=None):
     """Run one ingest tick; return the run report dict.
 
-    `now` pins the run start (tests, replay); `clock` supplies the
+    `now` pins the run start (tests, replay); `monotonic` is the
+    fake-clock seam for the runtime guard + host pacing (tests);
+    `clock` supplies the
     real finish time so finished_at is when the run actually ended,
     never a copy of started_at. `cadence_state` is the caller-held
     last-attempt state (cadence.py): None means no cross-run state
@@ -509,7 +513,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
             window_key = derive_window_key(now)
     except DuplicateGuardError as exc:
         window_key_error = exc
-    guard = RuntimeGuard(deadline_seconds=deadline_seconds)
+    monotonic = monotonic or time.monotonic
+    guard = RuntimeGuard(deadline_seconds=deadline_seconds,
+                         clock=monotonic)
     conditional_state = (conditional_state
                          if conditional_state is not None else {})
     transport = transport or UrllibTransport()
@@ -964,7 +970,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         entry["host"])
                     required_sleep = 0.0
                     if last_fetch_at is not None:
-                        elapsed = time.monotonic() - last_fetch_at
+                        elapsed = monotonic() - last_fetch_at
                         if elapsed < interval:
                             required_sleep = interval - elapsed
                     if tracker is not None \
@@ -1020,7 +1026,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                             fetch_started = True
                             if fetch_started_monotonic is None:
                                 fetch_started_monotonic = \
-                                    time.monotonic()
+                                    monotonic()
                             if entry["kind"] == \
                                     "yahoo-nexus-graphql":
                                 # Per-ticker GraphQL POSTs,
@@ -1036,7 +1042,6 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 # due tick (Ben Jan 2): empty/
                                 # unreadable = explicit failure,
                                 # never silent success-0.
-                                yahoo_per_ticker = {}
                                 if prior_store is None:
                                     raise FetchError("no R2 store in this mode",
                                         reason="yahoo_watchlist_unavailable")
@@ -1062,25 +1067,70 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     raise FetchError("watchlist has no tickers",
                                         reason="yahoo_watchlist_empty")
                                 yahoo_per_ticker = {}
+                                yahoo_deferred_tickers = []
                                 # Pace per-ticker POSTs by the
                                 # host interval (rate_limit 4/min
-                                # = 15s spacing; a full 10-ticker
-                                # tick takes ~2+ min, explicit).
-                                # First POST never waits; spacing
-                                # measured from the last POST to
-                                # this host (Data BLOCK #431).
+                                # = 15s spacing), budget-gated
+                                # against the runtime guard: at
+                                # cap 10 the waits alone are
+                                # ~135s > RUNTIME_SECONDS=120, so
+                                # an ungated full watchlist would
+                                # trip the guard and fail the
+                                # whole tick hourly once enabled
+                                # (Data/Pipeline BLOCK #431).
+                                # Pagination precedent: a ticker
+                                # is fetched only if its wait
+                                # fits in the remaining budget
+                                # minus DEADLINE_RESERVE_SECONDS
+                                # (later sources + writes); the
+                                # rest defer, named and counted
+                                # in the source report, never
+                                # burst and never silently
+                                # dropped. Start order rotates
+                                # hourly so a truncated tail is
+                                # not starved permanently.
+                                yahoo_symbols = [
+                                    e["ticker"]
+                                    for e in wl_entries]
+                                yahoo_rotation = int(
+                                    now.timestamp() // 3600) \
+                                    % len(yahoo_symbols)
+                                yahoo_symbols = (
+                                    yahoo_symbols[yahoo_rotation:]
+                                    + yahoo_symbols[:yahoo_rotation])
                                 yahoo_last_post_at = \
                                     last_fetch_at_by_host.get(
                                         entry["host"])
-                                for symbol in [e["ticker"] for e
-                                               in wl_entries]:
+                                for idx, symbol in enumerate(
+                                        yahoo_symbols):
+                                    wait = 0.0
                                     if yahoo_last_post_at \
                                             is not None:
-                                        wait = interval - (
-                                            time.monotonic()
-                                            - yahoo_last_post_at)
-                                        if wait > 0:
-                                            sleep(wait)
+                                        wait = max(0.0, interval - (
+                                            monotonic()
+                                            - yahoo_last_post_at))
+                                    remaining = \
+                                        guard.remaining_seconds()
+                                    if wait > remaining - \
+                                            DEADLINE_RESERVE_SECONDS:
+                                        yahoo_deferred_tickers = \
+                                            yahoo_symbols[idx:]
+                                        print("[yahoo-ingest] "
+                                              "BUDGET_TRUNCATED "
+                                              "fetched=%d "
+                                              "deferred=[%s] "
+                                              "wait=%.1fs "
+                                              "remaining=%.1fs "
+                                              "reserve=%.1fs"
+                                              % (len(yahoo_per_ticker),
+                                                 ",".join(
+                                                     yahoo_deferred_tickers),
+                                                 wait, remaining,
+                                                 DEADLINE_RESERVE_SECONDS),
+                                              flush=True)
+                                        break
+                                    if wait > 0:
+                                        sleep(wait)
                                     try:
                                         request_body = json.dumps(
                                             build_request_body(
@@ -1103,7 +1153,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                         max_attempts=1,
                                         body=request_body)
                                     yahoo_last_post_at = \
-                                        time.monotonic()
+                                        monotonic()
                                     if result.not_modified:
                                         raise FetchError(
                                             "yahoo nexus POST "
@@ -1155,6 +1205,20 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     last_fetch_at_by_host[
                                         entry["host"]] = \
                                         yahoo_last_post_at
+                                if not yahoo_results:
+                                    # Every ticker deferred:
+                                    # counted named failure,
+                                    # never a silent success-0
+                                    # (zero_records would
+                                    # mislabel a budget deferral
+                                    # as an empty feed).
+                                    raise FetchError(
+                                        "all %d watchlist tickers "
+                                        "deferred by runtime "
+                                        "budget" % len(
+                                            yahoo_deferred_tickers),
+                                        reason="yahoo_budget_"
+                                        "deferred")
                                 parsed = merge_parse_results(
                                     yahoo_results)
                             else:
@@ -1185,9 +1249,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                             exc.reason)
                             attempt_recorded = True
                         last_fetch_at_by_host[entry["host"]] = \
-                            time.monotonic()
+                            monotonic()
                         fetch_seconds = (
-                            time.monotonic()
+                            monotonic()
                             - fetch_started_monotonic
                             if fetch_started_monotonic is not None
                             else None)
@@ -1312,7 +1376,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         skip_source = True
                         break
                     last_fetch_at_by_host[entry["host"]] = \
-                        time.monotonic()
+                        monotonic()
                     if tracker is None \
                             or tracker.pages_fetched == 0:
                         # Defer applying page-1 conditional
@@ -1361,7 +1425,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 tracker.block(
                                     stop_reason="not_modified",
                                     fetch_seconds=(
-                                        time.monotonic()
+                                        monotonic()
                                         - fetch_started_monotonic
                                         if fetch_started_monotonic
                                         is not None else None))
@@ -1447,7 +1511,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                     stop_reason=
                                     "feed_parse_error",
                                     fetch_seconds=(
-                                        time.monotonic()
+                                        monotonic()
                                         - fetch_started_monotonic
                                         if fetch_started_monotonic
                                         is not None else None))
@@ -1518,7 +1582,7 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                         conditional_state, url,
                         pending_conditional_result)
                 fetch_seconds = (
-                    time.monotonic() - fetch_started_monotonic
+                    monotonic() - fetch_started_monotonic
                     if fetch_started_monotonic is not None
                     else None)
                 if tracker is not None:
@@ -1643,6 +1707,11 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 if entry["kind"] == "yahoo-nexus-graphql":
                     source_entry["yahoo_per_ticker"] = dict(
                         locals().get("yahoo_per_ticker") or {})
+                    source_entry["yahoo_deferred_tickers"] = list(
+                        locals().get(
+                            "yahoo_deferred_tickers") or [])
+                    source_entry["yahoo_budget_truncated"] = bool(
+                        source_entry["yahoo_deferred_tickers"])
                 if is_zero_records(source_entry):
                     # Silent zero: fetched ok, saw nothing.
                     # Named, not failed -- outcome stays
