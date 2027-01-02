@@ -213,6 +213,11 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
             body_ids.append(entry["record_id"])
         elif entry["kind"] == "headline_log":
             log_entries.append(entry)
+        elif entry["kind"] == "body_reject_correction":
+            # Repairs the original record's fields; not a
+            # decision, never counted in exact cover. Chain
+            # validation lives in dedupe/deletion enumeration.
+            pass
     try:
         log_entry = select_headline_log(log_entries)
     except DedupeError as exc:

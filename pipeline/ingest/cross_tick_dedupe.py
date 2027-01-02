@@ -80,6 +80,17 @@ HEADLINE_REJECT_LOG_NAME = "rejects-headline.txt"
 # highest version with the full 0..n chain present.
 _SUPERSEDING_LOG_RE = re.compile(
     r"^rejects-headline\.superseding-([1-9][0-9]*)\.txt$")
+# Superseding correction record (Primary ruling Jan 1, 2027,
+# #pipeline ts 1798841157.678339): beside the preserved
+# original ``<article_id>.reject.txt`` (version 0), a repair
+# lands as ``<article_id>.reject.superseding-<n>.txt``. It is
+# NOT a second decision -- kind body_reject_correction, never
+# counted in the partition -- and the deletion parser reads
+# the standing version. Selection requires the complete
+# 0..n chain, same discipline as the headline log.
+_CORRECTION_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9._-]*)\.reject\.superseding-"
+    r"([1-9][0-9]*)\.txt$")
 
 
 def superseding_headline_log_name(version):
@@ -344,6 +355,35 @@ def classify_curated_key(key):
                 "layout": layout, "key": key,
                 "version": int(log_match.group(1))
                 if log_match else 0}
+    correction_match = _CORRECTION_RE.match(name)
+    if ".reject.superseding-" in name and not correction_match:
+        # Malformed correction name: refused by name, never
+        # reinterpreted as a brief with a nonsense article_id
+        # (the pre-correction classifier read
+        # <id>.reject.superseding-1.txt as a brief).
+        raise DedupeError(
+            "curated key %r carries a malformed correction "
+            "name; only <article_id>.reject.superseding-<n>.txt "
+            "(n>=1) stands" % (key,))
+    if correction_match:
+        if folder == "accepted":
+            raise DedupeError(
+                "curated key %r files a correction record under "
+                "accepted/; folder and suffix disagree" % (key,))
+        record_id = correction_match.group(1)
+        try:
+            _check_id(record_id)
+        except TriageError as exc:
+            raise DedupeError(str(exc))
+        return {
+            "record_id": record_id,
+            "run_id": run_id,
+            "date": date_str,
+            "kind": "body_reject_correction",
+            "layout": layout,
+            "key": key,
+            "version": int(correction_match.group(2)),
+        }
     if name.endswith(".reject.txt"):
         record_id, kind = name[:-len(".reject.txt")], "body_reject"
         if folder == "accepted":
@@ -383,9 +423,57 @@ def parse_curated_decision_key(key):
     entry would pretend the log itself decided one article.
     """
     entry = classify_curated_key(key)
-    if entry["kind"] == "headline_log":
+    if entry["kind"] in ("headline_log",
+                         "body_reject_correction"):
+        # Neither decided an article by itself: the log's IDs
+        # live in its body, a correction repairs the original
+        # record's fields without re-deciding.
         return None
     return entry
+
+
+def select_standing_reject_record(entries):
+    """Standing reject-record entry for ONE article in ONE run.
+
+    ``entries`` are the classify entries for that article:
+    the original body_reject (version 0) plus any
+    body_reject_correction versions. Returns the highest
+    version, requiring the complete 0..max chain -- a
+    correction without its preserved original, or with a
+    missing intermediate version, is refused loud rather
+    than trusted to stand. Returns None when empty.
+    """
+    versions = {}
+    for entry in entries:
+        if entry["kind"] == "body_reject":
+            version = 0
+        elif entry["kind"] == "body_reject_correction":
+            version = entry["version"]
+        else:
+            raise DedupeError(
+                "entry %r is not a reject record or correction; "
+                "refusing to select a standing record from it"
+                % (entry.get("key"),))
+        if version in versions:
+            raise DedupeError(
+                "article_id %r lists reject record version %d "
+                "twice (%r, %r); refusing to pick one"
+                % (entry["record_id"], version,
+                   versions[version]["key"], entry["key"]))
+        versions[version] = entry
+    if not versions:
+        return None
+    top = max(versions)
+    missing = [v for v in range(top + 1) if v not in versions]
+    if missing:
+        raise DedupeError(
+            "article_id %r reject records %s lack version(s) "
+            "%s; a correction without its preserved original "
+            "chain cannot be trusted to stand"
+            % (entries[0]["record_id"],
+               sorted(e["key"] for e in versions.values()),
+               missing))
+    return versions[top]
 
 def resolve_decision_keys(decisions, hashes_by_run):
     """Join decision entries to the hash each was decided against.

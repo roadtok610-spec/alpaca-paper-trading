@@ -155,6 +155,7 @@ from .cross_tick_dedupe import (
     parse_headline_reject_log,
     resolve_decision_keys,
     select_headline_log,
+    select_standing_reject_record,
 )
 from .decision_index import (
     TRIAGE_REPORT_PREFIX,
@@ -432,6 +433,8 @@ def _enumerate_date_folders(objects, partition):
             "log_entries": [],
             "layouts": set(),
             "record_kinds": {},
+            "record_entries": {},
+            "correction_entries": {},
         })
         folder["objects"].append(obj)
         folder["layouts"].add(entry["layout"])
@@ -448,6 +451,12 @@ def _enumerate_date_folders(objects, partition):
                 % (partition, entry["run_id"], key))
         if entry["kind"] == "headline_log":
             folder["log_entries"].append(entry)
+        elif entry["kind"] == "body_reject_correction":
+            # Not a decision: never counted in the partition,
+            # chain-validated below against the preserved
+            # original (deletion-correction ruling Jan 1).
+            folder["correction_entries"].setdefault(
+                entry["record_id"], []).append(entry)
         else:
             if entry["record_id"] in folder["record_kinds"]:
                 raise DedupeActionsError(
@@ -462,9 +471,33 @@ def _enumerate_date_folders(objects, partition):
                        entry["kind"], partition, entry["run_id"]))
             folder["record_kinds"][entry["record_id"]] = \
                 entry["kind"]
+            folder["record_entries"][entry["record_id"]] = entry
             folder[entry["kind"] + "_ids"].append(
                 entry["record_id"])
     for folder in folders.values():
+        # Correction chains must be complete with the original
+        # preserved; a correction standing alone is refused,
+        # never silently ignored or double-counted.
+        for article_id, entries in \
+                folder["correction_entries"].items():
+            original = folder["record_entries"].get(article_id)
+            if original is None \
+                    or original["kind"] != "body_reject":
+                raise DedupeActionsError(
+                    "correction_without_original",
+                    "correction record(s) %s for article_id %r "
+                    "have no preserved original body-reject "
+                    "record in curated run folder %s/%s; "
+                    "refusing to guess which decision stands"
+                    % (sorted(e["key"] for e in entries),
+                       article_id, partition, folder["run_id"]))
+            try:
+                select_standing_reject_record(
+                    [original] + entries)
+            except DedupeError as exc:
+                raise DedupeActionsError(
+                    "correction_chain_incomplete", str(exc)) \
+                    from exc
         # Standing log = highest superseding version, full
         # chain required (same selection as close/backfill).
         try:

@@ -300,19 +300,28 @@ class MoveDispatchTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(
             self.root, "bodies", DATE, "a1.txt")))
 
-    def test_crash_window_mismatch_fails_loud(self):
+    def test_crash_window_mismatch_moves_versioned(self):
+        # Changed-content copy already in bodies-rejected/:
+        # the versioned route (cycle-47 ruling) preserves both
+        # copies and clears bodies/, instead of failing closed
+        # with the body stranded. Full coverage in
+        # test_ingest_deletion_correction.py.
         self.seed_split()
         self.write("bodies-rejected/%s/a1.txt" % DATE, "other!")
-        with self.assertRaises(
-                deletion.DeletionVerificationError) as ctx:
-            self.dispatch()
-        self.assertIn("bodies_invariant_mismatch",
-                      str(ctx.exception))
-        self.assertEqual(
-            ctx.exception.report["bodies_invariant_violation"], 1)
-        # Neither copy deleted or treated as passed.
-        self.assertTrue(os.path.exists(os.path.join(
+        report = self.dispatch()
+        result = report["deletion"]["results"][0]
+        self.assertEqual(result["state"], "moved_versioned")
+        self.assertEqual(report["bodies_invariant_violation"], 0)
+        self.assertFalse(os.path.exists(os.path.join(
             self.root, "bodies", DATE, "a1.txt")))
+        with open(os.path.join(
+                self.root, "bodies-rejected", DATE, "a1.txt"),
+                "rb") as fh:
+            self.assertEqual(fh.read(), b"other!")
+        with open(os.path.join(
+                self.root, "bodies-rejected", DATE,
+                "a1.superseding-1.txt"), "rb") as fh:
+            self.assertEqual(fh.read(), b"body-a1")
 
     def test_failed_delete_names_violation_not_completed(self):
         store = FakeStore({

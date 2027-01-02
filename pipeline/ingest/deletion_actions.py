@@ -30,7 +30,18 @@ lifecycle core (deletion.py, QA slice):
   cannot prove completeness (malformed page, repeated
   continuation token, duplicate key, cap refusal) fails loud
   before any delete rather than presenting a partial list as
-  complete.
+  complete. A defective record (cycle-40 CNBC: Body filepath
+  ``none`` for a stored body) is repaired by a versioned
+  superseding correction record
+  ``rejected/<article_id>.reject.superseding-<n>.txt`` beside
+  the preserved original (Primary ruling Jan 1, 2027,
+  #pipeline ts 1798841157.678339 -- no delete+re-PUT of the
+  original); enumeration chain-validates corrections
+  (complete 0..n) and the parser reads the standing version,
+  which must stamp ``Supersedes:`` + ``Correction reason:``.
+  A resurfaced changed-content reject (cycle-47 Salty Donut)
+  moves to a versioned bodies-rejected key instead of failing
+  closed with the body stranded in bodies/ (deletion.py).
 - ``weekend-purge``: snapshot ``bodies/`` + ``bodies-rejected/``,
   delete exactly the
   snapshot, verify by re-listing (core semantics; keys appearing
@@ -86,7 +97,11 @@ import os
 import re
 
 from .caps import CapCounter, CapExceeded, CounterUnavailable
-from .cross_tick_dedupe import DedupeError, classify_curated_key
+from .cross_tick_dedupe import (
+    DedupeError,
+    classify_curated_key,
+    select_standing_reject_record,
+)
 from .deletion import (
     DeletionError,
     DeletionVerificationError,
@@ -126,6 +141,13 @@ _ARTICLE_ID_RE = re.compile(r"^Article ID:\s*(\S+)\s*$", re.M)
 _DECISION_RE = re.compile(r"^Decision:\s*(\S+)\s*$", re.M)
 _BODY_FILEPATH_RE = re.compile(r"^Body filepath \(R2\):\s*(\S+)\s*$",
                                re.M)
+# Correction-record fields (Primary ruling Jan 1, 2027): a
+# superseding record names the record it replaces and why, so
+# the preserved original + correction chain reads as audit
+# evidence, not two competing records.
+_SUPERSEDES_RE = re.compile(r"^Supersedes:\s*(\S+)\s*$", re.M)
+_CORRECTION_REASON_RE = re.compile(
+    r"^Correction reason:\s*(\S.*)$", re.M)
 
 # Same ID shape headline_triage enforces on dispatch lists: an ID
 # that could break a curated key path is refused, never sanitised.
@@ -235,17 +257,30 @@ def _validate_inputs(operation, run_id, date_str, reject_ids):
 
 
 def _decision_from_record(store, caps, *, date_str, run_id,
-                          article_id, layout="split"):
+                          article_id, layout="split",
+                          standing_entry=None):
     """One validated decision record for the move core.
 
-    Reads the reject record at the run folder's layout
-    (rejected/<article_id>.reject.txt, or the legacy flat
-    <article_id>.reject.txt during transition) and requires
-    Article ID match, Decision REJECT-BODY, and a Body
-    filepath naming this article's body key under bodies/ or
-    bodies-rejected/. Any gap refuses before any move.
+    Reads the standing reject record: the original at the run
+    folder's layout (rejected/<article_id>.reject.txt, or the
+    legacy flat <article_id>.reject.txt during transition),
+    or -- when enumeration found a complete correction chain
+    -- the highest superseding correction beside the
+    preserved original (Primary ruling Jan 1, 2027,
+    #pipeline ts 1798841157.678339; the original is never
+    overwritten or deleted here). Requires Article ID match,
+    Decision REJECT-BODY, and a Body filepath naming this
+    article's body key under bodies/ or bodies-rejected/;
+    a correction additionally names ``Supersedes:`` (the
+    previous version's filename) and a one-line
+    ``Correction reason:``. Any gap refuses before any move.
     """
-    if layout == "split":
+    version = 0
+    if standing_entry is not None:
+        key = standing_entry["key"]
+        if standing_entry["kind"] == "body_reject_correction":
+            version = standing_entry["version"]
+    elif layout == "split":
         key = "curated/%s/%s/rejected/%s.reject.txt" % (
             date_str, run_id, article_id)
     else:
@@ -301,14 +336,34 @@ def _decision_from_record(store, caps, *, date_str, run_id,
             "the body date is read from the record, never "
             "assumed to be the run date"
             % (key, filepath, article_id))
+    if version >= 1:
+        previous_name = (
+            "%s.reject.txt" % article_id if version == 1 else
+            "%s.reject.superseding-%d.txt"
+            % (article_id, version - 1))
+        supersedes_match = _SUPERSEDES_RE.search(text)
+        supersedes = supersedes_match.group(1) \
+            if supersedes_match else ""
+        reason_match = _CORRECTION_REASON_RE.search(text)
+        if not (supersedes == previous_name
+                or supersedes.endswith("/" + previous_name)) \
+                or not reason_match \
+                or not reason_match.group(1).strip():
+            raise DeletionActionsError(
+                "correction_record_invalid",
+                "correction record %r must stamp 'Supersedes: "
+                "%s' and a one-line 'Correction reason:'; a "
+                "correction that does not name what it replaces "
+                "and why is not audit evidence, refusing the "
+                "whole batch" % (key, previous_name))
     body_date = parsed[1]
     return {"article_id": article_id, "date": body_date,
-            "decision": "REJECT-BODY"}
+            "decision": "REJECT-BODY", "record_version": version}
 
 
 def _unrequested_reject_ids(store, caps, *, date_str, run_id,
                             requested_ids):
-    """(sorted unrequested reject IDs, run-folder layout).
+    """(unrequested reject IDs, layout, standing records).
 
     Enumerates the whole run folder by listing (one Class A
     attempt reserved per page) before any move, classifying
@@ -321,6 +376,13 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
     undercount. Unrequested reject records are reported,
     never read or acted on. Layout is None when the folder
     is empty (record reads then fail absent, named).
+
+    Superseding correction records are not decisions and
+    never enter the unrequested list; they are collected per
+    article and chain-validated here (complete 0..n, original
+    preserved) so the caller reads the standing version. A
+    correction without its original, or with a missing
+    intermediate version, fails loud pre-move.
     """
     prefix = "curated/%s/%s/" % (date_str, run_id)
     requested = set(requested_ids)
@@ -329,6 +391,8 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
     seen_tokens = set()
     layouts = set()
     record_ids = {}
+    record_entries = {}
+    corrections = {}
     token = None
     while True:
         caps.reserve(class_a=1)
@@ -378,6 +442,10 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
                     % (prefix, key))
             if entry["kind"] == "headline_log":
                 continue
+            if entry["kind"] == "body_reject_correction":
+                corrections.setdefault(
+                    entry["record_id"], []).append(entry)
+                continue
             if entry["record_id"] in record_ids:
                 raise DeletionActionsError(
                     "duplicate_decision_record",
@@ -387,13 +455,35 @@ def _unrequested_reject_ids(store, caps, *, date_str, run_id,
                        record_ids[entry["record_id"]],
                        entry["kind"], prefix))
             record_ids[entry["record_id"]] = entry["kind"]
+            record_entries[entry["record_id"]] = entry
             if entry["kind"] == "body_reject" \
                     and entry["record_id"] not in requested:
                 found.append(entry["record_id"])
         token = page.get("continuation_token")
         if not token:
             layout = layouts.pop() if layouts else None
-            return sorted(found), layout
+            standing = {}
+            for article_id, entries in corrections.items():
+                original = record_entries.get(article_id)
+                if original is None \
+                        or original["kind"] != "body_reject":
+                    raise DeletionActionsError(
+                        "correction_without_original",
+                        "correction record(s) %s for article_id "
+                        "%r have no preserved original "
+                        "body-reject record in %s; a correction "
+                        "cannot stand alone, refusing before "
+                        "any move"
+                        % (sorted(e["key"] for e in entries),
+                           article_id, prefix))
+                try:
+                    standing[article_id] = \
+                        select_standing_reject_record(
+                            [original] + entries)
+                except DedupeError as exc:
+                    raise DeletionActionsError(
+                        "correction_chain_incomplete", str(exc))
+            return sorted(found), layout, standing
         if token in seen_tokens:
             raise DeletionActionsError(
                 "reject_record_listing_malformed",
@@ -446,6 +536,7 @@ def run_deletion_dispatch(store, *, operation, run_id="",
     # weekend-purge success reports [] (stable schema), its
     # failures report None (nothing was enumerated).
     unrequested_reject_ids = None
+    correction_versions_used = {}
     try:
         if operation == "weekend-purge":
             deletion = weekend_purge(counting, dry_run=dry_run,
@@ -455,7 +546,7 @@ def run_deletion_dispatch(store, *, operation, run_id="",
             # Enumerate first: an incomplete enumeration fails
             # loud before any record read or delete, and the
             # unrequested IDs are reported, never acted on.
-            unrequested_reject_ids, layout = \
+            unrequested_reject_ids, layout, standing = \
                 _unrequested_reject_ids(
                     counting, caps, date_str=date_str,
                     run_id=run_id, requested_ids=reject_ids)
@@ -463,9 +554,13 @@ def run_deletion_dispatch(store, *, operation, run_id="",
                 _decision_from_record(
                     counting, caps, date_str=date_str,
                     run_id=run_id, article_id=article_id,
-                    layout=layout or "split")
+                    layout=layout or "split",
+                    standing_entry=standing.get(article_id))
                 for article_id in reject_ids
             ]
+            correction_versions_used = {
+                d["article_id"]: d["record_version"]
+                for d in decisions if d.get("record_version")}
             deletion = move_on_reject(counting, decisions,
                                       dry_run=dry_run,
                                       cap_counter=caps)
@@ -525,6 +620,10 @@ def run_deletion_dispatch(store, *, operation, run_id="",
         # Delete-on-reject IDs with a reject record in the run
         # that were not requested: reported, never acted on.
         "unrequested_reject_ids": unrequested_reject_ids,
+        # Standing correction version read per article, only
+        # where a superseding record repaired the original
+        # (empty otherwise; originals preserved untouched).
+        "correction_versions_used": correction_versions_used,
         "deletion": deletion,
         "cap_usage": caps.usage(),
         "deletes_attempted": counting.deletes_attempted,
