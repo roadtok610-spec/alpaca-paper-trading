@@ -603,7 +603,7 @@ def _headline_reject_ids(store, caps, partition, folder, counts,
                 "object %r is not readable UTF-8 text: %s"
                 % (log_key, exc))
         entries = parse_headline_reject_log(text, run_id=run_id)
-        return [entry["record_id"] for entry in entries]
+        return entries
     # Zero proof reads the STANDING report (highest
     # superseding version), never the base key alone: a
     # superseding partition declaring rejects with no log
@@ -628,14 +628,18 @@ def _headline_reject_ids(store, caps, partition, folder, counts,
     report = parse_triage_report(
         report_body, expected_date=partition,
         expected_run_id=run_id)
-    if report["reject_ids"]:
+    if report["reject_ids"] or report["stale_drop_ids"] \
+            or report["failure_decided_ids"]:
         raise DedupeActionsError(
             "missing_reject_log",
             "curated run folder %s/%s has no "
             "rejects-headline.txt but its triage report "
-            "declares %d headline rejects; the log is missing, "
-            "not empty" % (partition, run_id,
-                           len(report["reject_ids"])))
+            "declares %d headline rejects, %d stale drops "
+            "and %d failure-decided; the log is missing, "
+            "not empty"
+            % (partition, run_id, len(report["reject_ids"]),
+               len(report["stale_drop_ids"]),
+               len(report["failure_decided_ids"])))
     return []
 
 
@@ -652,10 +656,10 @@ def _folder_triples(store, caps, locator, partition, folder,
     Returns (triples, manifest_pairs).
     """
     run_id = folder["run_id"]
-    headline_ids = _headline_reject_ids(
+    log_entries = _headline_reject_ids(
         store, caps, partition, folder, counts,
         report_listing_cache=report_listing_cache)
-    for record_id in headline_ids:
+    for record_id in [e["record_id"] for e in log_entries]:
         if record_id in folder["record_kinds"]:
             raise DedupeActionsError(
                 "duplicate_decision_record",
@@ -671,8 +675,8 @@ def _folder_triples(store, caps, locator, partition, folder,
             partition, run_id, manifest_key)
     counts["decision_manifests"] += 1
     decisions = (
-        [{"record_id": rid, "run_id": run_id,
-          "kind": "headline_reject"} for rid in headline_ids]
+        [{"record_id": e["record_id"], "run_id": run_id,
+          "kind": e["kind"]} for e in log_entries]
         + [{"record_id": rid, "run_id": run_id, "kind": "brief"}
            for rid in folder["brief_ids"]]
         + [{"record_id": rid, "run_id": run_id,
@@ -999,12 +1003,13 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
 
     # already_curated breakdown by kind: unique current
     # already_curated IDs per decision kind, so the
-    # all-three-kinds check is arithmetic. An ID decided
+    # all-kinds check is arithmetic. An ID decided
     # under two kinds in different runs cannot occur -- the
     # combined kind-conflict check above fails loud first.
     current_pair_set = set(current_pairs)
     kind_ids = {"headline_reject": set(), "brief": set(),
-                "body_reject": set()}
+                "body_reject": set(), "stale_drop": set(),
+                "failure_decided": set()}
     for record_id, content_hash, kind in combined["triples"]:
         if (record_id, content_hash) in current_pair_set:
             kind_ids[kind].add(record_id)

@@ -79,7 +79,7 @@ def scraped_entry(n, rank):
 class CoreTestCase(unittest.TestCase):
     def test_v5_report_names_results_key_by_partition(self):
         base = report()
-        self.assertEqual(base["schema"], "triage-report/v7")
+        self.assertEqual(base["schema"], "triage-report/v9")
         self.assertEqual(
             base["scrape_results_key"],
             "curated-index/scrape-results/%s/%s.json"
@@ -109,6 +109,12 @@ class CoreTestCase(unittest.TestCase):
                     "event_candidates",
                     "event_candidate_summary"):
             del stored[key]
+        del stored["stale_drop_ids"]
+        del stored["edgar_selection"]
+        del stored["failure_decided_ids"]
+        del stored["edgar_outcomes"]
+        del stored["counts"]["stale_drop"]
+        del stored["counts"]["failure_decided"]
         stored["schema"] = "triage-report/v3"
         parsed = parse_triage_report(stored)
         self.assertEqual(parsed["schema"], "triage-report/v3")
@@ -486,6 +492,12 @@ class CloseStrictnessTestCase(unittest.TestCase):
                     "event_candidates",
                     "event_candidate_summary"):
             del stored[key]
+        del stored["stale_drop_ids"]
+        del stored["edgar_selection"]
+        del stored["failure_decided_ids"]
+        del stored["edgar_outcomes"]
+        del stored["counts"]["stale_drop"]
+        del stored["counts"]["failure_decided"]
         stored["schema"] = "triage-report/v3"
         store.objects[report_key] = json.dumps(stored).encode()
         del store.objects[

@@ -300,7 +300,7 @@ class ReportSchemaTestCase(unittest.TestCase):
 
     def test_v7_round_trip(self):
         report = self.build()
-        self.assertEqual(report["schema"], "triage-report/v7")
+        self.assertEqual(report["schema"], "triage-report/v9")
         parsed = parse_triage_report(
             serialize_triage_report(report),
             expected_date=DATE, expected_run_id=RUN)
@@ -340,6 +340,12 @@ class ReportSchemaTestCase(unittest.TestCase):
     def test_legacy_v6_named_not_upgraded(self):
         report = self.build()
         stored = json.loads(serialize_triage_report(report))
+        del stored["stale_drop_ids"]
+        del stored["edgar_selection"]
+        del stored["failure_decided_ids"]
+        del stored["edgar_outcomes"]
+        del stored["counts"]["stale_drop"]
+        del stored["counts"]["failure_decided"]
         stored["schema"] = "triage-report/v6"
         del stored["event_candidates"]
         del stored["event_candidate_summary"]
@@ -465,7 +471,7 @@ class DispatchIntegrationTestCase(unittest.TestCase):
              ("2026-12-29", "absent")])
         self.assertEqual(
             report["triage_report"]["schema"],
-            "triage-report/v7")
+            "triage-report/v9")
 
 
 class BlockFixTestCase(unittest.TestCase):

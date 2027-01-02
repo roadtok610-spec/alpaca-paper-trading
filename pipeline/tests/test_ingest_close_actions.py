@@ -175,7 +175,7 @@ class CloseDispatchTestCase(unittest.TestCase):
         self.assertEqual(report["outcome"], "created")
         self.assertEqual(report["writes_attempted"], 0)
         self.assertEqual(report["counts"], {
-            "headline_reject": 2, "brief": 1, "body_reject": 1})
+            "headline_reject": 2, "brief": 1, "body_reject": 1, "stale_drop": 0, "failure_decided": 0})
         self.assertEqual(report["already_curated_count"], 2)
         self.assertEqual(report["entries"], 4)
         self.assertEqual(report["runs_in_index"], 1)

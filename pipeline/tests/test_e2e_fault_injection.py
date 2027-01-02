@@ -172,7 +172,7 @@ class FaultInjectionTestCase(unittest.TestCase):
             writer=self.fake.writer(caps), dry_run=False,
             now=TICK)
         self.assertEqual(close["counts"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0, "failure_decided": 0})
         self.assertEqual(close["below_pool_count"], 1)
         self.assertEqual(close["pool_undecided_count"], 0)
 

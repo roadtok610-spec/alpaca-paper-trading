@@ -55,7 +55,7 @@ def build(**over):
 class AuditFieldsTestCase(unittest.TestCase):
     def test_v5_carries_exact_sample_and_rule(self):
         report = build()
-        self.assertEqual(report["schema"], "triage-report/v7")
+        self.assertEqual(report["schema"], "triage-report/v9")
         self.assertEqual(
             report["audit_sample_ids"],
             expected_sample([rid(i) for i in range(1, 11)], 5))
@@ -143,6 +143,12 @@ class AuditFieldsTestCase(unittest.TestCase):
                     "event_candidates",
                     "event_candidate_summary"):
             del stored[key]
+        del stored["stale_drop_ids"]
+        del stored["edgar_selection"]
+        del stored["failure_decided_ids"]
+        del stored["edgar_outcomes"]
+        del stored["counts"]["stale_drop"]
+        del stored["counts"]["failure_decided"]
         stored["schema"] = "triage-report/v2"
         parsed = parse_triage_report(stored)
         self.assertEqual(parsed["schema"], "triage-report/v2")

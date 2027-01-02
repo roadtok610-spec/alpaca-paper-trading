@@ -163,7 +163,7 @@ class ReportSchemaTestCase(unittest.TestCase):
     def test_v5_round_trip(self):
         report = self.build()
         self.assertEqual(report["schema"],
-                         "triage-report/v7")
+                         "triage-report/v9")
         self.assertEqual(
             report["unfetchable_domain_list_version"],
             UNFETCHABLE_DOMAIN_LIST_VERSION)
@@ -200,6 +200,12 @@ class ReportSchemaTestCase(unittest.TestCase):
                     "event_candidates",
                     "event_candidate_summary"):
             del stored[key]
+        del stored["stale_drop_ids"]
+        del stored["edgar_selection"]
+        del stored["failure_decided_ids"]
+        del stored["edgar_outcomes"]
+        del stored["counts"]["stale_drop"]
+        del stored["counts"]["failure_decided"]
         stored["schema"] = "triage-report/v4"
         parsed = parse_triage_report(stored)
         self.assertEqual(parsed["schema"],
@@ -301,7 +307,7 @@ class DispatchTestCase(unittest.TestCase):
         self.assertEqual(flags[0]["rank_after_tie_break"], 2)
         self.assertEqual(
             report["triage_report"]["schema"],
-            "triage-report/v7")
+            "triage-report/v9")
         self.assertEqual(
             report["triage_report"][
                 "pre_tie_break_ranked_pool_ids"],

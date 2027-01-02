@@ -257,8 +257,14 @@ def parse_headline_reject_log(text, *, run_id):
     """Decision entries from one rejects-headline.txt body.
 
     Template v3 lines are ``<article_id> | <headline> | <outlet> |
-    <published> | REJECT-HEADLINE``. Returns
-    [{"record_id", "run_id", "kind": "headline_reject"}]. A line
+    <published> | REJECT-HEADLINE``; EDGAR stale drops ride the
+    same log with a ``STALE-DROP`` marker (edgar_triage.py) and
+    parse as kind ``stale_drop``, and failure-decided EDGAR
+    items with a ``FAILURE-DECIDED`` marker parse as kind
+    ``failure_decided`` -- never headline_reject either way,
+    so a pending folder already counts both decisions in
+    dedupe before close indexes them.
+    Returns [{"record_id", "run_id", "kind"}]. A line
     that does not parse, or a repeated id in one log, fails loudly:
     a half-read reject log would resurface decided articles as new.
     """
@@ -274,7 +280,9 @@ def parse_headline_reject_log(text, *, run_id):
         if not line.strip():
             continue
         fields = [field.strip() for field in line.split("|")]
-        if len(fields) != 5 or fields[4] != "REJECT-HEADLINE":
+        if len(fields) != 5 or fields[4] not in (
+                "REJECT-HEADLINE", "STALE-DROP",
+                "FAILURE-DECIDED"):
             raise DedupeError(
                 "headline reject log line %r does not match "
                 "template v3; refusing to half-read it" % (line,))
@@ -290,7 +298,11 @@ def parse_headline_reject_log(text, *, run_id):
         decisions.append({
             "record_id": fields[0],
             "run_id": run_id,
-            "kind": "headline_reject",
+            "kind": {
+                "REJECT-HEADLINE": "headline_reject",
+                "STALE-DROP": "stale_drop",
+                "FAILURE-DECIDED": "failure_decided",
+            }[fields[4]],
         })
     return decisions
 

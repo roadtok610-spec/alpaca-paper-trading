@@ -75,6 +75,11 @@ name: Pipeline headline triage (dormant, manual dispatch)
         required: false
         default: ""
         type: string
+      edgar_prior_transport_failure_ids:
+        description: "Selected EDGAR IDs that already burned their one transport retry in a prior cycle (comma/space separated); a second transport failure is failure-decided by name, never re-queued."
+        required: false
+        default: ""
+        type: string
       already_curated_ids:
         description: "Cross-tick dedupe bucket IDs from the pre-triage dedupe report (comma/space separated)."
         required: false
@@ -153,6 +158,7 @@ jobs:
           TRIAGE_RANK_TIE_BREAK: ${{ inputs.rank_tie_break }}
           TRIAGE_PRE_TIE_BREAK_RANKED_POOL_IDS: ${{ inputs.pre_tie_break_ranked_pool_ids }}
           TRIAGE_PRIOR_UNDECIDED_IDS: ${{ inputs.prior_undecided_ids }}
+          TRIAGE_EDGAR_PRIOR_TRANSPORT_FAILURE_IDS: ${{ inputs.edgar_prior_transport_failure_ids }}
           TRIAGE_ALREADY_CURATED_IDS: ${{ inputs.already_curated_ids }}
           TRIAGE_USE_DEDUPE_BLOCK: ${{ inputs.use_dedupe_block }}
           TRIAGE_AUDIT_SAMPLE_SIZE: ${{ inputs.audit_sample_size }}
@@ -177,6 +183,7 @@ jobs:
             --rank-tie-break "$TRIAGE_RANK_TIE_BREAK" \
             --pre-tie-break-ranked-pool-ids "$TRIAGE_PRE_TIE_BREAK_RANKED_POOL_IDS" \
             --prior-undecided-ids "$TRIAGE_PRIOR_UNDECIDED_IDS" \
+            --edgar-prior-transport-failure-ids "$TRIAGE_EDGAR_PRIOR_TRANSPORT_FAILURE_IDS" \
             --already-curated-ids "$TRIAGE_ALREADY_CURATED_IDS" \
             --audit-sample-size "$TRIAGE_AUDIT_SAMPLE_SIZE" \
             --mode "$TRIAGE_MODE" \

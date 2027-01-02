@@ -855,6 +855,38 @@ to dormant.
   persisted in triage-report/v7 with matched tokens + source
   fields and per-class counts including zero; verdicts null until
   stage 2, never auto-rejecting.
+- EDGAR always-pass headline triage (`ingest/edgar_triage.py`,
+  Ben Jan 1, 2027; Primary pins #pipeline ts 1798841157.180999):
+  EDGAR items never headline-reject; code derives the cycle
+  selection from new (not already-curated) records — cap 5 body
+  reads, EX-99.1 > oldest carry > fresh, overflow carries
+  below-pool — and enforces the submitted buckets against it
+  before any Put. Filing age over 3 trading days (weekdays; no
+  holiday calendar yet, named in the module) is a `stale_drop`:
+  submitted below-pool, reclassified by code, persisted in
+  triage-report/v9 with the full selection (exhibit counts incl.
+  `exhibit=unknown`, which is every EDGAR item until ingest
+  stamps an exhibit field — no URL-shape guessing), carried as
+  STALE-DROP lines in the headline log so pending dedupe counts
+  it, and indexed at close under its own `stale_drop` decision
+  kind, never body_reject. A failed read consumes its slot;
+  transient failures (explicit classification in the module:
+  transport error, throttled/5xx, robots unavailable, decode
+  429; unrecognized reasons default transient and are counted
+  by name, never permanent by fall-through) carry once (retry
+  slot next cycle, prior failures named via
+  `edgar_prior_transport_failure_ids` and persisted in the
+  report, so a forgotten input on repair adopts the recorded
+  IDs instead of resetting the bound). A second transient
+  failure or any permanent failure (403/robots/extraction/etc)
+  is `failure_decided`: persisted in the report as a ranked-
+  pool subset with the full outcome accounting (pending_scrape
+  pre-scrape, final in the post-scrape re-Put; close refuses a
+  pending report and recomputes outcomes from scrape results),
+  carried as FAILURE-DECIDED headline-log lines so pending
+  dedupe counts it, exact-covered at close/backfill (carved
+  out of pool-undecided, no brief/body record required), and
+  indexed under its own `failure_decided` decision kind.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15

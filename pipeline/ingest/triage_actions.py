@@ -228,6 +228,7 @@ from .caps import (
 from .cross_tick_dedupe import (
     DedupeError,
     classify_curated_key,
+    parse_headline_reject_log,
     select_headline_log,
     superseding_headline_log_name,
 )
@@ -262,6 +263,13 @@ from .duplicate_guard import (
     list_claim_keys,
     validate_window_key,
     window_key_from_run_id,
+)
+from .edgar_triage import (
+    EdgarTriageError,
+    edgar_scrape_outcomes,
+    enforce_edgar_plan,
+    pending_edgar_outcomes,
+    plan_edgar_cycle,
 )
 from .event_dedupe import derive_event_candidates
 from .fetcher import NoFollowTransport
@@ -984,6 +992,7 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                         rank_tie_break=None,
                         pre_tie_break_ranked_pool_ids=None,
                         prior_undecided_ids=None,
+                        edgar_prior_transport_failure_ids=(),
                         audit_sample_size=0, writer=None,
                         dry_run=True, now=None,
                         kill_switch_guard=None,
@@ -1208,6 +1217,42 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             "against a partial record set"
             % (sorted(set(item_ids) - set(by_id)),
                sorted(set(by_id) - set(item_ids))))
+    # EDGAR always-pass (Ben Jan 1, 2027; edgar_triage.py):
+    # code derives the selection from the new (not
+    # already_curated) records -- cap 5, EX-99.1 > oldest
+    # carry > fresh, stale >3 trading days -- and enforces
+    # the submitted buckets against it before any Put.
+    # Stale drops are submitted below-pool and reclassified
+    # here into their own bucket; overflow stays below-pool
+    # carry. Carry identity is the prior-undecided input.
+    new_ids = [i for i in item_ids
+               if i not in set(already_curated_ids)]
+    try:
+        edgar_plan = plan_edgar_cycle(
+            by_id, new_ids=new_ids,
+            cycle_date=date.fromisoformat(date_str),
+            carry_ids=(prior_undecided_ids
+                       if prior_undecided_ids is not None
+                       else None))
+        enforce_edgar_plan(
+            edgar_plan, reject_ids=reject_ids,
+            ranked_pool_ids=ranked_pool_ids,
+            below_pool_ids=below_pool_ids)
+    except EdgarTriageError as exc:
+        raise TriageActionsError(exc.reason, exc.detail) \
+            from exc
+    stale_drop_ids = list(edgar_plan["stale_drop_ids"])
+    if stale_drop_ids:
+        below_pool_ids = [i for i in below_pool_ids
+                          if i not in set(stale_drop_ids)]
+        completeness = validate_triage(
+            manifest, reject_ids=reject_ids,
+            ranked_pool_ids=ranked_pool_ids,
+            below_pool_ids=below_pool_ids,
+            already_curated_ids=already_curated_ids,
+            stale_drop_ids=stale_drop_ids)
+        false_negative_sampling["denominators"][
+            "not_selected_below_pool"] = len(below_pool_ids)
     unfetchable_flags = derive_unfetchable_domain_flags(
         by_id, ranked_pool_ids, below_pool_ids,
         pre_tie_break_ranked_pool_ids)
@@ -1236,7 +1281,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 "%s rank %d" % (f["record_id"], f["pool_rank"])
                 for f in flagged_pool),
                UNFETCHABLE_DOMAIN_LIST_VERSION))
-    log_text = build_headline_reject_log(records, reject_ids)
+    log_text = build_headline_reject_log(
+        records, reject_ids, stale_drop_ids=stale_drop_ids)
     log_body = log_text.encode("utf-8")
     # Slice 2a: build + serialize the persisted triage report
     # before any Put, and project BOTH Puts against the caps
@@ -1246,12 +1292,27 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # already_curated list exists nowhere persisted.
     report_key = triage_report_key(date_str, run_id)
 
-    def candidate_report(version):
+    # Prior-cycle transport-failure IDs as submitted; a
+    # same-partition repair may adopt the standing report's
+    # persisted IDs instead (below), so a forgotten input
+    # cannot reset the one-retry bound silently.
+    submitted_prior_ids = sorted(
+        set(edgar_prior_transport_failure_ids or ()))
+    effective_prior_ids = list(submitted_prior_ids)
+    prior_ids_source = (
+        "submitted" if submitted_prior_ids else "none")
+
+    def candidate_report(version, outcomes=None,
+                         failure_ids=(), prior_ids=None):
         # v4 report names the scrape-results key for its
         # partition version, so the candidate is rebuilt at
         # the standing version for the repair comparison and
         # at standing+1 for a sanctioned supersede -- the
         # buckets/audit sample are identical either way.
+        # Pre-scrape candidates carry pending_scrape outcomes
+        # (prior IDs persisted before any fetch); the final
+        # candidate after scrape carries the final outcomes
+        # and the failure_decided pool-subset bucket.
         try:
             return build_triage_report(
                 run_id=run_id, date_str=date_str,
@@ -1272,7 +1333,18 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 canonical_url_flags=canonical_url_flags,
                 event_candidates=event_candidates,
                 event_candidate_summary=(
-                    event_candidate_summary))
+                    event_candidate_summary),
+                stale_drop_ids=stale_drop_ids,
+                edgar_selection=edgar_plan,
+                failure_decided_ids=list(failure_ids),
+                edgar_outcomes=(
+                    outcomes if outcomes is not None
+                    else pending_edgar_outcomes(
+                        edgar_plan,
+                        prior_transport_failure_ids=(
+                            submitted_prior_ids
+                            if prior_ids is None
+                            else prior_ids))))
         except DecisionIndexError as exc:
             raise TriageActionsError(
                 exc.reason, exc.detail) from exc
@@ -1383,12 +1455,41 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             # identical partition read as shifted; the repair
             # re-Puts the candidate with its fresher
             # candidates under the same keys.
+            # EDGAR outcomes / failure_decided are derived
+            # post-scrape from the standing scrape results,
+            # not partition identity: a final standing report
+            # and this dispatch's pending candidate are the
+            # same partition. The prior-ID conflict check
+            # below guards the one outcome input that is not
+            # derivable from the store.
             strip = ("schema", "event_candidates",
-                     "event_candidate_summary")
-            return {k: v for k, v in existing.items()
-                    if k not in strip} == \
-                {k: v for k, v in candidate.items()
-                 if k not in strip}
+                     "event_candidate_summary",
+                     "edgar_outcomes", "failure_decided_ids")
+            existing_cmp = {k: v for k, v in existing.items()
+                            if k not in strip}
+            candidate_cmp = {k: v for k, v in candidate.items()
+                             if k not in strip}
+            for cmp_ in (existing_cmp, candidate_cmp):
+                cmp_["counts"] = {
+                    k: v for k, v in cmp_["counts"].items()
+                    if k != "failure_decided"}
+            if existing.get("schema") not in (
+                    "triage-report/v8", "triage-report/v9") \
+                    and not candidate_cmp.get("stale_drop_ids"):
+                # Pre-v8 standing report, no stale drops: the
+                # EDGAR fields are new-schema bookkeeping, not
+                # a shifted partition; repair re-Puts v9.
+                candidate_cmp.pop("stale_drop_ids", None)
+                candidate_cmp.pop("edgar_selection", None)
+                candidate_cmp["counts"] = {
+                    k: v for k, v in
+                    candidate_cmp["counts"].items()
+                    if k != "stale_drop"}
+                existing_cmp["counts"] = {
+                    k: v for k, v in
+                    existing_cmp["counts"].items()
+                    if k != "stale_drop"}
+            return existing_cmp == candidate_cmp
 
         if same_partition(existing_report, candidate_report(
                 standing_version)):
@@ -1434,6 +1535,83 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                     "partition with the supersede_partition "
                     "flag to complete the pair"
                     % (run_id, log_entry["version"]))
+            # Retry-bound persistence (Data BLOCK item 2):
+            # the standing report's prior transport-failure
+            # IDs are the record. A repair that forgets the
+            # input adopts them; a repair that submits a
+            # different set refuses -- correcting the record
+            # is a superseding partition, never a silent
+            # reset of the one-retry bound.
+            standing_outcomes = existing_report.get(
+                "edgar_outcomes")
+            standing_prior_ids = (
+                standing_outcomes[
+                    "prior_transport_failure_ids"]
+                if isinstance(standing_outcomes, dict)
+                else [])
+            if submitted_prior_ids and \
+                    submitted_prior_ids != standing_prior_ids:
+                raise TriageActionsError(
+                    "edgar_prior_transport_failure_conflict",
+                    "submitted edgar_prior_transport_failure_"
+                    "ids %s disagree with the standing triage "
+                    "report's persisted %s for run %r; the "
+                    "retry bound is recorded in the artifact "
+                    "and a same-partition repair cannot reset "
+                    "it -- re-dispatch with the persisted IDs, "
+                    "omit the input to adopt them, or use "
+                    "the supersede_partition flag to correct "
+                    "the record. Nothing was written"
+                    % (submitted_prior_ids,
+                       standing_prior_ids, run_id))
+            if standing_prior_ids and not submitted_prior_ids:
+                effective_prior_ids = list(standing_prior_ids)
+                prior_ids_source = "standing_report_adopted"
+                submitted_report = candidate_report(
+                    standing_version,
+                    prior_ids=effective_prior_ids)
+                report_body = serialize_triage_report(
+                    submitted_report)
+            # Preserve standing FAILURE-DECIDED log lines
+            # through the repair's pre-scrape log re-Put: the
+            # final log landed post-scrape, and overwriting
+            # it with the pre-scrape shape would resurrect
+            # failure-decided items in pending dedupe until
+            # finalization re-lands. Standing IDs come from
+            # the final report, or from the log itself when
+            # finalization crashed between log and report.
+            standing_failure_ids = list(
+                existing_report.get("failure_decided_ids")
+                or [])
+            if not standing_failure_ids and log_entry \
+                    is not None and edgar_plan["selected_ids"]:
+                standing_log_body = _read_headline_log_body(
+                    store, caps, log_entry["key"])
+                if standing_log_body is not None:
+                    try:
+                        standing_decisions = \
+                            parse_headline_reject_log(
+                                standing_log_body.decode(
+                                    "utf-8"),
+                                run_id=run_id)
+                    except (DedupeError,
+                            UnicodeDecodeError) as exc:
+                        raise TriageActionsError(
+                            "headline_log_unreadable",
+                            "standing headline log %r is "
+                            "unreadable (%s); refusing to "
+                            "repair over it"
+                            % (log_entry["key"], exc)) from exc
+                    standing_failure_ids = [
+                        d["record_id"]
+                        for d in standing_decisions
+                        if d["kind"] == "failure_decided"]
+            if standing_failure_ids:
+                log_text = build_headline_reject_log(
+                    records, reject_ids,
+                    stale_drop_ids=stale_drop_ids,
+                    failure_decided_ids=standing_failure_ids)
+                log_body = log_text.encode("utf-8")
         elif not supersede_partition:
             # Data pin 2: fail closed. A success outcome here
             # is what let Dec 27 pool decisions land against
@@ -1531,8 +1709,14 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     else:
         scrape_results_status = "to_be_put_after_scrape"
     # Puts owed by this dispatch: log + report, plus the
-    # results object unless a valid standing one is kept.
-    owed_puts = 2 if skip_scrape else 3
+    # results object unless a valid standing one is kept,
+    # plus the EDGAR finalization re-Puts when items are
+    # selected (final report always, final log when any
+    # item failure-decides -- reserved worst-case before
+    # the first Put so finalization can never strand on
+    # caps after the scrape).
+    finalization_puts = 2 if edgar_plan["selected_ids"] else 0
+    owed_puts = (2 if skip_scrape else 3) + finalization_puts
     claimed_at = (now.astimezone(timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ") if now is not None else None)
     if dry_run:
@@ -1593,6 +1777,11 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
     # generous bound, checked before the first Put so the
     # post-scrape Put cannot strand on bytes either.
     results_bytes_estimate = 0 if skip_scrape else 65536
+    if finalization_puts:
+        # Final report/log are the standing shapes plus at
+        # most 5 outcome rows / failure lines.
+        results_bytes_estimate += len(log_body) \
+            + len(report_body) + 65536
     if caps.class_a_attempts + owed_puts > CLASS_A_PER_RUN \
             or caps.put_attempts + owed_puts > PUT_PER_RUN \
             or caps.bytes_written + len(log_body) \
@@ -1681,7 +1870,9 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
             target_scraped=TARGET_FETCHABLE,
             tranche_sizes=WAVE_TRANCHES,
             time_budget_seconds=WAVE_TIME_BUDGET_SECONDS,
-            reserved_puts=1,
+            # Results object + EDGAR finalization re-Puts
+            # come out of the body budget up front.
+            reserved_puts=1 + finalization_puts,
         existing_body_lookup=lambda article_id:
                 _existing_body_content_hash(
                     store, caps,
@@ -1746,6 +1937,53 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                     % (results_key, type(exc).__name__, exc)) \
                     from exc
             scrape_results_status = "put_after_scrape"
+    edgar_outcomes = edgar_scrape_outcomes(
+        edgar_plan, scrape.get("results"),
+        prior_transport_failure_ids=effective_prior_ids)
+    failure_decided_ids = sorted(
+        edgar_outcomes["failure_decided_ids"])
+    if edgar_plan["selected_ids"]:
+        # Finalize the persisted outcomes same cycle (Data
+        # BLOCK items 1-2): re-Put the headline log with
+        # FAILURE-DECIDED lines first (pending dedupe counts
+        # the decision even if the report Put then fails),
+        # then the triage report with final outcomes + the
+        # failure_decided pool-subset bucket. A failure here
+        # fails the dispatch loud; same-run_id repair
+        # re-derives from the standing scrape results and
+        # completes the pair idempotently. Close refuses a
+        # still-pending report by name.
+        final_report = candidate_report(
+            partition_version, outcomes=edgar_outcomes,
+            failure_ids=failure_decided_ids)
+        final_report_body = serialize_triage_report(
+            final_report)
+        try:
+            if failure_decided_ids:
+                final_log_text = build_headline_reject_log(
+                    records, reject_ids,
+                    stale_drop_ids=stale_drop_ids,
+                    failure_decided_ids=failure_decided_ids)
+                writer.put(
+                    rejects_key,
+                    final_log_text.encode("utf-8"),
+                    content_type="text/plain")
+                log_text = final_log_text
+                log_body = final_log_text.encode("utf-8")
+            writer.put(report_key, final_report_body,
+                       content_type="application/json")
+        except Exception as exc:
+            raise TriageActionsError(
+                "edgar_outcomes_finalize_put_failed",
+                "finalizing EDGAR outcomes for run %r "
+                "failed (%s: %s); the standing report may "
+                "still read pending_scrape and close will "
+                "refuse it by name. Rerun the same run_id "
+                "to repair -- outcomes re-derive from the "
+                "standing scrape results"
+                % (run_id, type(exc).__name__, exc)) from exc
+        submitted_report = final_report
+        report_body = final_report_body
     items_seen = completeness["items_seen"]
     yield_report = {
         "items_seen": items_seen,
@@ -1753,6 +1991,8 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         "ranked_pool": len(ranked_pool_ids),
         "not_selected_below_pool": len(below_pool_ids),
         "already_curated": len(already_curated_ids),
+        "stale_drop": len(stale_drop_ids),
+        "failure_decided": len(failure_decided_ids),
         "fetchable_bodies": scrape.get(
             "fetchable_bodies", scrape["scraped"]),
         "fetchable_per_100_headlines": (
@@ -1784,7 +2024,16 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                           else "hand_carried"),
         "dedupe_block": dedupe_block_summary,
         "rejects_key": rejects_key,
-        "reject_log_lines": len(reject_ids),
+        "reject_log_lines": len(reject_ids)
+        + len(stale_drop_ids) + len(failure_decided_ids),
+        "stale_drop_ids": stale_drop_ids,
+        "failure_decided_ids": failure_decided_ids,
+        "edgar_selection": edgar_plan,
+        "edgar_outcomes": edgar_outcomes,
+        "edgar_prior_transport_failure_ids":
+            list(effective_prior_ids),
+        "edgar_prior_transport_failure_source":
+            prior_ids_source,
         "triage_report_key": report_key,
         "partition_version": partition_version,
         "supersede_partition": supersede_partition,
@@ -1867,6 +2116,11 @@ def main(argv=None):
                         help="Prior cycle below-pool + "
                              "unscraped remainder IDs, for "
                              "the resurface count.")
+    parser.add_argument(
+        "--edgar-prior-transport-failure-ids", default="",
+        help="Selected EDGAR IDs that already burned their "
+             "one transport retry in a prior cycle; a second "
+             "transport failure is failure-decided by name.")
     parser.add_argument("--already-curated-ids", default="",
                         help="Cross-tick dedupe bucket IDs from "
                              "the pre-triage dedupe report "
@@ -1925,6 +2179,8 @@ def main(argv=None):
             args.prior_undecided_ids)
         already_curated_ids = parse_id_list(
             args.already_curated_ids)
+        edgar_prior_transport_failure_ids = parse_id_list(
+            args.edgar_prior_transport_failure_ids)
         _validate_audit_sample_size(args.audit_sample_size)
         # Same dispatch-path guard as run_triage_dispatch, run
         # before writer/store construction so an over-limit
@@ -1990,6 +2246,8 @@ def main(argv=None):
             prior_undecided_ids=(
                 prior_undecided_ids
                 if args.prior_undecided_ids.strip() else None),
+            edgar_prior_transport_failure_ids=(
+                edgar_prior_transport_failure_ids),
             audit_sample_size=args.audit_sample_size,
             writer=writer, dry_run=(args.mode == "dry-run"),
             now=datetime.now(timezone.utc),
