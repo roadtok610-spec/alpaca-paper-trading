@@ -184,6 +184,20 @@ miss was exactly a carry trigger that lived in memory
 instead of the artifact. No ranking semantics change: code
 flags and logs, Data still ranks.
 
+Event-dedupe stage 1 (triage-report/v7, Primary ruling
+#pipeline ts 1798826861.854229): the dispatch derives log-only
+event candidates (event_dedupe.py, three signal classes)
+against prior-cycle accepts -- decision-index brief entries
+from other runs on this date and the two prior dates, records
+read from those runs' normalized batches on the same caps
+ledger (Class B: 3 index reads + manifest/batches per run
+carrying briefs). An absent/malformed index or an unreadable
+prior run is a named gap in the persisted summary, never a
+triage failure and never a silent smaller comparison set: the
+instrument must not break curation, and calibration must see
+exactly what it compared against. Cap refusals still fail
+closed. No bucket/rank/reject change; never auto-rejecting.
+
 Canonical-URL validation (triage-report/v6, Primary ruling
 #pipeline ts 1798761986.024289): the dispatch derives
 log-only canonical-URL flags from the run records
@@ -201,7 +215,7 @@ import json
 import os
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .caps import (
     BYTES_PER_RUN,
@@ -225,6 +239,8 @@ from .decision_index import (
     build_triage_report,
     derive_canonical_url_flags,
     derive_unfetchable_domain_flags,
+    index_key,
+    parse_index,
     parse_scrape_results,
     parse_triage_report,
     select_triage_report_key,
@@ -247,6 +263,7 @@ from .duplicate_guard import (
     validate_window_key,
     window_key_from_run_id,
 )
+from .event_dedupe import derive_event_candidates
 from .fetcher import NoFollowTransport
 from .headline_triage import (
     TARGET_FETCHABLE,
@@ -503,6 +520,116 @@ def _load_run(store, run_id, caps):
 
 
 AUDIT_SAMPLE_SPEC_SIZE = 5
+
+
+def _load_prior_accepts(store, caps, *, date_str, run_id):
+    """Prior-cycle accepts for event-dedupe stage 1.
+
+    Comparison set v1: decision-index ``brief`` entries from
+    runs other than the current run, on ``date_str`` and the
+    two prior dates (the 48 h published window is applied in
+    event_dedupe; three index dates cover it). Records come
+    from each brief-carrying run's manifest-named normalized
+    batches. Every read charges the caps ledger; a cap refusal
+    propagates (fail closed). Absent/malformed index objects
+    and unreadable prior runs degrade to named gaps in the
+    returned per-date states -- log-only calibration must
+    neither break triage nor silently compare against less.
+    """
+    accepts = []
+    states = []
+    base = date.fromisoformat(date_str)
+    for offset in (0, 1, 2):
+        partition = (base - timedelta(days=offset)).isoformat()
+        state = {"date": partition, "status": "absent",
+                 "briefs_loaded_count": 0, "run_gaps": []}
+        states.append(state)
+        caps.reserve(class_b=1)
+        try:
+            body = store.get_object(index_key(partition))
+        except StoreObjectAbsent:
+            continue
+        except R2StoreError:
+            # Transient store read failure on a prior date is
+            # an unreadable comparison set, not a triage
+            # failure: named gap, never a silent smaller set
+            # (Data BLOCK @d9b9f88). Cap refusals above still
+            # propagate fail-closed.
+            state["status"] = "unreadable_gap"
+            state["run_gaps"].append("index_unreadable")
+            continue
+        try:
+            index = parse_index(body, expected_date=partition)
+        except DecisionIndexError as exc:
+            state["status"] = "malformed_gap"
+            state["run_gaps"].append(
+                "index_malformed:%s" % exc.reason)
+            continue
+        state["status"] = "read"
+        for run in index["runs"]:
+            if run["run_id"] == run_id:
+                continue
+            brief_ids = [entry[0] for entry in run["entries"]
+                         if entry[2] == "brief"]
+            if not brief_ids:
+                continue
+            try:
+                manifest = _get_json(
+                    store, run["manifest_key"], caps)
+                if not isinstance(manifest, dict) or not \
+                        isinstance(manifest.get("objects"),
+                                   list):
+                    raise TriageActionsError(
+                        "manifest_malformed",
+                        "prior manifest %r is not a dict with "
+                        "an objects list"
+                        % (run["manifest_key"],))
+                records = []
+                for obj in manifest["objects"]:
+                    if not isinstance(obj, dict) \
+                            or obj.get("layer") != "normalized":
+                        continue
+                    key = obj.get("key")
+                    if not isinstance(key, str) or not \
+                            key.startswith(NORMALIZED_PREFIX):
+                        raise TriageActionsError(
+                            "manifest_normalized_key_invalid",
+                            "normalized object key %r is "
+                            "outside %s" % (key,
+                                            NORMALIZED_PREFIX))
+                    batch = _get_json(store, key, caps)
+                    if not isinstance(batch, dict) or not \
+                            isinstance(batch.get("records"),
+                                       list):
+                        raise TriageActionsError(
+                            "normalized_batch_malformed",
+                            "normalized batch %r has no "
+                            "records list" % (key,))
+                    records.extend(batch["records"])
+            except TriageActionsError as exc:
+                state["run_gaps"].append(
+                    "%s:%s" % (run["run_id"], exc.reason))
+                continue
+            except R2StoreError:
+                state["run_gaps"].append(
+                    "%s:store_unreadable" % run["run_id"])
+                continue
+            by_id = {r.get("record_id"): r for r in records
+                     if isinstance(r, dict)}
+            for brief_id in brief_ids:
+                record = by_id.get(brief_id)
+                if record is None:
+                    state["run_gaps"].append(
+                        "%s:brief_record_missing:%s"
+                        % (run["run_id"], brief_id))
+                    continue
+                accepts.append({
+                    "record": record,
+                    "run_id": run["run_id"],
+                    "date": partition,
+                })
+                state["briefs_loaded_count"] += 1
+    return accepts, states
 
 
 def audit_sample_size_warning(requested, *, strata_sizes,
@@ -1086,6 +1213,14 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
         pre_tie_break_ranked_pool_ids)
     canonical_url_flags = derive_canonical_url_flags(
         by_id, ranked_pool_ids, below_pool_ids)
+    prior_accepts, comparison_dates = _load_prior_accepts(
+        store, caps, date_str=date_str, run_id=run_id)
+    event_candidates, event_candidate_summary = \
+        derive_event_candidates(
+            by_id, ranked_pool_ids, below_pool_ids,
+            prior_accepts)
+    event_candidate_summary["comparison_dates"] = \
+        comparison_dates
     flagged_pool = [f for f in unfetchable_flags
                     if f["bucket"] == "ranked_pool"]
     if flagged_pool and pre_tie_break_ranked_pool_ids is None:
@@ -1134,7 +1269,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 unfetchable_domain_flags=unfetchable_flags,
                 pre_tie_break_ranked_pool_ids=(
                     pre_tie_break_ranked_pool_ids),
-                canonical_url_flags=canonical_url_flags)
+                canonical_url_flags=canonical_url_flags,
+                event_candidates=event_candidates,
+                event_candidate_summary=(
+                    event_candidate_summary))
         except DecisionIndexError as exc:
             raise TriageActionsError(
                 exc.reason, exc.detail) from exc
@@ -1235,8 +1373,25 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 % (standing_report_key,
                    existing_report["manifest_key"],
                    manifest_key))
-        if existing_report == candidate_report(
-                standing_version):
+        def same_partition(existing, candidate):
+            # Partition identity is the buckets and their
+            # footing fields. Event candidates are log-only
+            # and depend on comparison-set store state at
+            # dispatch time (an index landing later changes
+            # comparison_dates), so they -- and the schema
+            # version that carries them -- never make an
+            # identical partition read as shifted; the repair
+            # re-Puts the candidate with its fresher
+            # candidates under the same keys.
+            strip = ("schema", "event_candidates",
+                     "event_candidate_summary")
+            return {k: v for k, v in existing.items()
+                    if k not in strip} == \
+                {k: v for k, v in candidate.items()
+                 if k not in strip}
+
+        if same_partition(existing_report, candidate_report(
+                standing_version)):
             # Repair of the standing pair: deterministic
             # keys/content at the standing version, never a
             # new version for the same partition.
@@ -1649,6 +1804,10 @@ def run_triage_dispatch(store, transport, *, run_id, date_str,
                 "canonical_url_validation_version"],
         "canonical_url_flags":
             submitted_report["canonical_url_flags"],
+        "event_candidates":
+            submitted_report["event_candidates"],
+        "event_candidate_summary":
+            submitted_report["event_candidate_summary"],
         "audit_sample_ids":
             list(submitted_report["audit_sample_ids"]),
         "audit_sample_below_pool_ids": list(

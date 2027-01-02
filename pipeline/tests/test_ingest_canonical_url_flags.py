@@ -203,7 +203,7 @@ class ReportSchemaTestCase(unittest.TestCase):
 
     def test_v6_round_trip(self):
         report = self.build()
-        self.assertEqual(report["schema"], "triage-report/v6")
+        self.assertEqual(report["schema"], "triage-report/v7")
         self.assertEqual(
             report["canonical_url_validation_version"],
             CANONICAL_URL_VALIDATION_VERSION)
@@ -233,6 +233,8 @@ class ReportSchemaTestCase(unittest.TestCase):
         stored["schema"] = "triage-report/v5"
         del stored["canonical_url_validation_version"]
         del stored["canonical_url_flags"]
+        del stored["event_candidates"]
+        del stored["event_candidate_summary"]
         parsed = parse_triage_report(
             json.dumps(stored).encode("utf-8"),
             expected_date=DATE, expected_run_id=RUN)

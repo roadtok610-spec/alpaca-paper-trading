@@ -111,7 +111,7 @@ class TriageReportV2TestCase(unittest.TestCase):
 
     def test_v2_rank_preserved_verbatim(self):
         report = self.build()
-        self.assertEqual(report["schema"], "triage-report/v6")
+        self.assertEqual(report["schema"], "triage-report/v7")
         # Rank order, NOT sorted: rid(3) outranks rid(2).
         self.assertEqual(report["ranked_pool_ids"],
                          [rid(3), rid(2)])
@@ -277,7 +277,7 @@ class DispatchTestCase(unittest.TestCase):
             self.assertNotIn(rid(i), fetched)
         self.assertEqual(report["reject_log_lines"], 1)
         self.assertEqual(
-            report["triage_report"]["schema"], "triage-report/v6")
+            report["triage_report"]["schema"], "triage-report/v7")
         self.assertEqual(
             report["false_negative_sampling"]["denominators"],
             {"headline_rejects": 1,

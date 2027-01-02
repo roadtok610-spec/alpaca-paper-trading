@@ -55,7 +55,7 @@ def build(**over):
 class AuditFieldsTestCase(unittest.TestCase):
     def test_v5_carries_exact_sample_and_rule(self):
         report = build()
-        self.assertEqual(report["schema"], "triage-report/v6")
+        self.assertEqual(report["schema"], "triage-report/v7")
         self.assertEqual(
             report["audit_sample_ids"],
             expected_sample([rid(i) for i in range(1, 11)], 5))
@@ -139,7 +139,9 @@ class AuditFieldsTestCase(unittest.TestCase):
                     "unfetchable_domain_flags",
                     "pre_tie_break_ranked_pool_ids",
                     "canonical_url_validation_version",
-                    "canonical_url_flags"):
+                    "canonical_url_flags",
+                    "event_candidates",
+                    "event_candidate_summary"):
             del stored[key]
         stored["schema"] = "triage-report/v2"
         parsed = parse_triage_report(stored)

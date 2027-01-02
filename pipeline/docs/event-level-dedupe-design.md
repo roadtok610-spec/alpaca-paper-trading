@@ -1,13 +1,29 @@
 # Event-level dedupe — design note
 
-Status: **proposal for Data review and Primary ruling. Nothing here
-changes dedupe behaviour.** No record is filtered, merged, or
-re-ranked by this note, and no schema changes land with it. It exists
-because the QA decision-quality audit of the Dec 31, 2026 Phase 4
-cycles found 4 double-accepted event groups — the same underlying
-event briefed twice from different records — and recommended
-event-level dedupe. Pipeline proposes below; Data reviews; Primary
-rules before any implementation PR.
+Status: **stage 1 built log-only as amended by Primary's ruling
+(#pipeline ts 1798826861.854229, confirmed ts 1798830368.750919 /
+1798833957.058659); stages 2-3 remain proposals.** The Dec 31
+replay showed the rule as originally designed catches 0/4
+double-accepted groups (1 same-cycle / 3 cross-cycle, max
+cross-cycle Jaccard 0.25, no cross-cycle corroboration), so
+Primary ruled to amend the logging, not the gate: three separately
+tagged signal classes against prior-cycle accepts within 48 h
+(comparison set `prior-cycle-accepts/v1`), persisted in
+triage-report/v7 with matched tokens + source fields, per-class
+counts including zero, and verdict null until Data's stage-2
+verdicts. Classes: (1) headline Jaccard >= 0.6 + corroboration
+(URL-slug numerics never corroborate -- headline-derived, tagged
+`headline_extension` in class 2); (2) company/numeric-token match
+including URL slug; (3) EDGAR filer-name-token match against a
+prior-cycle accept (CIK from title/URL only, never the accession
+prefix; verdicts split same-event vs same-filer-different-event).
+Nothing is filtered, merged, re-ranked, or auto-rejected. The
+original proposal below is kept as the design record; where it
+differs from this paragraph (same-run scope, single rule), the
+ruling governs. It exists because the QA decision-quality audit of
+the Dec 31, 2026 Phase 4 cycles found 4 double-accepted event
+groups — the same underlying event briefed twice from different
+records — and recommended event-level dedupe.
 
 ## What exists today, and why it cannot catch this
 

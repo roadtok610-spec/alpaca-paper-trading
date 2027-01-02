@@ -79,7 +79,7 @@ def scraped_entry(n, rank):
 class CoreTestCase(unittest.TestCase):
     def test_v5_report_names_results_key_by_partition(self):
         base = report()
-        self.assertEqual(base["schema"], "triage-report/v6")
+        self.assertEqual(base["schema"], "triage-report/v7")
         self.assertEqual(
             base["scrape_results_key"],
             "curated-index/scrape-results/%s/%s.json"
@@ -105,7 +105,9 @@ class CoreTestCase(unittest.TestCase):
                     "unfetchable_domain_flags",
                     "pre_tie_break_ranked_pool_ids",
                     "canonical_url_validation_version",
-                    "canonical_url_flags"):
+                    "canonical_url_flags",
+                    "event_candidates",
+                    "event_candidate_summary"):
             del stored[key]
         stored["schema"] = "triage-report/v3"
         parsed = parse_triage_report(stored)
@@ -480,7 +482,9 @@ class CloseStrictnessTestCase(unittest.TestCase):
                     "unfetchable_domain_flags",
                     "pre_tie_break_ranked_pool_ids",
                     "canonical_url_validation_version",
-                    "canonical_url_flags"):
+                    "canonical_url_flags",
+                    "event_candidates",
+                    "event_candidate_summary"):
             del stored[key]
         stored["schema"] = "triage-report/v3"
         store.objects[report_key] = json.dumps(stored).encode()

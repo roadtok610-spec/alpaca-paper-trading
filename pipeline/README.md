@@ -831,8 +831,14 @@ to dormant.
   candidate flags first (`event-candidate/v1`, mirroring the
   canonical-URL flags pattern), Data-confirmed verdicts second,
   suppression only on measured precision and never auto-rejecting;
-  ingest never drops records. Proposal only — no behaviour or
-  schema change until Data reviews and Primary rules.
+  ingest never drops records. Stage 1 built log-only as amended
+  by Primary's ruling after the Dec 31 replay (0/4 as designed):
+  three signal classes (headline Jaccard + corroboration,
+  company/numeric incl. URL slug tagged headline-extension, EDGAR
+  filer-name token) against prior-cycle accepts within 48 h,
+  persisted in triage-report/v7 with matched tokens + source
+  fields and per-class counts including zero; verdicts null until
+  stage 2, never auto-rejecting.
 - `docs/decision-index-design.md` — per-date decision index
   design note (q15 dedupe cap): Primary ruled Dec 25, 2026
   that fail-loud stands with no silent narrowing and q15
