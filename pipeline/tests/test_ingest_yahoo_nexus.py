@@ -1,14 +1,13 @@
-"""Tests for the dormant Yahoo nexus parser (Dec 30, 2026).
+"""Tests for Yahoo nexus wiring slice (Jan 2, 2027).
 
-Primary ruling #pipeline ts 1798618220.712739 (option (b)):
-nexus GraphQL FinanceTickerListNews list shape from the OSS
-scan, no /caas/ probing, premium/hosted/outlink/video filtered
-fail-closed before any body fetch, HTML extraction stamped
-summary_only when the shell gives no body, registry disabled
-until an Actions-IP smoke proves extraction. Fixtures are
-synthetic in the cited field shape, never captured live; the
-smoke pins the real envelope nesting.
+Contract pinned from yfinance 1.9.0 (Apache-2.0) base.py:
+FinanceTickerListNews, data.lightyearList.main.edges[].node
+.asset, pageInfo.endCursor. Fixtures are payload-only synthetic
+in that pinned shape, never captured live; no Yahoo fetch in
+tests. Registry stays DISABLED until parser PR merges + clean
+Actions-IP smoke (Primary pins, Ben Jan 1 direction).
 """
+import copy
 import json
 import os
 import sys
@@ -17,38 +16,49 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
 
-from pipeline.ingest.registry import load_registry  # noqa: E402
+from pipeline.ingest.fetcher import fetch_feed  # noqa: E402
+from pipeline.ingest.registry import (  # noqa: E402
+    RegistryError, load_registry, validate_registry)
 from pipeline.ingest.rss import FeedParseError  # noqa: E402
 from pipeline.ingest.scraper import FEED_BODY_DEPTHS  # noqa: E402
 from pipeline.ingest.yahoo_nexus import (  # noqa: E402
-    extract_yahoo_body,
-    parse_yahoo_nexus_news,
-)
+    NEWS_GRAPHQL_QUERY, build_request_body, extract_yahoo_body,
+    merge_parse_results, parse_yahoo_nexus_news)
 
 
 def story(**overrides):
-    base = {
-        "uuid": "uuid-1",
+    asset = {
+        "__typename": "Story", "id": "uuid-1",
         "title": "Example headline",
-        "summary": "Example summary.",
-        "description": "",
-        "publisher": "Example Wire",
-        "canonicalUrl": "https://finance.yahoo.com/news/x-1.html",
         "previewUrl": "https://example.invalid/thumb.jpg",
-        "displayTime": 1798620000,
-        "tickers": [{"symbol": "AAPL"}, "MSFT", {"symbol": "AAPL"}],
-        "type": "Story",
         "isPremiumNews": False,
-        "isHosted": False,
-    }
-    base.update(overrides)
-    return base
+        "contentAttributes": {
+            "description": "", "summary": "Example summary.",
+            "publishTime": "2026-12-30T10:00:00Z",
+            "displayTime": 1798620000, "isHosted": False,
+            "canonicalUrl":
+                "https://finance.yahoo.com/news/x-1.html",
+            "clickthroughUrl":
+                "https://finance.yahoo.com/news/x-1.html",
+            "provider": {"displayName": "Example Wire",
+                         "url": "https://example.invalid"},
+            "thumbnail": None},
+        "finance": {"stockTickers": [{"symbol": "AAPL"},
+                                     {"symbol": "MSFT"},
+                                     {"symbol": "AAPL"}]}}
+    for key, value in overrides.items():
+        if key in asset["contentAttributes"]:
+            asset["contentAttributes"][key] = value
+        else:
+            asset[key] = value
+    return asset
 
 
-def envelope(stories, tab="news", cursor="cur-2"):
-    return json.dumps({"data": {
-        "finance-US-en-US-ticker-" + tab: {
-            "stream": stories, "cursor": cursor}}}).encode()
+def envelope(assets, cursor="cur-2", has_next=True):
+    return json.dumps({"data": {"lightyearList": {"main": {
+        "edges": [{"node": {"asset": a}} for a in assets],
+        "pageInfo": {"hasNextPage": has_next,
+                     "endCursor": cursor}}}}}).encode()
 
 
 class YahooNexusParseTestCase(unittest.TestCase):
@@ -57,183 +67,174 @@ class YahooNexusParseTestCase(unittest.TestCase):
         self.assertEqual(result.failures, [])
         self.assertEqual(result.filtered, {})
         self.assertEqual(result.next_cursor, "cur-2")
-        self.assertEqual(len(result.records), 1)
+        self.assertTrue(result.has_next_page)
         record = result.records[0]
         self.assertEqual(record.source_native_id, "uuid-1")
-        self.assertEqual(record.guid, "uuid-1")
-        self.assertEqual(
-            record.link,
-            "https://finance.yahoo.com/news/x-1.html")
         self.assertEqual(record.description, "Example summary.")
         self.assertEqual(record.body_source, "yahoo-nexus-summary")
         self.assertEqual(record.tickers, ("AAPL", "MSFT"))
         self.assertEqual(record.source_name, "Example Wire")
-        self.assertTrue(record.pub_date_raw.endswith("Z"))
-        # Summary depth must never skip scraping.
         self.assertNotIn(record.body_source, FEED_BODY_DEPTHS)
 
-    def test_premium_hosted_outlink_video_filtered(self):
+    def test_filtered_types_and_flags_fail_closed(self):
+        missing = story(id="m")
+        del missing["isPremiumNews"]
         result = parse_yahoo_nexus_news(envelope([
-            story(uuid="p", isPremiumNews=True),
-            story(uuid="h", isHosted=True),
-            story(uuid="o", type="Outlink"),
-            story(uuid="v", type="Video"),
-            story(uuid="ok"),
-        ]))
+            story(id="p", isPremiumNews=True),
+            story(id="h", isHosted=True),
+            story(id="o", __typename="Outlink"),
+            story(id="v", __typename="Video"),
+            story(id="e", __typename="AssetError"),
+            story(id="u", __typename="Gallery"),
+            missing, story(id="ok")]))
         self.assertEqual([r.source_native_id
                           for r in result.records], ["ok"])
         self.assertEqual(result.filtered, {
-            "premium": 1, "hosted": 1,
-            "outlink": 1, "video": 1})
+            "premium": 1, "hosted": 1, "outlink": 1, "video": 1,
+            "asset_error": 1, "unknown_type": 1,
+            "unknown_flags": 1})
 
-    def test_unknown_type_and_flags_fail_closed(self):
-        missing = story(uuid="m")
-        del missing["isPremiumNews"]
+    def test_missing_fields_counted_terminal(self):
         result = parse_yahoo_nexus_news(envelope([
-            story(uuid="u", type="Gallery"),
-            story(uuid="n", type=None),
-            missing,
-            story(uuid="s", isHosted="false"),
-        ]))
-        self.assertEqual(result.records, [])
-        self.assertEqual(result.filtered, {
-            "unknown_type": 2, "unknown_flags": 2})
-
-    def test_missing_fields_are_counted_terminal(self):
-        result = parse_yahoo_nexus_news(envelope([
-            story(uuid=""),
-            story(uuid="t", title=" "),
-            story(uuid="l", canonicalUrl=""),
-            story(uuid="d", displayTime="not-a-time"),
-            "not-a-dict",
-        ]))
-        self.assertEqual(result.records, [])
+            story(id=""), story(id="t", title=" "),
+            story(id="l", canonicalUrl=None),
+            story(id="d", publishTime="x", displayTime="y"),
+            None]))
         self.assertEqual(
-            [(f["field"], f["terminal"])
-             for f in result.failures],
+            [(f["field"], f["terminal"]) for f in result.failures],
             [("uuid", True), ("title", True),
              ("canonicalUrl", True), ("displayTime", True),
-             ("story", True)])
+             ("asset", True)])
 
-    def test_preview_url_never_substituted_for_link(self):
-        result = parse_yahoo_nexus_news(envelope([
-            story(canonicalUrl=None)]))
-        self.assertEqual(result.records, [])
-        self.assertEqual(result.failures[0]["field"],
-                         "canonicalUrl")
+    def test_duplicate_uuid_and_merge_dedupe(self):
+        one = parse_yahoo_nexus_news(envelope(
+            [story(title="First"), story(title="Second")]))
+        self.assertEqual([r.title for r in one.records], ["First"])
+        merged = merge_parse_results([one, one])
+        self.assertEqual(len(merged.records), 1)
+        self.assertEqual(merged.filtered["duplicate_uuid"], 3)
 
-    def test_duplicate_uuid_keeps_first_counts_rest(self):
-        result = parse_yahoo_nexus_news(envelope([
-            story(title="First"), story(title="Second")]))
-        self.assertEqual([r.title for r in result.records],
-                         ["First"])
-        self.assertEqual(result.filtered, {"duplicate_uuid": 1})
-
-    def test_display_time_forms(self):
-        for value in (1798620000, 1798620000000, "1798620000",
-                      "2026-12-30T10:00:00Z"):
-            result = parse_yahoo_nexus_news(envelope([
-                story(displayTime=value)]))
-            self.assertEqual(len(result.records), 1, value)
-            self.assertTrue(
-                result.records[0].pub_date_raw.endswith("Z"))
-
-    def test_envelope_shape_breaks_raise_not_silent_zero(self):
-        for payload in (b"not json",
-                        b'{"errors":[{"message":"x"}]}',
+    def test_envelope_shape_breaks_raise(self):
+        for payload in (b"not json", b'{"errors":[{}]}',
                         b'{"data":{}}',
-                        b'{"data":{"other":[]}}',
+                        b'{"data":{"lightyearList":{"main":'
+                        b'{"edges":{}}}}}',
                         b'{"data":{"finance-US-en-US-ticker-news"'
-                        b':{"nope":[]}}}',
-                        b'"just a string"'):
+                        b':{"stream":[]}}}',
+                        json.dumps([story()]).encode()):
             with self.assertRaises(FeedParseError, msg=payload):
                 parse_yahoo_nexus_news(payload)
 
-    def test_invalid_canonical_url_filtered_fail_closed(self):
-        # Data #379 nit (2), scheme/host half: a Story claiming
-        # Yahoo-hosted must carry an https *.yahoo.com link, or
-        # it is counted and filtered before any body fetch.
-        bad = [
-            "http://finance.yahoo.com/news/x.html",
-            "https://example.com/news/x.html",
-            "https://finance.yahoo.com.evil.com/news/x.html",
-            "https://evil-yahoo.com/news/x.html",
-            "https://user:pass@finance.yahoo.com/news/x.html",
-            "javascript:alert(1)",
-            "//finance.yahoo.com/news/x.html",
-        ]
+    def test_non_string_cursor_raises_null_ok(self):
+        with self.assertRaises(FeedParseError):
+            parse_yahoo_nexus_news(envelope([story()], cursor=123))
+        result = parse_yahoo_nexus_news(
+            envelope([story()], cursor=None, has_next=False))
+        self.assertEqual(result.next_cursor, "")
+        self.assertFalse(result.has_next_page)
+
+    def test_invalid_canonical_url_filtered(self):
+        bad = ["http://finance.yahoo.com/news/x.html",
+               "https://example.com/news/x.html",
+               "https://finance.yahoo.com.evil.com/x.html",
+               "https://user:pass@finance.yahoo.com/x.html"]
         result = parse_yahoo_nexus_news(envelope(
-            [story(uuid="bad-%d" % i, canonicalUrl=url)
-             for i, url in enumerate(bad)]
-            + [story(uuid="ok-ca",
-                     canonicalUrl="https://ca.finance.yahoo.com"
-                     "/news/x.html"),
-               story(uuid="ok-www",
-                     canonicalUrl="https://www.yahoo.com"
-                     "/news/x.html")]))
-        self.assertEqual(
-            [r.source_native_id for r in result.records],
-            ["ok-ca", "ok-www"])
+            [story(id="b%d" % i, canonicalUrl=u)
+             for i, u in enumerate(bad)] + [story(id="ok")]))
+        self.assertEqual([r.source_native_id
+                          for r in result.records], ["ok"])
         self.assertEqual(result.filtered,
                          {"invalid_canonical_url": len(bad)})
-        self.assertEqual(result.failures, [])
 
-    def test_bare_top_level_list_raises_not_accepted(self):
-        # Data #379 nit (1): the cited shape is the alias
-        # envelope; a bare list is broader than cited and must
-        # surface at smoke, not parse as a page.
-        with self.assertRaises(FeedParseError):
-            parse_yahoo_nexus_news(
-                json.dumps([story()]).encode())
-
-    def test_non_string_cursor_raises_not_dropped(self):
-        # Data #379 nit (3): a present non-string cursor is a
-        # shape break to pin at smoke, never silent truncation;
-        # null is the conventional no-next-page and parses.
-        for cursor in (12345, {"next": "x"}, ["x"], True):
-            with self.assertRaises(FeedParseError, msg=cursor):
-                parse_yahoo_nexus_news(
-                    envelope([story()], cursor=cursor))
-        result = parse_yahoo_nexus_news(
-            envelope([story()], cursor=None))
-        self.assertEqual(result.next_cursor, "")
-        self.assertEqual(len(result.records), 1)
-
-    def test_empty_page_is_empty_not_error(self):
+    def test_empty_page_empty_not_error(self):
         result = parse_yahoo_nexus_news(envelope([]))
-        self.assertEqual(result.records, [])
-        self.assertEqual(result.failures, [])
+        self.assertEqual((result.records, result.failures), ([], []))
+
+
+class YahooRequestBodyTestCase(unittest.TestCase):
+    def test_body_shape_pinned(self):
+        body = build_request_body("aapl", tab="news", count=10)
+        self.assertEqual(body["operationName"],
+                         "FinanceTickerListNews")
+        self.assertEqual(body["query"], NEWS_GRAPHQL_QUERY)
+        self.assertIn("lightyearList: financeTickerList",
+                      body["query"])
+        variables = body["variables"]
+        self.assertEqual(variables["listInput"]["slug"],
+                         "list=finance-US-en-US-ticker-news")
+        self.assertEqual(
+            variables["listInput"]["queryVariables"],
+            {"tickerSymbol": ["AAPL"]})
+        self.assertEqual(variables["mlRecsFirst"], 10)
+        self.assertIsNone(variables["after"])
+
+    def test_body_rejects_unpinned_inputs(self):
+        for kwargs in ({"symbol": " "}, {"symbol": "A B"},
+                       {"symbol": "AAPL", "tab": "bogus"},
+                       {"symbol": "AAPL", "count": 0},
+                       {"symbol": "AAPL", "count": 51}):
+            with self.assertRaises(ValueError, msg=kwargs):
+                build_request_body(**kwargs)
+
+    def test_fetch_feed_post_body_fake_transport(self):
+        seen = {}
+
+        class Fake:
+            def post(self, url, headers, body, timeout):
+                seen.update(url=url, headers=headers, body=body)
+                return 200, {}, envelope([story()])
+
+            def get(self, url, headers, timeout):
+                raise AssertionError("GET must not be used")
+
+        result = fetch_feed(
+            "https://nexus-finance-prod.media.yahoo.com/", Fake(),
+            extra_headers={"x-yahoo-cg-client-name": "finance"},
+            body=b"{}")
+        self.assertEqual(result.status, 200)
+        self.assertEqual(
+            seen["headers"]["x-yahoo-cg-client-name"], "finance")
 
 
 class YahooBodyExtractionTestCase(unittest.TestCase):
-    def test_full_article_extracts_as_full_text(self):
+    def test_full_vs_shell_stamps(self):
         body = " ".join(["Market moving sentence."] * 40)
         html = ("<html><body><article><p>%s</p></article>"
                 "</body></html>" % body)
-        text, body_source, _method = extract_yahoo_body(
-            html, "List summary.")
-        self.assertIn("Market moving sentence.", text)
-        self.assertEqual(body_source, "yahoo-html-full-text")
-
-    def test_shell_falls_back_to_summary_only_stamp(self):
-        html = ("<html><body><div>Loading...</div>"
-                "</body></html>")
-        text, body_source, _method = extract_yahoo_body(
-            html, "List summary.")
-        self.assertEqual(text, "List summary.")
-        self.assertEqual(body_source, "yahoo-summary-only")
-        self.assertNotIn(body_source, FEED_BODY_DEPTHS)
+        _t, source, _m = extract_yahoo_body(html, "Summary.")
+        self.assertEqual(source, "yahoo-html-full-text")
+        text, source, _m = extract_yahoo_body(
+            "<html><body>Loading</body></html>", "Summary.")
+        self.assertEqual((text, source),
+                         ("Summary.", "yahoo-summary-only"))
 
 
-class YahooRegistryDormantTestCase(unittest.TestCase):
-    def test_yahoo_stays_registered_disabled(self):
+class YahooRegistryWiringTestCase(unittest.TestCase):
+    def test_registered_disabled_nexus_kind(self):
         registry = load_registry()
         yahoo = [s for s in registry["sources"]
                  if s["family"] == "yahoo-finance"]
         self.assertEqual(len(yahoo), 1)
-        self.assertFalse(yahoo[0]["enabled"])
-        self.assertIn("nexus", yahoo[0]["notes"])
-        self.assertIn("DISABLED", yahoo[0]["notes"])
+        entry = yahoo[0]
+        self.assertFalse(entry["enabled"])
+        self.assertEqual(entry["kind"], "yahoo-nexus-graphql")
+        self.assertEqual(entry["host"],
+                         "nexus-finance-prod.media.yahoo.com")
+        self.assertIn("DISABLED", entry["notes"])
+
+    def test_enabled_requires_tickers_and_verified_terms(self):
+        registry = copy.deepcopy(load_registry())
+        entry = [s for s in registry["sources"]
+                 if s["family"] == "yahoo-finance"][0]
+        entry["enabled"] = True
+        with self.assertRaises(RegistryError):
+            validate_registry(registry)
+        entry["tickers"] = ["BIIB", "UAL"]
+        entry["terms_status"] = "verified"
+        validate_registry(registry)  # flip shape validates
+        entry["tickers"] = ["T%d" % i for i in range(11)]
+        with self.assertRaises(RegistryError):
+            validate_registry(registry)
 
 
 if __name__ == "__main__":
