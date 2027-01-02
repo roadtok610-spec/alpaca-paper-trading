@@ -291,6 +291,13 @@ def validate_registry(data):
                         "yahoo source %r host must be %s, got %r"
                         % (entry["id"], YAHOO_NEXUS_HOST,
                            entry["host"]))
+                count = entry.get("count", 10)
+                if not isinstance(count, int) \
+                        or isinstance(count, bool) \
+                        or not 1 <= count <= 50:
+                    raise RegistryError(
+                        "yahoo source %r count must be 1..50, "
+                        "got %r" % (entry["id"], count))
                 if entry.get("tab", "news") not in YAHOO_TABS:
                     raise RegistryError(
                         "yahoo source %r tab must be one of %r"
