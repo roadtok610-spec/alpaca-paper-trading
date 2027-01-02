@@ -20,6 +20,19 @@ def fake_fetch(status, body=b"", headers=None):
     return fetch
 
 
+def sequence_fetch(responses):
+    """responses: {url: (status, headers, body)}; records
+    every URL fetched so refusal tests can prove the refused
+    hop was never requested."""
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return responses[url]
+    fetch.fetched = fetched
+    return fetch
+
+
 class ProbeVerdictTestCase(unittest.TestCase):
     def test_allowed_star_group(self):
         body = (b"User-agent: *\nDisallow: /private/\n"
@@ -77,6 +90,93 @@ class ProbeVerdictTestCase(unittest.TestCase):
                          "https://example.com/")
         self.assertEqual(
             probe(fake_fetch(503))["verdict"], "unavailable")
+
+    def test_in_domain_redirect_followed_chain_printed(self):
+        target = "https://www.bbc.co.uk/robots.txt"
+        fetch = sequence_fetch({
+            ROBOTS_URL: (301, {"Location": target}, b""),
+            target: (200, {}, b"User-agent: *\n"
+                     b"Disallow: /news/business/\n"),
+        })
+        report = probe(fetch)
+        self.assertEqual(report["verdict"], "disallowed")
+        self.assertEqual(report["final_url"], target)
+        self.assertEqual(
+            [(hop["url"], hop["status"])
+             for hop in report["redirect_chain"]],
+            [(ROBOTS_URL, 301), (target, 200)])
+        self.assertEqual(
+            report["redirect_chain"][0]["location"], target)
+        self.assertIsNone(report["redirect_refusal"])
+        self.assertIsNone(report["body_excerpt"])
+
+    def test_relative_redirect_within_host_followed(self):
+        target = "https://feeds.bbci.co.uk/robots2.txt"
+        fetch = sequence_fetch({
+            ROBOTS_URL: (302, {"Location": "/robots2.txt"},
+                         b""),
+            target: (200, {}, b"User-agent: *\n"
+                     b"Disallow: /private/\n"),
+        })
+        report = probe(fetch)
+        self.assertEqual(report["verdict"], "allowed")
+        self.assertEqual(report["final_url"], target)
+
+    def test_cross_host_and_suffix_spoof_refused(self):
+        for target in (
+                "https://example.com/robots.txt",
+                "https://evilbbc.co.uk/robots.txt",
+                "https://bbc.co.uk.evil.com/robots.txt",
+                "https://www.bbc.co.uk.evil.com/robots.txt",
+                "http://www.bbc.co.uk/robots.txt",
+                "https://user@www.bbc.co.uk/robots.txt",
+                "https://www.bbc.co.uk:8443/robots.txt"):
+            fetch = sequence_fetch({
+                ROBOTS_URL: (301, {"Location": target}, b""),
+            })
+            report = probe(fetch)
+            self.assertEqual(
+                report["verdict"], "redirect_not_followed",
+                target)
+            self.assertEqual(report["refused_url"], target)
+            self.assertIsNotNone(report["redirect_refusal"])
+            # Refused hop never requested.
+            self.assertEqual(fetch.fetched, [ROBOTS_URL])
+
+    def test_redirect_bound_and_missing_location(self):
+        loop = "https://www.bbc.co.uk/robots.txt"
+        fetch = sequence_fetch({
+            ROBOTS_URL: (301, {"Location": loop}, b""),
+            loop: (301, {"Location": loop}, b""),
+        })
+        report = probe(fetch)
+        self.assertEqual(report["verdict"],
+                         "redirect_not_followed")
+        self.assertEqual(report["redirect_refusal"],
+                         "too_many_redirects")
+        self.assertEqual(len(report["redirect_chain"]), 6)
+        missing = probe(fake_fetch(301, b"no location"))
+        self.assertEqual(missing["verdict"],
+                         "redirect_not_followed")
+        self.assertEqual(missing["redirect_refusal"],
+                         "missing_location")
+
+    def test_non_200_body_excerpt_printed(self):
+        report = probe(fake_fetch(
+            403, b"<html>blocked by bot wall</html>"))
+        self.assertEqual(report["verdict"],
+                         "bot_wall_or_forbidden")
+        self.assertIn("blocked by bot wall",
+                      report["body_excerpt"])
+        unavailable = probe(fake_fetch(503, b"try later"))
+        self.assertEqual(unavailable["body_excerpt"],
+                         "try later")
+        ok = probe(fake_fetch(
+            200, b"User-agent: *\nDisallow: /private/\n"
+            b"Crawl-delay: 5\n"))
+        self.assertIsNone(ok["body_excerpt"])
+        self.assertEqual(ok["crawl_delay_group"], "*")
+        self.assertFalse(ok["crawl_delay_invalid"])
 
     def test_transport_error_is_unavailable_not_pass(self):
         def fetch(url):

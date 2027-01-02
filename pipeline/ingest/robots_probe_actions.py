@@ -16,22 +16,35 @@ state, stores nothing, and holds no credentials.
 
 The URL is hardcoded, not an input: a dispatch input would
 turn this into a general fetch-from-Actions tool, which is
-not what was ruled. One GET, no redirect following (a redirect
-is reported, not chased -- the ruled fetch is this URL), body
-capped, verdict computed with the scraper's own robots parser
-so the probe reads the file exactly as the body scraper
-would. ``writes_attempted`` is 0 by construction.
+not what was ruled. Redirects follow amendment (a) (Data
+#pipeline ts 1798857962.914589, QA concur, Primary approved
+ts 1798859179.322749 / 1798859253.214359; Data BLOCK on the
+no-follow first head, #prs ts 1798861672.688889): follow a
+bounded number of hops ONLY while each hop stays on https
+within ``*.bbc.co.uk`` / ``*.bbci.co.uk`` (apex included,
+suffix check -- ``evilbbc.co.uk`` and ``bbc.co.uk.evil.com``
+are refused), printing the chain and final URL. Anything
+else -- cross-host, suffix-spoof, http downgrade, userinfo,
+non-default port, missing Location, hop bound exceeded --
+is ``redirect_not_followed``: inconclusive, never a pass.
+Body capped per hop, verdict computed with the scraper's own
+robots parser so the probe reads the file exactly as the
+body scraper would. A non-200 final response prints a body
+excerpt beside its status, per the same approval.
+``writes_attempted`` is 0 by construction.
 
 Verdicts: ``allowed`` (2xx, no governing disallow),
 ``disallowed`` (2xx, governing rule disallows the feed path),
 ``no_robots_file`` (404 -- no restrictions declared),
 ``bot_wall_or_forbidden`` (401/403), ``redirect_not_followed``
-(3xx), ``unavailable`` (5xx / other status / transport error:
-still unverified, never read as a pass).
+(3xx refused/exhausted per amendment (a)), ``unavailable``
+(5xx / other status / transport error: still unverified,
+never read as a pass).
 """
 import argparse
 import hashlib
 import json
+import urllib.parse
 from .fetcher import FetchError, NoFollowTransport
 
 from .scraper import ROBOTS_TOKEN, USER_AGENT, parse_robots
@@ -42,17 +55,44 @@ FEED_URL = "https://feeds.bbci.co.uk/news/business/rss.xml"
 FEED_PATH = "/news/business/rss.xml"
 MAX_BODY_BYTES = 262144
 TIMEOUT_SECONDS = 15
+MAX_REDIRECTS = 5
+REDIRECT_DOMAINS = ("bbc.co.uk", "bbci.co.uk")
+BODY_EXCERPT_CHARS = 2000
 
 
 def _fetch(url):
     """(status, headers, body) for one GET via fetcher's
     no-follow transport (DNS-pinned, size-capped, redirects
-    returned not chased -- the ruled fetch is this URL).
-    Non-2xx statuses are evidence, returned not raised;
-    transport failures raise FetchError/OSError."""
+    returned not chased -- the probe follows in-domain hops
+    itself so every hop is printed). Non-2xx statuses are
+    evidence, returned not raised; transport failures raise
+    FetchError/OSError."""
     transport = NoFollowTransport(max_bytes=MAX_BODY_BYTES)
     return transport.get(
         url, {"User-Agent": USER_AGENT}, TIMEOUT_SECONDS)
+
+
+def redirect_refusal(url):
+    """None if a redirect target may be followed under
+    amendment (a), else the refusal reason. Suffix check,
+    not substring: the host must be a BBC domain or a true
+    subdomain of one."""
+    try:
+        parts = urllib.parse.urlparse(url)
+        port = parts.port
+    except ValueError:
+        return "malformed_url"
+    if parts.scheme != "https":
+        return "not_https"
+    if parts.username or parts.password:
+        return "userinfo"
+    if port is not None and port != 443:
+        return "non_default_port"
+    host = (parts.hostname or "").lower()
+    if not any(host == domain or host.endswith("." + domain)
+               for domain in REDIRECT_DOMAINS):
+        return "out_of_scope_host"
+    return None
 
 
 def governing_lines(text):
@@ -114,46 +154,85 @@ def probe(fetch=_fetch):
         "http_status": None,
         "content_type": None,
         "location": None,
+        "redirect_chain": [],
+        "final_url": None,
+        "redirect_refusal": None,
+        "refused_url": None,
         "body_bytes": 0,
         "body_sha256": None,
-        "body_truncated": False,
+        "body_excerpt": None,
         "governing_group": None,
         "governing_lines": [],
         "matched_rule": None,
         "crawl_delay_seconds": None,
+        "crawl_delay_group": None,
+        "crawl_delay_invalid": None,
         "verdict": None,
         "writes_attempted": 0,
     }
-    try:
-        status, headers, body = fetch(ROBOTS_URL)
-    except (FetchError, OSError, ValueError) as exc:
-        report["verdict"] = "unavailable"
-        report["transport_error"] = "%s: %s" % (
-            type(exc).__name__, exc)
-        return report
+    url = ROBOTS_URL
+    hops = 0
+    while True:
+        try:
+            status, headers, body = fetch(url)
+        except (FetchError, OSError, ValueError) as exc:
+            report["verdict"] = "unavailable"
+            report["final_url"] = url
+            report["transport_error"] = "%s: %s" % (
+                type(exc).__name__, str(exc)[:300])
+            report["transport_reason"] = getattr(
+                exc, "reason", None)
+            return report
+        lowered = {str(k).lower(): v
+                   for k, v in (headers or {}).items()}
+        location = lowered.get("location")
+        report["redirect_chain"].append({
+            "url": url, "status": status,
+            "location": location})
+        if not 300 <= status < 400:
+            break
+        if not location:
+            report["redirect_refusal"] = "missing_location"
+            break
+        if hops >= MAX_REDIRECTS:
+            report["redirect_refusal"] = "too_many_redirects"
+            break
+        target = urllib.parse.urljoin(url, location)
+        refusal = redirect_refusal(target)
+        if refusal is not None:
+            report["redirect_refusal"] = refusal
+            report["refused_url"] = target
+            break
+        url = target
+        hops += 1
     report["http_status"] = status
-    lowered = {str(k).lower(): v
-               for k, v in (headers or {}).items()}
     report["content_type"] = lowered.get("content-type")
-    report["location"] = lowered.get("location")
+    report["location"] = location
+    report["final_url"] = url
     report["body_bytes"] = len(body)
-    report["body_truncated"] = len(body) > MAX_BODY_BYTES
     report["body_sha256"] = hashlib.sha256(body).hexdigest()
+    if status != 200:
+        # Approval: non-200 status + body printed, so a
+        # bot-wall/5xx verdict carries its evidence, not
+        # just a hash. Bounded excerpt; full body is capped
+        # at fetch and never stored.
+        report["body_excerpt"] = body[:MAX_BODY_BYTES].decode(
+            "utf-8", "replace")[:BODY_EXCERPT_CHARS]
+    if 300 <= status < 400:
+        report["verdict"] = "redirect_not_followed"
+        return report
     if status in (401, 403):
         report["verdict"] = "bot_wall_or_forbidden"
         return report
     if status == 404:
         report["verdict"] = "no_robots_file"
         return report
-    if 300 <= status < 400:
-        report["verdict"] = "redirect_not_followed"
-        return report
     if not 200 <= status < 300:
         report["verdict"] = "unavailable"
         return report
     text = body[:MAX_BODY_BYTES].decode("utf-8", "replace")
     rules = parse_robots(text, fetch_status=status,
-                         robots_url=ROBOTS_URL)
+                         robots_url=url)
     matched = rules.matched_rule(FEED_URL)
     report["governing_group"] = rules.matched_group(FEED_URL)
     report["governing_lines"] = governing_lines(text)
@@ -161,6 +240,9 @@ def probe(fetch=_fetch):
         {"allow": matched[0], "pattern": matched[1]}
         if matched else None)
     report["crawl_delay_seconds"] = rules.crawl_delay()
+    report["crawl_delay_group"] = rules.crawl_delay_group()
+    report["crawl_delay_invalid"] = (
+        rules.crawl_delay_invalid())
     report["verdict"] = (
         "allowed" if rules.allowed(FEED_URL) else "disallowed")
     return report
