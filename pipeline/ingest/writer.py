@@ -799,6 +799,28 @@ class _R2ReadStore(_R2Client):
                 reason="r2_store_malformed")
         return status, body
 
+    def get_object_with_etag(self, key):
+        try:
+            status, headers, body = self._request(
+                "GET", key, None)
+        except Exception as exc:
+            raise R2StoreError(
+                "R2 Get %r failed in transport (%s)"
+                % (key, type(exc).__name__),
+                reason="r2_transport_error") from None
+        if status == 404:
+            raise StoreObjectAbsent(key)
+        if status != 200:
+            raise R2StoreError(
+                "R2 Get %r returned HTTP %d" % (key, status),
+                reason="r2_http_%d" % status, status=status)
+        etag = None
+        if isinstance(headers, dict):
+            for n, v in headers.items():
+                if isinstance(n, str) and n.lower() == "etag":
+                    etag = v
+        return (body if isinstance(body, bytes) else b""), etag
+
     def get_object(self, key):
         status, body = self._call("GET", key)
         if status == 404:
@@ -960,6 +982,29 @@ class R2Store(_R2ReadStore):
             "PUT", key, body=body,
             extra_headers={"content-length": str(len(body)),
                            "x-amz-storage-class": STORAGE_CLASS})
+        if status < 200 or status >= 300:
+            raise R2StoreError(
+                "R2 Put %r returned HTTP %d" % (key, status),
+                reason="r2_http_%d" % status, status=status)
+        return {"key": key, "size": len(body)}
+
+    def put_object_if_match(self, key, body, etag):
+        """Etag-gated put: If-Match when etag known, else
+        If-None-Match * (create-only). 412 = concurrent edit."""
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        headers = {"content-length": str(len(body)),
+                   "x-amz-storage-class": STORAGE_CLASS}
+        if etag:
+            headers["if-match"] = etag
+        else:
+            headers["if-none-match"] = "*"
+        status, _b = self._call("PUT", key, body=body,
+                                extra_headers=headers)
+        if status == 412:
+            raise R2StoreError(
+                "R2 Put %r etag conflict (concurrent edit)"
+                % key, reason="r2_etag_conflict", status=412)
         if status < 200 or status >= 300:
             raise R2StoreError(
                 "R2 Put %r returned HTTP %d" % (key, status),
