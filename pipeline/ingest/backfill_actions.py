@@ -301,23 +301,33 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
                          if d["kind"] == "headline_reject")
         log_stale = sorted(d["record_id"] for d in decisions
                            if d["kind"] == "stale_drop")
+        log_failure = sorted(
+            d["record_id"] for d in decisions
+            if d["kind"] == "failure_decided")
         if report is not None and (
                 log_ids != sorted(report["reject_ids"])
                 or log_stale != sorted(
-                    report["stale_drop_ids"])):
+                    report["stale_drop_ids"])
+                or log_failure != sorted(
+                    report["failure_decided_ids"])):
             raise BackfillActionsError(
                 "decision_index_disagreement",
                 "headline log %r headline IDs %s / stale-drop "
-                "IDs %s disagree with triage report reject_ids "
-                "%s / stale_drop_ids %s; refusing to index "
-                "either"
+                "IDs %s / failure-decided IDs %s disagree "
+                "with triage report reject_ids %s / "
+                "stale_drop_ids %s / failure_decided_ids "
+                "%s; refusing to index either"
                 % (log_keys[0], log_ids, log_stale,
+                   log_failure,
                    sorted(report["reject_ids"]),
-                   sorted(report["stale_drop_ids"])))
+                   sorted(report["stale_drop_ids"]),
+                   sorted(report["failure_decided_ids"])))
         headline_ids = log_ids
         stale_drop_ids = log_stale
+        failure_decided_ids = log_failure
     elif report is not None and (
-            report["reject_ids"] or report["stale_drop_ids"]):
+            report["reject_ids"] or report["stale_drop_ids"]
+            or report["failure_decided_ids"]):
         raise BackfillActionsError(
             "missing_reject_log",
             "no headline log in run %s folder but the triage "
@@ -329,7 +339,19 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
         # here and proven (or refused) by the exact cover below.
         headline_ids = []
         stale_drop_ids = []
+        failure_decided_ids = []
 
+    if report is not None and isinstance(
+            report["edgar_outcomes"], dict) and \
+            report["edgar_outcomes"]["status"] != "final":
+        raise BackfillActionsError(
+            "edgar_outcomes_pending",
+            "triage report for run %s carries edgar_outcomes "
+            "status %r; triage never finalized, so backfill "
+            "refuses the whole date rather than indexing "
+            "failure-decided items as pool-undecided -- "
+            "rerun the triage dispatch to repair"
+            % (run_id, report["edgar_outcomes"]["status"]))
     try:
         if report is not None:
             run_entry = build_closed_run(
@@ -346,7 +368,9 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
                 below_pool_ids=report[
                     "not_selected_below_pool_ids"],
                 date_str=date_str,
-                stale_drop_ids=report["stale_drop_ids"])
+                stale_drop_ids=report["stale_drop_ids"],
+                failure_decided_ids=report[
+                    "failure_decided_ids"])
         else:
             # Pre-report: legacy cover with already_curated
             # empty -- it passes only when headline + brief +
@@ -359,7 +383,8 @@ def _derive_run(store, caps, *, run_id, date_str, entries,
                 brief_ids=brief_ids, body_reject_ids=body_ids,
                 already_curated_ids=[],
                 date_str=date_str,
-                stale_drop_ids=stale_drop_ids)
+                stale_drop_ids=stale_drop_ids,
+                failure_decided_ids=failure_decided_ids)
     except DecisionIndexError as exc:
         if exc.reason == \
                 "decision_index_exact_cover_mismatch":

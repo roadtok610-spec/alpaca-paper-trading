@@ -154,7 +154,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
             date_str=DATE, writer=self.fake.writer(close_caps),
             dry_run=False, now=TICK1)
         self.assertEqual(close["counts"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0, "failure_decided": 0})
         self.assertEqual(close["below_pool_count"], 1)
         self.assertEqual(close["pool_undecided_count"], 0)
         self.assertEqual(close["entries"], 2)
@@ -208,7 +208,7 @@ class GoldenMultiRunTestCase(unittest.TestCase):
         self.assertEqual(sorted(dedupe["already_curated_ids"]),
                          sorted([reject_id, pool_id]))
         self.assertEqual(dedupe["already_curated_by_kind"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0, "failure_decided": 0})
         self.assertEqual(dedupe["new_ids"], [below_id])
         self.assertEqual(
             sorted(set(prior_undecided) & set(ids)),

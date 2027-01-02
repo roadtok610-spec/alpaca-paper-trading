@@ -248,7 +248,7 @@ class ReaderTestCase(unittest.TestCase):
             store, writer=NullWriter(), run_id=RUN,
             date_str=DATE, dry_run=True, now=NOW)
         self.assertEqual(report["counts"], {
-            "headline_reject": 2, "brief": 1, "body_reject": 1, "stale_drop": 0})
+            "headline_reject": 2, "brief": 1, "body_reject": 1, "stale_drop": 0, "failure_decided": 0})
         self.assertEqual(report["writes_attempted"], 0)
 
 

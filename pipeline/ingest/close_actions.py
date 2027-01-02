@@ -80,6 +80,15 @@ Rules enforced, all fail-loud named, nothing indexed on failure:
   (``scrape_results_missing``) or invalid fails loud, nothing
   indexed; legacy v1-v3 reports close with scrape-results
   state ``not_recorded_legacy_schema``.
+- EDGAR failure-decided items (triage-report/v9, Data BLOCK
+  on PR #429) exact-cover as a ranked-pool subset carved out
+  of pool-undecided and index under their own
+  ``failure_decided`` kind -- no brief/body-reject record
+  required. A report still ``pending_scrape`` refuses
+  (``edgar_outcomes_pending``); final outcomes are recomputed
+  from the persisted scrape results + persisted prior IDs
+  and must match, and the headline log's FAILURE-DECIDED
+  lines must agree with the report bucket.
 """
 import argparse
 import json
@@ -121,6 +130,7 @@ from .decision_index import (
     serialize_index,
     serialize_move_inputs,
 )
+from .edgar_triage import edgar_scrape_outcomes
 from .headline_triage import TriageError, curated_rejects_key
 from .triage_actions import LocalDirectoryStore
 from .writer import (
@@ -427,6 +437,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
     scrape_results_key = report["scrape_results_key"]
     scrape_results_status = report["scrape_results_status"]
     scrape_results_summary = None
+    results_obj = None
     if scrape_results_key is not None:
         results_body = _get_bytes(
             store, scrape_results_key, caps)
@@ -451,6 +462,43 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
                 "scrape record"
                 % (scrape_results_key, exc.detail)) from exc
         scrape_results_summary = results_obj["summary"]
+    # EDGAR outcomes (Data BLOCK items 1-2): a v9 report
+    # still pending_scrape means triage never finalized --
+    # indexing would resurrect failure-decided items as
+    # pool-undecided, so refuse by name. A final report's
+    # outcomes are recomputed from the persisted scrape
+    # results + persisted prior IDs and must match exactly;
+    # QA verifies the same derivation from the artifacts.
+    edgar_outcomes = report["edgar_outcomes"]
+    if isinstance(edgar_outcomes, dict):
+        if edgar_outcomes["status"] != "final":
+            raise CloseActionsError(
+                "edgar_outcomes_pending",
+                "triage report %r carries edgar_outcomes "
+                "status %r; the triage dispatch never "
+                "finalized its EDGAR outcomes, so failure-"
+                "decided items cannot be exact-covered -- "
+                "rerun the triage dispatch for run %r to "
+                "repair, nothing is indexed"
+                % (report_key, edgar_outcomes["status"],
+                   run_id))
+        if results_obj is not None:
+            recomputed = edgar_scrape_outcomes(
+                report["edgar_selection"],
+                results_obj["results"],
+                prior_transport_failure_ids=edgar_outcomes[
+                    "prior_transport_failure_ids"])
+            if recomputed != edgar_outcomes:
+                raise CloseActionsError(
+                    "decision_index_disagreement",
+                    "persisted edgar_outcomes %r do not "
+                    "recompute from scrape results %r with "
+                    "persisted prior IDs %s (recomputed "
+                    "%r); refusing to index either"
+                    % (edgar_outcomes, scrape_results_key,
+                       edgar_outcomes[
+                           "prior_transport_failure_ids"],
+                       recomputed))
     manifest_key = report["manifest_key"]
     pairs = _load_manifest_pairs(
         store, manifest_key, caps, run_id=run_id,
@@ -481,18 +529,27 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
                          if d["kind"] == "headline_reject")
         log_stale = sorted(d["record_id"] for d in decisions
                            if d["kind"] == "stale_drop")
+        log_failure = sorted(
+            d["record_id"] for d in decisions
+            if d["kind"] == "failure_decided")
         if log_ids != sorted(report["reject_ids"]) \
-                or log_stale != sorted(report["stale_drop_ids"]):
+                or log_stale != sorted(report["stale_drop_ids"]) \
+                or log_failure != sorted(
+                    report["failure_decided_ids"]):
             raise CloseActionsError(
                 "decision_index_disagreement",
                 "headline log %r headline IDs %s / stale-drop "
-                "IDs %s disagree with triage report reject_ids "
-                "%s / stale_drop_ids %s; refusing to index "
-                "either"
+                "IDs %s / failure-decided IDs %s disagree "
+                "with triage report reject_ids %s / "
+                "stale_drop_ids %s / failure_decided_ids "
+                "%s; refusing to index either"
                 % (log_keys[0], log_ids, log_stale,
+                   log_failure,
                    sorted(report["reject_ids"]),
-                   sorted(report["stale_drop_ids"])))
-    elif report["reject_ids"] or report["stale_drop_ids"]:
+                   sorted(report["stale_drop_ids"]),
+                   sorted(report["failure_decided_ids"])))
+    elif report["reject_ids"] or report["stale_drop_ids"] \
+            or report["failure_decided_ids"]:
         raise CloseActionsError(
             "missing_reject_log",
             "no headline log in run %s folder but the triage "
@@ -507,7 +564,8 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
     # so the arithmetic is in the run log either way.
     pool_undecided_ids = sorted(
         set(report["ranked_pool_ids"])
-        - set(brief_ids) - set(body_ids))
+        - set(brief_ids) - set(body_ids)
+        - set(report["failure_decided_ids"]))
     exact_cover = exact_cover_expected_vs_actual(
         [pair[0] for pair in pairs], {
             "headline_reject": report["reject_ids"],
@@ -518,6 +576,7 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
                 "not_selected_below_pool_ids"],
             "pool_undecided": pool_undecided_ids,
             "stale_drop": report["stale_drop_ids"],
+            "failure_decided": report["failure_decided_ids"],
         })
     try:
         run_entry = build_closed_run(
@@ -536,7 +595,8 @@ def run_close_dispatch(store, *, run_id, date_str, writer=None,
             below_pool_ids=report[
                 "not_selected_below_pool_ids"],
             date_str=date_str,
-            stale_drop_ids=report["stale_drop_ids"])
+            stale_drop_ids=report["stale_drop_ids"],
+            failure_decided_ids=report["failure_decided_ids"])
     except DecisionIndexError as exc:
         raise CloseActionsError(exc.reason, exc.detail) from exc
 

@@ -38,11 +38,29 @@ stale age, and scrape-outcome accounting. It reads no store,
 fetches nothing, and writes nothing. triage_actions derives
 the plan from the run records + submitted buckets and
 enforces it before any Put; decision_index persists the
-selection in triage-report/v8 and indexes stale_drop at
+selection in triage-report/v9 and indexes stale_drop at
 close; the headline log carries STALE-DROP lines so a
 pending (pre-close) folder already counts the drop in
 dedupe and the item cannot resurrect between triage and
 close.
+
+Failure-decided indexing (Data BLOCK on PR #429, QA
+concurring, Primary confirming): a second transient failure
+or any permanent failure is indexed the same cycle under
+its own ``failure_decided`` decision kind -- never
+body_reject (no body was read and rejected) and never
+stale_drop (the read was attempted and failed) -- exact-
+covered at close/backfill and carried as FAILURE-DECIDED
+headline-log lines so pending dedupe counts it before
+close. The outcome accounting, including the prior-cycle
+transport-failure IDs it was derived from, persists in the
+triage report (pending_scrape before the scrape, final
+after it), so the one-retry bound cannot reset silently on
+a forgotten operator input and close can recompute the
+outcomes from the persisted scrape results and compare.
+Transient-vs-permanent classification is explicit below:
+an unrecognized reason defaults to transient/carry, named
+and counted -- never terminal by fall-through.
 
 Named limits, stated plainly:
 
@@ -78,12 +96,111 @@ EXHIBIT_EX_99_1 = "ex_99_1"
 EXHIBIT_NON_EXHIBIT = "non_exhibit"
 EXHIBIT_UNKNOWN = "unknown"
 
-# Scrape failure reasons that are transport-class (no body was
-# read; the failure says nothing about the filing). Everything
-# else that fails is permanent for carry purposes: robots,
-# bot-wall/403, extraction, decode, invalid URL -- retrying
-# next cycle would reproduce the same refusal and burn a slot.
-TRANSPORT_FAILURE_REASONS = frozenset({"transport_error"})
+# Failure classification (Data BLOCK item 3 on PR #429):
+# pinned explicitly before failure-decided indexing makes a
+# classification terminal. The vocabulary below enumerates
+# every scrape failure reason the codebase emits
+# (scraper.py scrape_one/_finish/_materialize_feed_body and
+# the Google News decoder reasons it surfaces). Three
+# classes, plus a named unknown default:
+#
+# - transient: no body was read and the failure says
+#   nothing durable about the filing (transport error,
+#   throttling, 5xx, robots.txt unavailable, decode 429).
+#   Carries ONCE; a second transient failure is
+#   failure-decided. Throttled/5xx/robots_unavailable must
+#   never become permanent by fall-through.
+# - permanent: retrying next cycle would reproduce the
+#   same refusal (robots disallow / robots fetch forbidden,
+#   bot-wall 401/403, paywall, gone 404/410, other 4xx,
+#   invalid URL, extraction too short, no primary
+#   document). Failure-decided immediately, never carries.
+# - operator_side_carry: our own side prevented the read
+#   (missing EDGAR contact, Put cap exhausted). The filing
+#   is never decided for our config/budget: it carries
+#   undecided (stale_drop remains the bound), named.
+# - unknown_default_transient: any reason not enumerated
+#   here (a future scraper reason, a missing reason) is
+#   treated as transient -- carry once, then decided --
+#   and counted by name in the persisted outcomes, so a
+#   new reason can never become terminal by fall-through
+#   and its arrival is visible instead of silent.
+TRANSIENT_FAILURE_REASONS = frozenset({
+    "transport_error",
+    "throttled_http_429",
+    "throttled_http_503",
+    "robots_unavailable",
+    "decode_429",
+    "decode_failed",
+    "crawl_delay_invalid",
+    "crawl_delay_exceeded",
+    "redirect_without_location",
+    "too_many_redirects",
+    "invalid_response_body",
+    "signature_missing",
+    "rpc_shape_changed",
+})
+PERMANENT_FAILURE_REASONS = frozenset({
+    "invalid_url",
+    "robots_disallowed",
+    "robots_fetch_forbidden",
+    "unsupported_content_type",
+    "edgar_no_primary_document",
+    "paywalled_snippet",
+    "extraction_too_short",
+    "headline_body_mismatch",
+    "feed_body_too_short",
+})
+OPERATOR_SIDE_CARRY_REASONS = frozenset({
+    "edgar_contact_missing",
+    "cap_exceeded",
+})
+# Back-compat name: the transient set is the transport
+# class pin 2 bounded-retries.
+TRANSPORT_FAILURE_REASONS = TRANSIENT_FAILURE_REASONS
+
+_HTTP_REASON_RE = re.compile(
+    r"^(throttled_http|paywalled_http|"
+    r"bot_wall_or_forbidden_http|gone_http|http)_(\d{3})$")
+# Bare http_<status> (scraper._finish fall-through for
+# non-2xx): 408/425/429 and every 5xx are transient; other
+# 4xx and stray 3xx are permanent. The prefixed forms are
+# fixed by the scraper's own table (throttled 429/503,
+# paywalled 402/451, bot-wall 401/403, gone 404/410); the
+# prefix decides, so a future status under a known prefix
+# classifies by its named meaning, not by fall-through.
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429})
+
+
+def classify_scrape_failure(reason):
+    """transient / permanent / operator_side_carry /
+    unknown_default_transient for one scrape failure reason.
+
+    Explicit sets first, then the HTTP-status patterns the
+    scraper emits; anything else is the named unknown
+    default (transient), never permanent by fall-through.
+    """
+    if reason in TRANSIENT_FAILURE_REASONS:
+        return "transient"
+    if reason in PERMANENT_FAILURE_REASONS:
+        return "permanent"
+    if reason in OPERATOR_SIDE_CARRY_REASONS:
+        return "operator_side_carry"
+    if isinstance(reason, str):
+        match = _HTTP_REASON_RE.match(reason)
+        if match:
+            prefix, status = match.group(1), int(match.group(2))
+            if prefix == "throttled_http":
+                return "transient"
+            if prefix in ("paywalled_http",
+                          "bot_wall_or_forbidden_http",
+                          "gone_http"):
+                return "permanent"
+            if status in _TRANSIENT_HTTP_STATUSES \
+                    or 500 <= status < 600:
+                return "transient"
+            return "permanent"
+    return "unknown_default_transient"
 
 
 class EdgarTriageError(Exception):
@@ -204,7 +321,7 @@ def plan_edgar_cycle(records_by_id, *, new_ids, cycle_date,
     is carry, the rest fresh. ``cycle_date`` is the run date
     (a ``date``); filing age is judged against it.
 
-    Returns the plan dict persisted in triage-report/v8:
+    Returns the plan dict persisted in triage-report/v9:
     selected (priority order, at most EDGAR_CYCLE_CAP),
     overflow_carry (priority order), stale_drops (with age),
     exhibit counts incl. unknowns, and per-item tags for every
@@ -356,6 +473,37 @@ def enforce_edgar_plan(plan, *, reject_ids, ranked_pool_ids,
                plan["exhibit_counts"][EXHIBIT_UNKNOWN]))
 
 
+def pending_edgar_outcomes(plan, *,
+                           prior_transport_failure_ids=()):
+    """Pre-scrape outcome accounting persisted in the report.
+
+    The triage report Puts before scrape (already_curated
+    must persist before any fetch), so the selected items'
+    outcomes cannot be final yet. This pending shape carries
+    the prior-cycle transport-failure IDs the derivation
+    will use -- persisted before the scrape, so a crash or a
+    forgotten operator input on repair cannot reset the
+    one-retry bound silently. triage_actions re-Puts the
+    report with the final shape after scrape; close/backfill
+    refuse a still-pending report by name. An empty
+    selection is final immediately (nothing to scrape).
+    """
+    selected = list(plan["selected_ids"])
+    return {
+        "rule_version": EDGAR_RULE_VERSION,
+        "status": "final" if not selected else "pending_scrape",
+        "selected": len(selected),
+        "slots_consumed": 0,
+        "counts_by_outcome": {},
+        "carry_ids": [],
+        "failure_decided_ids": [],
+        "prior_transport_failure_ids": sorted(
+            set(prior_transport_failure_ids or ())),
+        "unknown_failure_reasons": {},
+        "outcomes": [],
+    }
+
+
 def edgar_scrape_outcomes(plan, scrape_results, *,
                           prior_transport_failure_ids=()):
     """Per-selected-item outcome accounting after scrape.
@@ -363,17 +511,23 @@ def edgar_scrape_outcomes(plan, scrape_results, *,
     Every selected item consumed a cap slot whether its read
     landed or failed (pin 2). Outcomes: ``body_stored`` (read
     landed; Data decides accept/reject + shadow score),
-    ``transport_failure_carry`` (first transport failure;
+    ``transport_failure_carry`` (first transient failure;
     carries once, retry consumes a slot next cycle),
-    ``transport_failure_decided`` (second transport failure;
-    failure-decided by name, never re-queues),
-    ``permanent_failure_decided`` (403/robots/extraction/etc;
-    does not carry), ``not_attempted_carry`` (wave target /
-    time budget / cap deferral reached it first; no read was
-    attempted, so it carries undecided -- named, never
-    silent). ``prior_transport_failure_ids`` are the selected
-    items the operator reports as already having burned their
-    one transport retry in a prior cycle.
+    ``transport_failure_decided`` (second transient failure;
+    failure-decided, indexed under the ``failure_decided``
+    kind, never re-queues), ``permanent_failure_decided``
+    (explicit permanent class; does not carry, indexed the
+    same way), ``not_attempted_carry`` (wave target / time
+    budget / cap deferral reached it first, or an
+    operator-side reason prevented the read; carries
+    undecided -- named, never silent).
+    ``prior_transport_failure_ids`` are the items the
+    operator reports as already having burned their one
+    transient retry in a prior cycle; they persist in the
+    returned accounting so close/QA can verify the bound
+    from the artifact. Unrecognized failure reasons classify
+    ``unknown_default_transient`` and are counted by name in
+    ``unknown_failure_reasons``.
     """
     prior = set(prior_transport_failure_ids or ())
     by_id = {}
@@ -381,25 +535,39 @@ def edgar_scrape_outcomes(plan, scrape_results, *,
         if isinstance(entry, dict) and entry.get("article_id"):
             by_id[entry["article_id"]] = entry
     outcomes = []
+    unknown_reasons = {}
     for record_id in plan["selected_ids"]:
         entry = by_id.get(record_id) or {}
         status = entry.get("status")
         reason = entry.get("reason")
+        classification = None
         if status in ("scraped", "body_materialized",
                       "body_materialized_existing"):
             outcome = "body_stored"
-        elif status == "failed" \
-                and reason in TRANSPORT_FAILURE_REASONS:
-            outcome = ("transport_failure_decided"
-                       if record_id in prior
-                       else "transport_failure_carry")
         elif status == "failed":
-            outcome = "permanent_failure_decided"
+            classification = classify_scrape_failure(reason)
+            if classification == "permanent":
+                outcome = "permanent_failure_decided"
+            elif classification == "operator_side_carry":
+                outcome = "not_attempted_carry"
+            else:
+                # transient or unknown_default_transient:
+                # carry once, second failure decided.
+                outcome = ("transport_failure_decided"
+                           if record_id in prior
+                           else "transport_failure_carry")
+                if classification == \
+                        "unknown_default_transient":
+                    name = reason if isinstance(reason, str) \
+                        and reason else "<missing_reason>"
+                    unknown_reasons[name] = \
+                        unknown_reasons.get(name, 0) + 1
         else:
             outcome = "not_attempted_carry"
         outcomes.append({
             "record_id": record_id,
             "outcome": outcome,
+            "classification": classification,
             "scrape_status": status,
             "scrape_reason": reason,
             "slot_consumed": True,
@@ -411,6 +579,7 @@ def edgar_scrape_outcomes(plan, scrape_results, *,
             counts.get(outcome["outcome"], 0) + 1
     return {
         "rule_version": EDGAR_RULE_VERSION,
+        "status": "final",
         "selected": len(plan["selected_ids"]),
         "slots_consumed": len(outcomes),
         "counts_by_outcome": counts,
@@ -419,5 +588,7 @@ def edgar_scrape_outcomes(plan, scrape_results, *,
         "failure_decided_ids": [
             o["record_id"] for o in outcomes
             if o["outcome"].endswith("_decided")],
+        "prior_transport_failure_ids": sorted(prior),
+        "unknown_failure_reasons": unknown_reasons,
         "outcomes": outcomes,
     }

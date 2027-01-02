@@ -628,15 +628,18 @@ def _headline_reject_ids(store, caps, partition, folder, counts,
     report = parse_triage_report(
         report_body, expected_date=partition,
         expected_run_id=run_id)
-    if report["reject_ids"] or report["stale_drop_ids"]:
+    if report["reject_ids"] or report["stale_drop_ids"] \
+            or report["failure_decided_ids"]:
         raise DedupeActionsError(
             "missing_reject_log",
             "curated run folder %s/%s has no "
             "rejects-headline.txt but its triage report "
-            "declares %d headline rejects and %d stale drops; "
-            "the log is missing, not empty"
+            "declares %d headline rejects, %d stale drops "
+            "and %d failure-decided; the log is missing, "
+            "not empty"
             % (partition, run_id, len(report["reject_ids"]),
-               len(report["stale_drop_ids"])))
+               len(report["stale_drop_ids"]),
+               len(report["failure_decided_ids"])))
     return []
 
 
@@ -1005,7 +1008,8 @@ def run_dedupe_dispatch(store, *, run_id, date_str, caps=None,
     # combined kind-conflict check above fails loud first.
     current_pair_set = set(current_pairs)
     kind_ids = {"headline_reject": set(), "brief": set(),
-                "body_reject": set(), "stale_drop": set()}
+                "body_reject": set(), "stale_drop": set(),
+                "failure_decided": set()}
     for record_id, content_hash, kind in combined["triples"]:
         if (record_id, content_hash) in current_pair_set:
             kind_ids[kind].add(record_id)

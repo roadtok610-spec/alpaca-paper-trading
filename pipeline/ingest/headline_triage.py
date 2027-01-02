@@ -244,28 +244,39 @@ def _log_field(value):
 
 
 def build_headline_reject_log(records, reject_ids,
-                              stale_drop_ids=()):
+                              stale_drop_ids=(),
+                              failure_decided_ids=()):
     """Generate rejects-headline.txt (template v3) from records.
 
     One line per reject, in Data's submitted order:
     ``<article_id> | <headline> | <outlet> | <published> |
     REJECT-HEADLINE``. No reason is recorded. EDGAR stale
     drops (edgar_triage.py) ride the same log after the
-    rejects with a ``STALE-DROP`` marker instead: the log is
-    the pending folder's decision record before close indexes
-    the stale_drop kind, so a drop counted here cannot
-    resurrect between triage and close, and the marker keeps
-    it out of headline-reject stats. A reject/stale-drop ID
-    with no matching normalized record, or duplicate records,
-    fails loudly -- the log must never invent a headline.
+    rejects with a ``STALE-DROP`` marker, and failure-decided
+    EDGAR items (second transient / permanent read failure)
+    with a ``FAILURE-DECIDED`` marker: the log is the pending
+    folder's decision record before close indexes the
+    stale_drop / failure_decided kinds, so an item counted
+    here cannot resurrect between triage and close, and the
+    markers keep both out of headline-reject stats. A
+    reject/stale-drop/failure-decided ID with no matching
+    normalized record, or duplicate records, fails loudly --
+    the log must never invent a headline.
     """
     rejects = _check_list(reject_ids, "reject list")
     stale_drop = _check_list(stale_drop_ids, "stale_drop list")
-    overlap = sorted(set(rejects) & set(stale_drop))
-    if overlap:
-        raise TriageError(
-            "article_ids in both reject and stale_drop lists: "
-            "%s" % ", ".join(overlap))
+    failure_decided = _check_list(
+        failure_decided_ids, "failure_decided list")
+    seen = {}
+    for label, ids in (("reject", rejects),
+                       ("stale_drop", stale_drop),
+                       ("failure_decided", failure_decided)):
+        for article_id in ids:
+            if article_id in seen:
+                raise TriageError(
+                    "article_id %s in both %s and %s lists"
+                    % (article_id, seen[article_id], label))
+            seen[article_id] = label
     by_id = {}
     for record in records:
         article_id = record.get("record_id")
@@ -277,7 +288,9 @@ def build_headline_reject_log(records, reject_ids,
     lines = []
     for article_id, marker in (
             [(i, "REJECT-HEADLINE") for i in rejects]
-            + [(i, "STALE-DROP") for i in stale_drop]):
+            + [(i, "STALE-DROP") for i in stale_drop]
+            + [(i, "FAILURE-DECIDED")
+               for i in failure_decided]):
         record = by_id.get(article_id)
         if record is None:
             raise TriageError(

@@ -264,7 +264,7 @@ class IngestTailTests(unittest.TestCase):
         self.assertEqual(block["new_ids"], [rid(3), rid(4)])
         self.assertEqual(block["resurfaced_ids"], [rid(3)])
         self.assertEqual(block["already_curated_by_kind"], {
-            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0})
+            "headline_reject": 1, "brief": 1, "body_reject": 0, "stale_drop": 0, "failure_decided": 0})
         generation = {e["date"]: e
                       for e in block["index_generation"]}
         self.assertEqual(sorted(generation), [
