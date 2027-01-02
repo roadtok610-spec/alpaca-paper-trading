@@ -34,13 +34,25 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          # Dispatch inputs pass via env, never interpolated into
+          # the run script: a reason containing $(...) or quotes
+          # must not execute as shell beside the R2 secrets
+          # (Data BLOCK #431, Jan 2).
+          WATCHLIST_ADD: ${{ inputs.add }}
+          WATCHLIST_REMOVE: ${{ inputs.remove }}
+          WATCHLIST_REASON: ${{ inputs.reason }}
+          DISPATCH_ACTOR: ${{ github.actor }}
+          DISPATCH_RUN_ID: ${{ github.run_id }}
+          DISPATCH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          DISPATCH_REF: ${{ github.ref }}
+          DISPATCH_SHA: ${{ github.sha }}
         run: |
-          echo "[yahoo-watchlist-workflow] dispatch actor=${{ github.actor }} run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }} ref=${{ github.ref }} sha=${{ github.sha }}"
-          echo "[yahoo-watchlist-workflow] inputs add='${{ inputs.add }}' remove='${{ inputs.remove }}' reason='${{ inputs.reason }}'"
+          echo "[yahoo-watchlist-workflow] dispatch actor=$DISPATCH_ACTOR run_id=$DISPATCH_RUN_ID run_attempt=$DISPATCH_RUN_ATTEMPT ref=$DISPATCH_REF sha=$DISPATCH_SHA"
+          echo "[yahoo-watchlist-workflow] inputs add='$WATCHLIST_ADD' remove='$WATCHLIST_REMOVE' reason='$WATCHLIST_REASON'"
           echo "[yahoo-watchlist-workflow] target key=config/yahoo-watchlist.json cap=10; secrets present (names only): CLOUDFLARE_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY"
           python3 -m pipeline.ingest.yahoo_watchlist \
-            --add "${{ inputs.add }}" \
-            --remove "${{ inputs.remove }}" \
-            --reason "${{ inputs.reason }}" \
-            --actor "${{ github.actor }}"
+            --add "$WATCHLIST_ADD" \
+            --remove "$WATCHLIST_REMOVE" \
+            --reason "$WATCHLIST_REASON" \
+            --actor "$DISPATCH_ACTOR"
           echo "[yahoo-watchlist-workflow] CLI exit=0; see [yahoo-watchlist] lines above and step summary for before/after list, etags, cap state"
