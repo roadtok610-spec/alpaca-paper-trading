@@ -139,6 +139,7 @@ from .fetcher import (
 )
 from .alpaca_news import parse_alpaca_news
 from .finnhub import parse_finnhub_news
+from .yahoo_watchlist import (WatchlistError, parse_watchlist)
 from .yahoo_nexus import (NEXUS_CLIENT_HEADER, build_request_body,
                           merge_parse_results,
                           parse_yahoo_nexus_news)
@@ -1031,8 +1032,27 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                 # never a partial silent page.
                                 yahoo_results = []
                                 result = None
-                                for symbol in entry.get(
-                                        "tickers") or []:
+                                # Dynamic watchlist read each
+                                # due tick (Ben Jan 2): empty/
+                                # unreadable = explicit failure,
+                                # never silent success-0.
+                                if prior_store is None:
+                                    raise FetchError("no R2 store in this mode",
+                                        reason="yahoo_watchlist_unavailable")
+                                try:
+                                    wl_body = prior_store.get_object(
+                                        entry["watchlist_key"])
+                                    wl_entries = parse_watchlist(
+                                        wl_body)
+                                except Exception as exc:
+                                    raise FetchError(str(exc),
+                                        reason="yahoo_watchlist_unavailable")
+                                if not wl_entries:
+                                    raise FetchError("watchlist has no tickers",
+                                        reason="yahoo_watchlist_empty")
+                                yahoo_per_ticker = {}
+                                for symbol in [e["ticker"] for e
+                                               in wl_entries]:
                                     result = fetch_feed(
                                         page_url, transport,
                                         conditional_state={},
@@ -1052,9 +1072,16 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                                             "unexpected_not_modified",
                                             "yahoo nexus POST "
                                             "returned 304")
-                                    yahoo_results.append(
+                                    _parsed_one = \
                                         parse_yahoo_nexus_news(
-                                            result.body))
+                                            result.body)
+                                    yahoo_per_ticker[symbol] = {
+                                        "records": len(
+                                            _parsed_one.records),
+                                        "filtered": dict(
+                                            _parsed_one.filtered)}
+                                    yahoo_results.append(
+                                        _parsed_one)
                                     last_fetch_at_by_host[
                                         entry["host"]] = \
                                         time.monotonic()
@@ -1535,6 +1562,9 @@ def run_ingest(*, registry, transport=None, store=None, mode="dry-run",
                 if tracker is None and getattr(
                         parsed, "filtered", None):
                     source_entry["filtered"] = dict(parsed.filtered)
+                if entry["kind"] == "yahoo-nexus-graphql":
+                    source_entry["yahoo_per_ticker"] = dict(
+                        locals().get("yahoo_per_ticker") or {})
                 if is_zero_records(source_entry):
                     # Silent zero: fetched ok, saw nothing.
                     # Named, not failed -- outcome stays
